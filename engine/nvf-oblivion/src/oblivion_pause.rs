@@ -154,7 +154,12 @@ impl OblivionPauseState {
         self.title = next;
         self.selected = selected;
         self.bump();
-        (next == TitleReturn::Sent).then_some(MainMenuRequest)
+        if next == TitleReturn::Sent {
+            crate::oblivion_telemetry::emit_menu_action("pause_main_menu", true, "pause", "title_menu");
+            Some(MainMenuRequest)
+        } else {
+            None
+        }
     }
 
     fn accepts_click(&self, btn: PauseBtn, frame: u32) -> bool {

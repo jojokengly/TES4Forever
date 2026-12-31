@@ -36,6 +36,13 @@ pub(super) fn live<T>(world: &mut World, f: impl FnOnce(&mut fnv_game::Game<'_>)
     })
 }
 
+pub(super) fn open_stocked_container(world: &mut World) {
+    let source = live(world, |g| source_for(g, false)).flatten();
+    if let Some(id) = source {
+        world.write_message(nvf_play::OpenContainer { container: id.0 });
+    }
+}
+
 fn source_for(g: &mut fnv_game::Game<'_>, theft: bool) -> Option<FormId> {
     let feet = Vec3::from(g.world.peek(FormId::PLAYER_REF)?.pos);
     let mut candidates = Vec::new();
@@ -228,13 +235,14 @@ impl Interaction {
         world: &mut World,
         id: &str,
         fields: &mut Map<String, Value>,
+        interventions: &mut Vec<String>,
     ) -> bool {
         self.ticks = self.ticks.saturating_add(1);
         let done = match id {
             "take_one" => self.take(world, fields),
             "theft" => self.theft(world, fields),
             "arrest" => self.surrender(world, fields),
-            "melee" => self.attack(world, fields),
+            "melee" => self.attack(world, fields, interventions),
             _ => return true,
         };
         if !done && self.ticks >= 180 {
@@ -374,38 +382,65 @@ impl Interaction {
         resolved
     }
 
-    fn attack(&mut self, world: &mut World, out: &mut Map<String, Value>) -> bool {
+    fn attack(
+        &mut self,
+        world: &mut World,
+        out: &mut Map<String, Value>,
+        interventions: &mut Vec<String>,
+    ) -> bool {
         let Some(combat) = world.get_resource::<OblivionCombatState>() else {
             return false;
         };
         let variant = combat.swing_variant;
         let Some((target, before, initial)) = self.target else {
             out.extend(melee_fields(false, 0., 0.));
-            let Some(p) = world.get_resource::<nvf_play::player::Player>() else {
-                return false;
-            };
-            let (s, c) = p.heading.sin_cos();
-            let pos = [p.feet[0] + s * 70., p.feet[1] + c * 70., p.feet[2]];
-            // Explicit test encounter, using the installed CREA and WEAP records.
-            // Use the real combat system's hit detection, never directly inflict damage.
-            self.target = live(world, |g| {
-                let sword = g.world.forms.by_edid("WeapIronLongsword")?;
-                let rat = g.world.forms.by_edid("CreatureRat")?;
-                let player = FormId::PLAYER_REF;
-                let cell = g.world.peek(player)?.cell?;
-                if g.world.item_count(player, sword).ok()? == 0 {
-                    g.world.add_item(player, sword, 1).ok()?;
-                }
-                g.world.equip(player, sword).ok()?;
-                let actor = g.world.place(rat, Some(cell), pos, [0.; 3], 1).ok()?;
-                g.start_combat(actor, player);
-                Some((actor, g.health_now_and_full(actor).0, variant))
-            })
-            .flatten();
-            if let Some((id, ..)) = self.target {
-                world.write_message(nvf_play::RefChanged::new(id.0));
-                info!("functional probe: staged CreatureRat {id:?} and equipped WeapIronLongsword");
+            let mut staged_target = None;
+            super::maybe_diagnostic_mutate(
+                world,
+                interventions,
+                "melee",
+                "stage_melee_encounter_and_weapon",
+                |world| {
+                    let Some(p) = world.get_resource::<nvf_play::player::Player>() else {
+                        return;
+                    };
+                    let (s, c) = p.heading.sin_cos();
+                    let pos = [p.feet[0] + s * 70., p.feet[1] + c * 70., p.feet[2]];
+                    staged_target = live(world, |g| {
+                        let sword = g.world.forms.by_edid("WeapIronLongsword")?;
+                        let rat = g.world.forms.by_edid("CreatureRat")?;
+                        let player = FormId::PLAYER_REF;
+                        let cell = g.world.peek(player)?.cell?;
+                        if g.world.item_count(player, sword).ok()? == 0 {
+                            g.world.add_item(player, sword, 1).ok()?;
+                        }
+                        g.world.equip(player, sword).ok()?;
+                        let actor = g.world.place(rat, Some(cell), pos, [0.; 3], 1).ok()?;
+                        g.start_combat(actor, player);
+                        Some((actor, g.health_now_and_full(actor).0, variant))
+                    })
+                    .flatten();
+                    if let Some((id, ..)) = staged_target {
+                        world.write_message(nvf_play::RefChanged::new(id.0));
+                        info!(
+                            "functional probe: staged CreatureRat {id:?} and equipped WeapIronLongsword"
+                        );
+                    }
+                },
+            );
+            // In default zero-bypass mode, observe any existing living hostile actor without
+            // spawning creatures or granting gear.
+            if staged_target.is_none() {
+                staged_target = live(world, |g| {
+                    let id = g
+                        .player_combat_holders()
+                        .find(|(id, _)| !g.is_dead(*id))
+                        .map(|(id, _)| id)?;
+                    Some((id, g.health_now_and_full(id).0, variant))
+                })
+                .flatten();
             }
+            self.target = staged_target;
             return false;
         };
         let Some((hp, pos)) = live(world, |g| {
@@ -423,7 +458,7 @@ impl Interaction {
         }
         if let Some(pos) = pos {
             let mut player = world.resource_mut::<nvf_play::player::Player>();
-            let (h, p) = nvf_play::dialogue_look::aim(player.eye(), [pos[0], pos[1], pos[2] + 48.]);
+            let (h, p) = nvf_play::dialogue_look::aim(player.eye(), [pos[0], pos[1], pos[2] + 18.]);
             player.heading = h;
             player.pitch = p;
         }

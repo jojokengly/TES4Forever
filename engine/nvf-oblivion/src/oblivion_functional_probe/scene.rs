@@ -96,11 +96,16 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         "population_ICMarketDistrict" | "theft" => Some("ICMarketDistrict03"),
         "plaza" => Some("ICMarketDistrict02"),
         "water" => Some("ICMarketDistrict04"),
-        "population_WeynonPrioryHouse" => Some("WeynonPrioryHouse"),
-        "population_WeynonPrioryExterior" | "population_Tamriel" | "terrain" | "night" | "rain" => {
-            Some("WeynonPrioryExterior")
+        "population_WeynonPrioryHouse" | "closed" | "door_collision" | "sleep" => {
+            Some("WeynonPrioryHouse")
         }
-        "fire" | "audio" | "closed" | "door_collision" => Some("ImperialDungeon01"),
+        "population_WeynonPrioryExterior"
+        | "population_Tamriel"
+        | "terrain"
+        | "night"
+        | "rain"
+        | "audio" => Some("WeynonPrioryExterior"),
+        "fire" => Some("ImperialDungeon01"),
         "sewer" | "swim" => Some("ImperialSewerSystemTempleDistrict"),
         "aim_BOOK" => Some("ICMarketDistrictFirstEdition"),
         "aim_FLOR" => Some("ImperialDungeon04"),
@@ -349,6 +354,70 @@ impl Survey {
                     [30700., 68300., 3600.],
                     Some((-90f32.to_radians(), -14f32.to_radians())),
                 ),
+            );
+        }
+        if id == "audio" && tick == 45 {
+            crate::oblivion_test_aid::dispatch_capture(
+                world,
+                Capture::Console("coc ImperialDungeon01".to_string()),
+            );
+        }
+        if id == "sewer" && tick == 1 {
+            if let Some(z) = world
+                .get_resource::<nvf_play::Location>()
+                .and_then(|l| l.interior)
+                .and_then(|k| {
+                    world
+                        .get_resource::<nvf_play::PlayWorld>()?
+                        .0
+                        .index
+                        .cells
+                        .get(&k)?
+                        .water_height
+                })
+            {
+                if let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) {
+                    crate::oblivion_test_aid::dispatch_capture(
+                        world,
+                        Capture::Goto([feet[0], feet[1], z + 24.0], Some((0.0, -0.45))),
+                    );
+                }
+            }
+        }
+        if id == "swim" && tick == 1 {
+            if let Some(z) = world
+                .get_resource::<nvf_play::Location>()
+                .and_then(|l| l.interior)
+                .and_then(|k| {
+                    world
+                        .get_resource::<nvf_play::PlayWorld>()?
+                        .0
+                        .index
+                        .cells
+                        .get(&k)?
+                        .water_height
+                })
+            {
+                if let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) {
+                    crate::oblivion_test_aid::dispatch_capture(
+                        world,
+                        Capture::Goto([feet[0], feet[1], z - 140.0], Some((0.0, 0.0))),
+                    );
+                }
+            }
+        }
+        if id == "schedule" && tick == 30 {
+            let next_hour = world
+                .get_resource::<ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .and_then(|rt| {
+                    let (gid, _) = rt.game.world.forms.global_by_edid("GameHour")?;
+                    rt.game.world.global(gid).ok()
+                })
+                .map_or(14.0, |h| (h + 6.0).rem_euclid(24.0));
+            crate::oblivion_test_aid::dispatch_capture(
+                world,
+                Capture::Console(format!("set GameHour to {next_hour:.2}")),
             );
         }
         if id == "schedule" && tick == 1 {
@@ -801,7 +870,7 @@ fn select_door_from(
     feet_v: Vec3,
     preferred_id: Option<u32>,
 ) -> (Option<u32>, bool) {
-    let mut best: Option<((bool, bool, u32), u32)> = None;
+    let mut best: Option<((bool, u32), u32)> = None;
     for (id, locked, leaves, pos) in candidates {
         if let Some(prev) = preferred_id {
             if id == prev {
@@ -809,7 +878,10 @@ fn select_door_from(
             }
             continue;
         }
-        let key = (locked, leaves != 2, feet_v.distance_squared(pos) as u32);
+        if locked {
+            continue;
+        }
+        let key = (leaves != 2, feet_v.distance_squared(pos) as u32);
         if best.is_none_or(|(best_key, _)| key < best_key) {
             best = Some((key, id));
         }
@@ -1083,6 +1155,22 @@ mod tests {
         assert!(passage.blocked(&mut world), "Passage::blocked must report true after re-closing");
         let reclosed_y = push_capsule(&mut world.resource_mut::<PhysState>().world, &mut ch, start_feet);
         assert!(reclosed_y < center.y - 5.0, "re-closed gate must stop capsule again before Y={}, got {reclosed_y}", center.y);
+    }
+
+    #[test]
+    fn select_door_from_skips_locked_doors_on_initial_selection() {
+        let locked_near = (0x0003_F1B0, true, 2, Vec3::new(10.0, 0.0, 0.0));
+        let unlocked_far = (0x0003_F1B1, false, 2, Vec3::new(200.0, 0.0, 0.0));
+        assert_eq!(
+            select_door_from([locked_near, unlocked_far], Vec3::ZERO, None),
+            (Some(0x0003_F1B1), false),
+            "must skip locked door even when closer so revalidate_active_door does not self-invalidate"
+        );
+        assert_eq!(
+            select_door_from([locked_near], Vec3::ZERO, None),
+            (None, false),
+            "when only locked doors exist, initial selection returns None cleanly"
+        );
     }
 
     #[test]

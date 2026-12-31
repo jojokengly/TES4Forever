@@ -177,6 +177,72 @@ pub struct ActorSound {
     pub at: [f32; 3],
 }
 
+/// Read-only observer for resolved [`PlaySoundPath`] playback outcomes (`(path, played)`).
+/// Active only when installed (zero overhead when unset; never alters sound forwarding).
+pub type SoundPathTap = fn(&str, bool);
+
+static SOUND_PATH_TAP: std::sync::RwLock<Option<SoundPathTap>> = std::sync::RwLock::new(None);
+
+/// Install or clear the read-only [`PlaySoundPath`] resolution/playback observer.
+pub fn set_sound_path_tap(tap: Option<SoundPathTap>) {
+    if let Ok(mut guard) = SOUND_PATH_TAP.write() {
+        *guard = tap;
+    }
+}
+
+fn notify_sound_path(path: &str, played: bool) {
+    if let Ok(guard) = SOUND_PATH_TAP.read() {
+        if let Some(cb) = *guard {
+            cb(path, played);
+        }
+    }
+}
+
+fn notify_sound_path_for_sound(sfx: &Sfx, sound: FormId, played: bool) {
+    if sound.0 < ANIM_PATH_SOUND_BASE || sound.0 >= ANIM_PATH_SOUND_BASE + MAX_ANIM_PATH_SOUNDS {
+        return;
+    }
+    if let Some(file) = sfx.forms.sounds.get(&sound).and_then(|s| s.file.as_deref()) {
+        notify_sound_path(file, played);
+    }
+}
+
+/// Notify the read-only sound-path observer only on terminal playback outcomes (`Started`
+/// or `Refused`); `Begun::Waiting` defers acknowledgement until the replacement/delayed
+/// request actually starts, expires, is silenced, or is cancelled.
+fn notify_sound_path_for_begun(sfx: &Sfx, sound: FormId, begun: Begun) {
+    match begun {
+        Begun::Started(_) => notify_sound_path_for_sound(sfx, sound, true),
+        Begun::Refused => notify_sound_path_for_sound(sfx, sound, false),
+        Begun::Waiting => {}
+    }
+}
+
+/// Normalize a sound path relative to `Data\Sound\` using [`PlaySoundPath`]'s exact rules.
+pub fn normalize_sound_path(raw_path: &str) -> Option<String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains(':') || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let norm = fnv_vfs::normalize(trimmed);
+    let mut parts = norm.split('\\').filter(|s| !s.is_empty());
+    let first = parts.clone().next()?;
+    if first == "data" {
+        let mut p2 = parts.clone();
+        let _ = p2.next();
+        if p2.next() == Some("sound") {
+            parts = p2;
+        }
+    } else if first == "sound" {
+        let _ = parts.next();
+    }
+    let segs: Vec<&str> = parts.collect();
+    if segs.is_empty() || segs.iter().any(|&seg| seg == "." || seg == "..") {
+        return None;
+    }
+    Some(segs.join("\\"))
+}
+
 /// Play a sound file or a random `.wav`/`.ogg` from a folder directly by path relative to
 /// `Data\Sound\` (kNVSE `SoundPath:` animation text keys, `docs/spec-notes/ext-knvse.md`
 /// §8). `at`: `None` plays non-positionally at the listener (player 1st person);
@@ -1721,20 +1787,8 @@ impl Sfx {
     /// once in [`Sfx::folders`] when it names a folder rather than a `.wav`/`.ogg` file.
     /// Never overwrites an already-loaded SOUN record [design].
     fn ensure_anim_path_sound(&mut self, vfs: &fnv_vfs::Vfs, raw_path: &str) -> Option<FormId> {
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() || trimmed.contains(':') || trimmed.chars().any(char::is_control) {
-            return None;
-        }
-        let norm = fnv_vfs::normalize(trimmed);
-        let rel = norm
-            .strip_prefix("data\\sound\\")
-            .or_else(|| norm.strip_prefix("sound\\"))
-            .unwrap_or(&norm)
-            .trim_matches('\\');
-        if rel.is_empty() || rel.split('\\').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
-            return None;
-        }
-        if let Some(&id) = self.anim_path_ids.get(rel) {
+        let rel = normalize_sound_path(raw_path)?;
+        if let Some(&id) = self.anim_path_ids.get(&rel) {
             return Some(id);
         }
         while self.next_anim_path < MAX_ANIM_PATH_SOUNDS {
@@ -1745,16 +1799,16 @@ impl Sfx {
             }
             let s = Sound {
                 edid: Some(format!("soundpath {rel}")),
-                file: Some(rel.to_string()),
+                file: Some(rel.clone()),
                 min_distance: 100.0,
                 max_distance: 2000.0,
                 ..Default::default()
             };
-            if let Some(folder) = folder_of(&sound_path(rel)) {
+            if let Some(folder) = folder_of(&sound_path(&rel)) {
                 self.folders.entry(folder.clone()).or_insert_with(|| list_folder(vfs, &folder));
             }
             self.forms.sounds.insert(id, s);
-            self.anim_path_ids.insert(rel.to_string(), id);
+            self.anim_path_ids.insert(rel, id);
             return Some(id);
         }
         if self.reported.insert("soundpath limit".to_string()) {
@@ -2321,6 +2375,7 @@ fn request(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &mut Ve
         if let Wanted::Script { id, .. } = wanted {
             heard.push((id, Some(0.0)));
         }
+        notify_sound_path_for_sound(sfx, sound, false);
         return None;
     };
     match file_now(sfx, vfs, &r.path, &r.name) {
@@ -2328,8 +2383,16 @@ fn request(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &mut Ve
             sfx.waiting.push(Waiting { sound, path: Some(r.path), frame: sfx.frame, asked, wanted });
             None
         }
-        FileNow::Ready(h) => begin(out, sfx, heard, &r, Some(h), sound, wanted, None, asked).entity(),
-        FileNow::Broken => begin(out, sfx, heard, &r, None, sound, wanted, None, asked).entity(),
+        FileNow::Ready(h) => {
+            let begun = begin(out, sfx, heard, &r, Some(h), sound, wanted, None, asked);
+            notify_sound_path_for_begun(sfx, sound, begun);
+            begun.entity()
+        }
+        FileNow::Broken => {
+            let begun = begin(out, sfx, heard, &r, None, sound, wanted, None, asked);
+            notify_sound_path_for_begun(sfx, sound, begun);
+            begun.entity()
+        }
     }
 }
 
@@ -2679,6 +2742,8 @@ fn play(
     for r in path_sounds.read() {
         if let Some(sound) = sfx.ensure_anim_path_sound(vfs, &r.path) {
             request(&mut out, sfx, vfs, &mut ss.heard, sound, Wanted::Once(r.at));
+        } else {
+            notify_sound_path(&r.path, false);
         }
     }
     for (id, sound, source, at) in std::mem::take(&mut ss.plays) {
@@ -2721,6 +2786,7 @@ fn start_decided(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &
             if let Wanted::Script { id, .. } = w.wanted {
                 heard.push((id, Some(0.0)));
             }
+            notify_sound_path_for_sound(sfx, w.sound, false);
             continue;
         }
         let started = match w.path.take() {
@@ -2731,6 +2797,7 @@ fn start_decided(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &
                     if let Wanted::Script { id, .. } = w.wanted {
                         heard.push((id, Some(0.0)));
                     }
+                    notify_sound_path_for_sound(sfx, w.sound, false);
                     continue;
                 };
                 match file_now(sfx, vfs, &r.path, &r.name) {
@@ -2752,6 +2819,7 @@ fn start_decided(out: &mut Out, sfx: &mut Sfx, vfs: &Arc<fnv_vfs::Vfs>, heard: &
                 begin(out, sfx, heard, &r, handle, w.sound, w.wanted, Some(waited), w.asked)
             }
         };
+        notify_sound_path_for_begun(sfx, w.sound, started);
         if late && matches!(started, Begun::Started(_)) {
             sfx.waits.started_late(waited, w.asked.elapsed().as_secs_f32() * 1000.0);
         }
@@ -2956,6 +3024,7 @@ impl Sfx {
                 let p = self.pending.remove(i);
                 self.release(p.sound, p.slot, false);
                 self.replacements_cancelled += 1;
+                notify_sound_path_for_sound(self, p.sound, false);
             } else {
                 i += 1;
             }
@@ -2967,8 +3036,9 @@ impl Sfx {
         let mut i = 0;
         while i < self.delayed.len() {
             if drop(&self.delayed[i]) {
-                self.delayed.remove(i);
+                let d = self.delayed.remove(i);
                 self.waits.cancelled += 1;
+                notify_sound_path_for_sound(self, d.sound, false);
             } else {
                 i += 1;
             }
@@ -3049,6 +3119,7 @@ fn start_delayed(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option<f32>
         if begun != Begun::Waiting {
             sfx.waits.decided(sfx.frame.saturating_sub(d.asked_frame), matches!(begun, Begun::Started(_)));
         }
+        notify_sound_path_for_begun(sfx, d.sound, begun);
         one_shot_decided(out, sfx, heard, d.sound, d.wanted, seconds, begun);
     }
 }
@@ -3072,6 +3143,7 @@ fn start_replacements(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option
             sfx.release(p.sound, p.slot, true);
             sfx.replacements_expired += 1;
             log_key_too_late(sfx, p.sound, p.wanted, p.asked);
+            notify_sound_path_for_sound(sfx, p.sound, false);
             continue;
         }
         let (seconds, begun) = one_shot_ready(out, sfx, &p.r, p.handle, p.sound, p.wanted, p.asked, p.frame, Some((p.slot, p.speed)));
@@ -3082,6 +3154,7 @@ fn start_replacements(out: &mut Out, sfx: &mut Sfx, heard: &mut Vec<(u32, Option
         // Begun (or silent) now: counted by the frames from its request to this one, the
         // wait for its file and for its slot both.
         sfx.waits.decided(sfx.frame.saturating_sub(p.frame), matches!(begun, Begun::Started(_)));
+        notify_sound_path_for_begun(sfx, p.sound, begun);
         one_shot_decided(out, sfx, heard, p.sound, p.wanted, seconds, begun);
     }
 }
@@ -5186,6 +5259,130 @@ mod tests {
         let picked = pick_file(&mut sfx, &vfs, "fx\\takes").unwrap();
         assert!(picked.starts_with("sound\\fx\\takes\\"), "{picked}");
         assert_eq!(pick_file(&mut sfx, &vfs, "fx\\nothing"), None);
+    }
+
+    #[test]
+    fn sound_path_tap_observes_relative_prefixed_folder_and_missing_paths_without_altering_playback() {
+        static RECORDED: std::sync::OnceLock<std::sync::Mutex<Vec<(String, bool)>>> =
+            std::sync::OnceLock::new();
+        fn tap(path: &str, played: bool) {
+            if let Ok(mut v) = RECORDED.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock() {
+                v.push((path.to_string(), played));
+            }
+        }
+        RECORDED.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock().unwrap().clear();
+
+        let (mut app, _files) = sound_app();
+        app.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 100.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+        app.world_mut().resource_mut::<Sfx>().indexed = true;
+
+        // 1. Tap disabled -> production relative/prefixed/folder playback still works cleanly.
+        set_sound_path_tap(None);
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        run_until(&mut app, |w| w.resource::<Sfx>().played >= 1);
+        assert!(RECORDED.get().unwrap().lock().unwrap().is_empty());
+
+        // 2. Tap enabled -> relative, Sound/-prefixed, folder, and missing paths all report accurately.
+        set_sound_path_tap(Some(tap));
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        run_until(&mut app, |w| w.resource::<Sfx>().played >= 2);
+        app.world_mut().write_message(PlaySoundPath { path: "Sound/FX/Beep.wav".into(), at: None });
+        run_until(&mut app, |w| w.resource::<Sfx>().played >= 3);
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\takes".into(), at: None });
+        run_until(&mut app, |w| w.resource::<Sfx>().played >= 4);
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\no_such_file.wav".into(), at: None });
+        app.update();
+        run_until(&mut app, |w| w.resource::<Sfx>().decoding.is_empty());
+        set_sound_path_tap(None);
+
+        let events = RECORDED.get().unwrap().lock().unwrap().clone();
+        assert!(events.iter().any(|(p, ok)| p == "fx\\beep.wav" && *ok));
+        assert!(events.iter().any(|(p, ok)| p == "fx\\takes" && *ok));
+        assert!(events.iter().any(|(p, ok)| p == "fx\\no_such_file.wav" && !*ok));
+    }
+
+    #[test]
+    fn sound_path_tap_defers_waiting_replacement_until_start_or_expiry_or_refusal() {
+        static RECORDED: std::sync::OnceLock<std::sync::Mutex<Vec<(String, bool)>>> =
+            std::sync::OnceLock::new();
+        fn tap(path: &str, played: bool) {
+            if let Ok(mut v) = RECORDED.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock() {
+                v.push((path.to_string(), played));
+            }
+        }
+        let take_events = || {
+            let mut g = RECORDED.get_or_init(|| std::sync::Mutex::new(Vec::new())).lock().unwrap();
+            std::mem::take(&mut *g)
+        };
+        take_events();
+
+        let (mut app, _files) = sound_app_with_output();
+        app.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 100.0, feet: [0.0; 3], body_eye: None, body_view: None, placed: None });
+        app.world_mut().resource_mut::<Sfx>().indexed = true;
+        // Pre-warm decoded beep handle via PlaySoundPath so subsequent saturating plays hit FileNow::Ready.
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        run_until(&mut app, |w| w.resource::<Sfx>().played >= 1);
+        // Let the warm-up voice finish cleanly so all MAX_SAME slots start empty.
+        play_for(&app, 600);
+        app.update();
+        assert_eq!(count::<OneShot>(&mut app), 0);
+        app.world_mut().resource_mut::<Sfx>().one_shot_wait = MAX_ONE_SHOT_WAIT;
+
+        set_sound_path_tap(Some(tap));
+        take_events();
+
+        // 1. Saturate all MAX_SAME slots of fx\beep.wav and let them play briefly so they are not same-frame.
+        for _ in 0..MAX_SAME {
+            app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        }
+        app.update();
+        play_for(&app, 10);
+        assert_eq!(count::<OneShot>(&mut app), MAX_SAME);
+        let sat_events = take_events();
+        assert_eq!(sat_events.len(), MAX_SAME);
+        assert!(sat_events.iter().all(|(p, ok)| p == "fx\\beep.wav" && *ok));
+
+        // 2. A (MAX_SAME + 1)th request enters Begun::Waiting (Replacement): NO acknowledgement while waiting!
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        app.update();
+        assert_eq!(app.world().resource::<Sfx>().pending.len(), 1);
+        assert!(take_events().is_empty(), "Waiting replacement must not prematurely report failure or success");
+        app.update();
+        play_for(&app, 2);
+        app.update();
+        assert_eq!(app.world().resource::<Sfx>().pending.len(), 1);
+        assert!(take_events().is_empty(), "Still waiting while fade is unfinished");
+
+        // 3. Fade finishes -> replacement starts -> EXACTLY ONE true acknowledgement!
+        play_for(&app, 10);
+        app.update();
+        assert!(app.world().resource::<Sfx>().pending.is_empty());
+        assert_eq!(take_events(), vec![("fx\\beep.wav".to_string(), true)]);
+
+        // 4. Terminal refusal when all MAX_SAME slots already have reserved replacements.
+        play_for(&app, 10);
+        for _ in 0..MAX_SAME {
+            app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        }
+        app.update();
+        assert_eq!(app.world().resource::<Sfx>().pending.len(), MAX_SAME);
+        assert!(take_events().is_empty(), "All MAX_SAME waiting replacements defer acknowledgement");
+        // Next request has no unreserved slot -> immediate Begun::Refused -> EXACTLY ONE false acknowledgement!
+        app.world_mut().write_message(PlaySoundPath { path: "fx\\beep.wav".into(), at: None });
+        app.update();
+        assert_eq!(take_events(), vec![("fx\\beep.wav".to_string(), false)]);
+
+        // 5. Expiry of waiting replacements -> EXACTLY ONE false acknowledgement per expired replacement!
+        app.world_mut().resource_mut::<Sfx>().one_shot_wait = Duration::ZERO;
+        std::thread::sleep(Duration::from_millis(2));
+        play_for(&app, 10);
+        app.update();
+        assert!(app.world().resource::<Sfx>().pending.is_empty());
+        let expired_events = take_events();
+        assert_eq!(expired_events.len(), MAX_SAME);
+        assert!(expired_events.iter().all(|(p, ok)| p == "fx\\beep.wav" && !*ok));
+
+        set_sound_path_tap(None);
     }
 
     #[test]

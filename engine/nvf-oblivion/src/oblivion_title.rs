@@ -285,6 +285,7 @@ fn credits_and_nav(
             PointerState::Pressed => {
                 credits_focus.0 = true;
                 spawn_credits_modal(&mut commands);
+                crate::oblivion_telemetry::emit_menu_action("credits", true, "title_menu", "credits");
                 return;
             }
             PointerState::None => {}

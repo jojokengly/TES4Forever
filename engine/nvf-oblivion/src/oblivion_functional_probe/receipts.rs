@@ -345,6 +345,19 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
             );
         }
     }
+    if id == "intro" {
+        if let Some(intro) = world.get_resource::<nvf_play::intro::Intro>() {
+            let decoded = intro.decoded_frames();
+            let presented = intro.presented_frames();
+            if decoded > 0 || presented > 0 || intro.was_skipped().is_some() {
+                put!("decoded", decoded);
+                put!("presented", presented);
+                if let Some(skipped) = intro.was_skipped() {
+                    put!("skipped", skipped);
+                }
+            }
+        }
+    }
     if id == "mq01_valen" {
         if let Some(g) = world
             .get_resource::<ScriptState>()
@@ -903,6 +916,24 @@ pub(super) fn activate(world: &mut World) -> bool {
     })
 }
 
+/// Returns `true` only when an attributable DLC quest state transition occurred between
+/// `initial` and `current` (newly started/progressed, `running` flipped `false -> true`,
+/// or `stage` changed). An unchanged already-running quest with a positive stage returns `false`.
+fn dlc_quest_event_observed(
+    initial: Option<&(bool, i32)>,
+    current: Option<&(bool, i32)>,
+) -> bool {
+    let Some(&(now_running, now_stage)) = current else {
+        return false;
+    };
+    match initial {
+        None => now_running || now_stage > 0,
+        Some(&(init_running, init_stage)) => {
+            (!init_running && now_running) || now_stage != init_stage
+        }
+    }
+}
+
 pub(super) fn quest_events(
     world: &World,
     id: &str,
@@ -980,13 +1011,31 @@ pub(super) fn quest_events(
         .and_then(|q| q.resolve_in(game.data))
     };
     if let Some(key) = quest {
+        let initial_q = initial.quests.get(&key);
         let active = now.quests.get(&key);
-        out.insert("quest_active".into(), json!(active.is_some_and(|v| v.0)));
+        let is_running = active.is_some_and(|v| v.0);
+        out.insert("quest_active".into(), json!(is_running));
         out.insert(
             "event_observed".into(),
-            json!(active.is_some() && active != initial.quests.get(&key)),
+            json!(dlc_quest_event_observed(initial_q, active)),
         );
     }
+}
+
+#[test]
+fn dlc_quest_event_observed_rejects_unchanged_running_quest() {
+    // Negative control: an already-running quest with positive stage whose before and after
+    // snapshots are identical must NOT report event_observed = true.
+    assert!(!dlc_quest_event_observed(Some(&(true, 10)), Some(&(true, 10))));
+    assert!(!dlc_quest_event_observed(Some(&(false, 0)), Some(&(false, 0))));
+    assert!(!dlc_quest_event_observed(None, Some(&(false, 0))));
+    assert!(!dlc_quest_event_observed(Some(&(true, 10)), None));
+
+    // Positive controls: attributable transitions between before and after snapshots.
+    assert!(dlc_quest_event_observed(Some(&(false, 0)), Some(&(true, 0))));
+    assert!(dlc_quest_event_observed(Some(&(true, 10)), Some(&(true, 20))));
+    assert!(dlc_quest_event_observed(None, Some(&(true, 0))));
+    assert!(dlc_quest_event_observed(None, Some(&(false, 10))));
 }
 
 #[test]

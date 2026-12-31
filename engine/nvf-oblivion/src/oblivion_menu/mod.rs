@@ -555,6 +555,7 @@ fn journal_keys(
                         let id = *id;
                         cache.ensure_loaded(play_world.as_deref());
                         if let Some(sim) = sim.as_deref_mut() {
+                            crate::oblivion_telemetry::record_potion_drink_source(id, true);
                             dispatch_inventory_item_action(
                                 id,
                                 sim,

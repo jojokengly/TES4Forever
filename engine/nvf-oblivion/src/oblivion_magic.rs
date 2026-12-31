@@ -4168,6 +4168,19 @@ fn process_oblivion_magic_item_requests(
                     "active_potion_count": runtime.state.active_potions.len(),
                 }),
             );
+            let by_hotkey = crate::oblivion_telemetry::take_potion_drink_source(req.potion_id);
+            crate::oblivion_telemetry::emit_potion_consume_event(
+                &pot.edid,
+                by_hotkey,
+                false,
+                true,
+                runtime.state.active_potions.len() as u32,
+                0,
+                0.0,
+                0.0,
+                0.0,
+                Some(false),
+            );
             continue;
         }
         // Cap, catalog and quantity are checked before any debit. No other
@@ -4234,6 +4247,19 @@ fn process_oblivion_magic_item_requests(
                         (0., 0., 0.)
                     };
                 finish(Ok(out.immediate_effect_ids.len()));
+                let by_hotkey = crate::oblivion_telemetry::take_potion_drink_source(pot.form_id);
+                crate::oblivion_telemetry::stage_potion_consume(
+                    crate::oblivion_telemetry::PendingPotionConsume {
+                        item_edid: pot.edid.clone(),
+                        sfx_path: sfx.path.clone(),
+                        by_hotkey,
+                        active_potion_count: out.active_potion_count as u32,
+                        count_delta: -1,
+                        hp_delta,
+                        mp_delta,
+                        sp_delta,
+                    },
+                );
                 sfx_out.write(sfx);
                 crate::oblivion_telemetry::emit(
                     "potion_consume",
@@ -4244,7 +4270,6 @@ fn process_oblivion_magic_item_requests(
                         "hp_delta": hp_delta,
                         "mp_delta": mp_delta,
                         "sp_delta": sp_delta,
-                        "drink_sfx_played": true,
                         "fifth_potion_blocked": false,
                         "active_potion_count": out.active_potion_count,
                     }),
@@ -4281,6 +4306,19 @@ fn process_oblivion_magic_item_requests(
                         "fifth_potion_blocked": true,
                         "active_potion_count": active,
                     }),
+                );
+                let by_hotkey = crate::oblivion_telemetry::take_potion_drink_source(req.potion_id);
+                crate::oblivion_telemetry::emit_potion_consume_event(
+                    &pot.edid,
+                    by_hotkey,
+                    false,
+                    true,
+                    active as u32,
+                    0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    Some(false),
                 );
             }
             Err(PotionError::EmptyPotion) => {

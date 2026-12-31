@@ -211,6 +211,10 @@ pub struct MainMenu {
     /// True when `Entry::Settings` was most recently opened by an explicit pointer click
     /// (`PointerState::Pressed`) rather than keyboard/gamepad/test-aid activation.
     pub settings_opened_by_click: bool,
+    /// Read-only observability record of the most recent activated title menu entry:
+    /// `(entry, by_click, monotonic_seq)`.
+    pub last_entry_action: Option<(Entry, bool, u64)>,
+    action_seq: u64,
     /// The Co-op switch as of this frame (`crate::lobby::CoopSwitch`).
     pub coop: bool,
     /// The Co-op switch the entries were last drawn with (none before they are drawn): they
@@ -851,6 +855,8 @@ fn choose(
         }
     }
     info!("main menu: {}", e.label());
+    menu.action_seq = menu.action_seq.wrapping_add(1);
+    menu.last_entry_action = Some((e, by_click, menu.action_seq));
     sounds.write(UiSound { menu: UiMenu::MainMenu, event: UiEvent::Picked });
     match e {
         Entry::Continue => {

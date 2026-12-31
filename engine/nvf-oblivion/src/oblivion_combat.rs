@@ -2882,6 +2882,7 @@ fn step_oblivion_player_combat(
         if control.trigger {
             if state.bow_draw_secs.is_none() {
                 state.bow_draw_secs = Some(0.0);
+                crate::oblivion_telemetry::reset_bow_draw_anim_ack();
                 // T113 P0: Drive held 1P/3P bow draw pose immediately when draw begins (before release!).
                 let draw_clip = combat_anim_path(
                     perspective,
@@ -2913,6 +2914,7 @@ fn step_oblivion_player_combat(
                 }
             }
         } else if let Some(draw_secs) = state.bow_draw_secs.take() {
+            let draw_anim_played = crate::oblivion_telemetry::take_bow_draw_anim_ack();
             if let Some(m) = magic.as_deref_mut() {
                 m.state.break_invisibility_on_action(false);
             }
@@ -3000,6 +3002,12 @@ fn step_oblivion_player_combat(
                 info!(
                     "oblivion combat: bow fired {} (ammo={}, speed={:.0}, tension={:.2})",
                     req.nif_path, req.ammo_id, speed, tension
+                );
+                crate::oblivion_telemetry::emit_bow_shot_event(
+                    draw_anim_played,
+                    tension,
+                    speed,
+                    (bow_damage + arrow_damage) * tension,
                 );
                 arrows.arrows.push(OblivionArrowFlight {
                     pos: req.origin,

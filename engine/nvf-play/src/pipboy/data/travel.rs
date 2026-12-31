@@ -449,9 +449,25 @@ pub fn landing_beside(feet: [f32; 3], yaw: f32) -> [f32; 3] {
     [feet[0] + yaw.cos() * BESIDE, feet[1] - yaw.sin() * BESIDE, feet[2]]
 }
 
+/// Read-only observability record of a fast-travel trip dispatched by [`depart`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastTravelArrivalRecord {
+    pub seq: u64,
+    pub dest_cell: Option<u32>,
+    pub dest_world: Option<u32>,
+    pub dest_feet: [f32; 3],
+    /// Actual observed game-hour delta after `advance_hours` succeeded (`None` if clock advance failed).
+    pub observed_hours_advanced: Option<f32>,
+}
+
 /// A trip waiting for the Pip-Boy to go away, plus an optional TES4 resident-hours skip `(epoch, hours)`.
 #[derive(Resource, Default)]
-pub struct Pending(Option<Trip>, Option<(u64, f64)>);
+pub struct Pending(
+    Option<Trip>,
+    Option<(u64, f64)>,
+    Option<FastTravelArrivalRecord>,
+    u64,
+);
 
 impl Pending {
     /// Take the resident-hours skip once for the matching runtime session epoch.
@@ -461,6 +477,11 @@ impl Pending {
             self.1 = None;
             h
         })
+    }
+
+    /// Read-only record of the most recent dispatched fast travel destination & hours.
+    pub fn last_completed(&self) -> Option<&FastTravelArrivalRecord> {
+        self.2.as_ref()
     }
 }
 
@@ -656,6 +677,22 @@ pub fn go(
 #[cfg(test)]
 mod itr_pre_fast_travel_tests;
 
+/// Compute elapsed game hours strictly from fractional `days_passed` deltas.
+/// `fnv_sim::Clock::advance` already increments `days_passed` by `hours / 24.0` while
+/// separately wrapping `hour`, so adding `hour` would double-count daytime trips and
+/// underflow across midnight.
+pub(crate) fn observed_calendar_hours_delta(
+    before: fnv_sim::clock::Calendar,
+    after: fnv_sim::clock::Calendar,
+) -> f32 {
+    let delta = (f64::from(after.days_passed) - f64::from(before.days_passed)) * 24.0;
+    if delta.is_finite() && delta > -1e-4 {
+        delta.max(0.0) as f32
+    } else {
+        0.0
+    }
+}
+
 /// Once the game runs again: the trip goes out behind the loading screen, the clock moves
 /// on and the teammates come along.
 #[allow(clippy::too_many_arguments)]
@@ -691,20 +728,36 @@ pub fn depart(
     if let Some(mut l) = landing {
         l.0 = true;
     }
-    if t.hours > 0.0 {
-        match sim.world.advance_hours(t.hours) {
+    let observed_hours_advanced = if t.hours > 0.0 {
+        let cal_before = sim.world.calendar().ok();
+        let obs = match sim.world.advance_hours(t.hours) {
             Ok(c) => {
                 if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
                     pending.1 = Some((rt.session_epoch(), t.hours));
                 }
                 info!("fast travel: {:.2} hours passed (GameHour {:.3}, GameDaysPassed {:.3})", t.hours, c.hour, c.days_passed);
+                cal_before.map(|b| observed_calendar_hours_delta(b, c))
             }
-            Err(e) => warn!("fast travel: the game clock cannot advance: {e}"),
-        }
+            Err(e) => {
+                warn!("fast travel: the game clock cannot advance: {e}");
+                None
+            }
+        };
         for _ in 0..t.hours.floor() as u32 {
             passed.write(HourPassed { sleep: false });
         }
-    }
+        obs
+    } else {
+        Some(0.0)
+    };
+    pending.3 = pending.3.wrapping_add(1);
+    pending.2 = Some(FastTravelArrivalRecord {
+        seq: pending.3,
+        dest_cell: t.cell,
+        dest_world: t.travel.world,
+        dest_feet: t.travel.feet,
+        observed_hours_advanced,
+    });
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     crate::script::with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
@@ -935,5 +988,53 @@ end)"#,
         let mut sim = bottle_game("NukaColaQuantum");
         sim.world.add_item(FormId::PLAYER_REF, FormId(BOTTLE), 1).unwrap();
         assert_eq!(travel_bottle(&mut sim), None, "an editor ID no record has");
+    }
+
+    #[test]
+    fn observed_fast_travel_hours_uses_fractional_days_passed_without_double_counting() {
+        let mut forms = fnv_sim::FormStore::default();
+        for (id, edid, val) in [
+            (0x35u32, "GameYear", 2281.0f32),
+            (0x36, "GameMonth", 10.0),
+            (0x37, "GameDay", 19.0),
+            (0x38, "GameHour", 10.0),
+            (0x39, "GameDaysPassed", 1.0),
+            (0x3A, "TimeScale", 30.0),
+        ] {
+            forms.edids.insert(edid.to_ascii_lowercase(), FormId(id));
+            forms.globals.insert(FormId(id), val);
+        }
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::default());
+        let mut world = fnv_sim::World::new(forms, refs, Default::default());
+
+        // 1. Daytime +2.0h -> ~2.0h (NOT 4.0h).
+        let b1 = world.calendar().expect("calendar before daytime trip");
+        let a1 = world.advance_hours(2.0).expect("advance daytime +2h");
+        let d1 = observed_calendar_hours_delta(b1, a1);
+        assert!((d1 - 2.0).abs() < 1e-3, "daytime +2h must report ~2.0h, got {d1}");
+
+        // 2. Midnight-crossing 23:00 + 2.0h -> ~2.0h (NOT 0.0h).
+        world.set_global(FormId(0x38), 23.0).expect("set 23:00");
+        let b2 = world.calendar().expect("calendar before midnight trip");
+        let a2 = world.advance_hours(2.0).expect("advance midnight +2h");
+        let d2 = observed_calendar_hours_delta(b2, a2);
+        assert!((d2 - 2.0).abs() < 1e-3, "midnight-crossing +2h must report ~2.0h, got {d2}");
+
+        // 3. Multi-day +30.0h -> ~30.0h.
+        let b3 = world.calendar().expect("calendar before multi-day trip");
+        let a3 = world.advance_hours(30.0).expect("advance +30h");
+        let d3 = observed_calendar_hours_delta(b3, a3);
+        assert!((d3 - 30.0).abs() < 1e-3, "multi-day +30h must report ~30.0h, got {d3}");
+
+        // 4. Failed advance_hours (missing clock globals) yields None.
+        let empty_forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let mut broken_world = fnv_sim::World::new(empty_forms, refs, Default::default());
+        let cal_before = broken_world.calendar().ok();
+        let observed = match broken_world.advance_hours(2.0) {
+            Ok(c) => cal_before.map(|b| observed_calendar_hours_delta(b, c)),
+            Err(_) => None,
+        };
+        assert_eq!(observed, None, "failed advance_hours must leave observed_hours_advanced as None");
     }
 }

@@ -1122,7 +1122,7 @@ pub fn read_snapshot_with_local(
     location: Option<&nvf_play::Location>,
     player: Option<&nvf_play::player::Player>,
     data_state: Option<&nvf_play::pipboy::data::DataState>,
-    _active_quest_override: Option<FormId>,
+    active_quest_override: Option<FormId>,
     local_cache: Option<&OblivionLocalMapCache>,
 ) -> JournalMapSnapshot {
     let mut snap = JournalMapSnapshot::default();
@@ -1170,10 +1170,12 @@ pub fn read_snapshot_with_local(
         }
     }
 
-    // Share exact `ForceActiveQuest`-first precedence with `pipboy::data::active_quest`.
-    let active_quest_id = script.and_then(|s| s.rt.as_ref()).and_then(|rt| {
-        nvf_play::pipboy::data::active_quest(data_state, &rt.game)
-    });
+    // Share exact `ForceActiveQuest`-first precedence with `pipboy::data::active_quest`,
+    // falling back to an explicit UI selection override when no script/data active quest is set.
+    let active_quest_id = script
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| nvf_play::pipboy::data::active_quest(data_state, &rt.game))
+        .or(active_quest_override);
     if let (Some(rt), Some(sim_state), Some(loc), Some(aq)) = (
         script.and_then(|s| s.rt.as_ref()),
         sim,

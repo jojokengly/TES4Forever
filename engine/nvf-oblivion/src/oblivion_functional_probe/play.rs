@@ -13,8 +13,9 @@ use nvf_play::{
 pub(super) struct Actions {
     book: Option<(FormId, i32)>,
     page: Option<usize>,
-    text: Option<usize>,
+    pub(super) text: Option<usize>,
     grip: Option<Vec3>,
+    grab_pressed: bool,
     moved: f32,
     lock: Option<FormId>,
     pinned: usize,
@@ -107,7 +108,13 @@ impl Actions {
             })
             .is_some_and(|l| !l.locked)
     }
-    pub(super) fn tick(&mut self, world: &mut World, id: &str, tick: u16) {
+    pub(super) fn tick(
+        &mut self,
+        world: &mut World,
+        id: &str,
+        tick: u16,
+        interventions: &mut Vec<String>,
+    ) {
         if id.starts_with("hotkey") && tick == 4 {
             use crate::oblivion_menu::hotkey_wheel::{
                 HotkeyEntry, HotkeySlotButton, HotkeyWheelState,
@@ -133,21 +140,31 @@ impl Actions {
         }
         if matches!(id, "book" | "scroll") {
             if tick == 1 {
-                self.book = interactions::live(world, |g| {
-                    // Installed reader fixtures shared with live_submenus.
-                    let book = FormId(if id == "book" { 0x243ec } else { 0xaa084 });
-                    let player = FormId::PLAYER_REF;
-                    let before = g.world.item_count(player, book).ok()?;
-                    let reference = if id == "book" {
-                        let p = g.world.peek(player)?;
-                        Some(g.world.place(book, p.cell, p.pos, [0.; 3], 1).ok()?)
-                    } else {
-                        None
-                    };
-                    g.show_book_menu(book, reference, reference.is_some())
-                        .then_some((book, before))
-                })
-                .flatten();
+                let mut opened_book = None;
+                maybe_diagnostic_mutate(
+                    world,
+                    interventions,
+                    id,
+                    "stage_world_book_fixture",
+                    |world| {
+                        opened_book = interactions::live(world, |g| {
+                            // Installed reader fixtures shared with live_submenus.
+                            let book = FormId(if id == "book" { 0x243ec } else { 0xaa084 });
+                            let player = FormId::PLAYER_REF;
+                            let before = g.world.item_count(player, book).ok()?;
+                            let reference = if id == "book" {
+                                let p = g.world.peek(player)?;
+                                Some(g.world.place(book, p.cell, p.pos, [0.; 3], 1).ok()?)
+                            } else {
+                                None
+                            };
+                            g.show_book_menu(book, reference, reference.is_some())
+                                .then_some((book, before))
+                        })
+                        .flatten();
+                    },
+                );
+                self.book = opened_book;
             }
             if let Some(open) = world
                 .get_resource::<ScriptState>()
@@ -167,24 +184,12 @@ impl Actions {
                     self.page = Some(view.page);
                 }
             }
-            if self.text.is_some() {
-                let key = if tick < 10 {
-                    KeyCode::ArrowRight
-                } else if id == "book" {
-                    KeyCode::KeyE
-                } else {
-                    KeyCode::Escape
-                };
-                let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
-                match tick {
-                    5 | 10 => keys.press(key),
-                    6 | 11 => keys.release(key),
-                    _ => {}
-                }
-            }
+            // Book navigation/take/close keys are injected in PreUpdate (`book_keys`) so
+            // `BookMenu` in `PlaySet::Ui` receives `just_pressed` on the same frame.
         }
         if id == "grab" {
-            if tick == 16
+            if !self.grab_pressed
+                && (10..=26).contains(&tick)
                 && world
                     .get_resource::<nvf_play::grab::GrabState>()
                     .and_then(|g| g.candidate.as_ref())
@@ -193,11 +198,13 @@ impl Actions {
                 world
                     .resource_mut::<ButtonInput<KeyCode>>()
                     .press(KeyCode::KeyZ);
+                self.grab_pressed = true;
             }
-            if tick == 31 {
+            if tick == 34 && self.grab_pressed {
                 world
                     .resource_mut::<ButtonInput<KeyCode>>()
                     .release(KeyCode::KeyZ);
+                self.grab_pressed = false;
             }
             if world
                 .get_resource::<nvf_play::grab::GrabState>()
@@ -262,6 +269,21 @@ impl Actions {
             }
         }
         if id == "sleep" && tick == 1 {
+            maybe_diagnostic_mutate(
+                world,
+                interventions,
+                id,
+                "grant_sleep_levelup_progress",
+                |world| {
+                    interactions::live(world, |g| {
+                        if let Some(o) = g.player.oblivion.as_mut() {
+                            if o.major_skill_ups_since_level < 10 {
+                                o.major_skill_ups_since_level = 10;
+                            }
+                        }
+                    });
+                },
+            );
             if let Some(key) = fixture(world, true) {
                 aim(world, key);
                 world.resource_mut::<nvf_play::activate::ActivateNext>().0 = Some(key.0);
@@ -433,6 +455,66 @@ pub(super) fn rested(
         r.filter(|r| r.stage == StepStage::Drive && r.request.steps[r.cursor].id == "sleep")
     {
         r.play.slept |= sleep;
+    }
+}
+
+pub(super) fn book_keys(
+    r: Option<Res<ProbeRunner>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut last: Local<Option<KeyCode>>,
+) {
+    if let Some(k) = last.take() {
+        keys.release(k);
+    }
+    let Some(r) = r.filter(|r| r.stage == StepStage::Drive && r.play.text.is_some()) else {
+        return;
+    };
+    let id = r
+        .request
+        .steps
+        .get(r.cursor)
+        .map(|s| s.id.as_str())
+        .unwrap_or("");
+    if !matches!(id, "book" | "scroll") {
+        return;
+    }
+    let key = match (id, r.ticks) {
+        ("book", 5) => Some(KeyCode::ArrowRight),
+        ("book", 10) => Some(KeyCode::KeyE),
+        ("scroll", 10) => Some(KeyCode::Escape),
+        _ => None,
+    };
+    if let Some(k) = key {
+        keys.press(k);
+        *last = Some(k);
+    }
+}
+
+pub(super) fn sneak_keys(
+    r: Option<Res<ProbeRunner>>,
+    controls: Option<Res<nvf_play::player::Controls>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut pressed: Local<bool>,
+) {
+    if std::mem::take(&mut *pressed) {
+        keys.release(KeyCode::ControlLeft);
+    }
+    let Some(r) = r else {
+        return;
+    };
+    let id = r
+        .request
+        .steps
+        .get(r.cursor)
+        .map(|s| s.id.as_str())
+        .unwrap_or("");
+    let sneaking = controls.is_some_and(|c| c.sneaking);
+    let want_sneak = matches!(id, "hidden" | "detected") && r.stage == StepStage::Drive;
+    let should_toggle = (want_sneak && !sneaking && r.ticks <= 2)
+        || (!matches!(id, "hidden" | "detected") && sneaking && r.stage == StepStage::Prepare);
+    if should_toggle {
+        keys.press(KeyCode::ControlLeft);
+        *pressed = true;
     }
 }
 

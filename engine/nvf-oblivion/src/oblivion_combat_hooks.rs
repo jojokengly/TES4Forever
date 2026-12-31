@@ -134,6 +134,18 @@ pub(crate) fn oblivion_actor_attacks(
         let incoming_power = b.anim.is_some();
         let (attacker_kind, weapon_base_damage) =
             classify_attacker_weapon(b.weapon, play_world.as_deref().map(|pw| pw.lo));
+        if crate::oblivion_telemetry::is_enabled() {
+            let attacker_edid = play_world
+                .as_deref()
+                .and_then(|pw| {
+                    let base = sim.base_of(b.attacker.0)?;
+                    Some(crate::oblivion_telemetry::actor_edid_from_load_order(pw.lo, base.0))
+                })
+                .unwrap_or_default();
+            let unarmed = b.weapon.is_none()
+                && matches!(attacker_kind, OblivionWeaponKind::HandToHand);
+            crate::oblivion_telemetry::emit_ai_combat_strike(&attacker_edid, unarmed);
+        }
         let attacker_skill: u8 = attacker_kind
             .governing_skill_av()
             .and_then(|av| {

@@ -402,10 +402,25 @@ impl ClipboardIo for SystemClipboard {
     }
 }
 
+/// Read-only observability record of the most recent console `coc`/`cow`/`coe` teleport attempt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConsoleTeleportRecord {
+    pub seq: u64,
+    pub command: &'static str,
+    pub requested: String,
+    pub resolved: bool,
+    pub cell_form_id: u32,
+    pub is_exterior: bool,
+    pub dest_z: f32,
+}
+
 /// The console's state.
 #[derive(Resource, Default)]
 pub struct Console {
     pub open: bool,
+    /// Read-only observability record of the most recent `coc`/`cow`/`coe` command.
+    pub last_teleport: Option<ConsoleTeleportRecord>,
+    teleport_seq: u64,
     /// Tab is available to the prompt only if the console already owned it when
     /// script input was published, before this frame's toggle.
     tab_owned: bool,
@@ -2199,11 +2214,33 @@ fn typing(
             },
             "coc" => match coc(&sim, &play.0, rest) {
                 Ok((t, name)) => {
+                    c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                    c.last_teleport = Some(ConsoleTeleportRecord {
+                        seq: c.teleport_seq,
+                        command: "coc",
+                        requested: rest.trim().to_string(),
+                        resolved: true,
+                        cell_form_id: t.interior.unwrap_or_else(|| t.world.unwrap_or(0)),
+                        is_exterior: t.interior.is_none(),
+                        dest_z: t.feet[2],
+                    });
                     c.print(format!("Travelling to {name}"));
                     console_cell_move(script.as_deref_mut());
                     travel.write(crate::loading::TravelRequest(t));
                 }
-                Err(e) => c.print(e),
+                Err(e) => {
+                    c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                    c.last_teleport = Some(ConsoleTeleportRecord {
+                        seq: c.teleport_seq,
+                        command: "coc",
+                        requested: rest.trim().to_string(),
+                        resolved: false,
+                        cell_form_id: 0,
+                        is_exterior: false,
+                        dest_z: 0.0,
+                    });
+                    c.print(e);
+                }
             },
             "cow" | "centeronworld" | "coe" | "centeronexterior" => {
                 let words: Vec<&str> = rest.split_whitespace().collect();
@@ -2216,11 +2253,33 @@ fn typing(
                 };
                 match asked.and_then(|(w, x, y)| center_on(&play.0, w, x, y)) {
                     Ok((t, name)) => {
+                        c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                        c.last_teleport = Some(ConsoleTeleportRecord {
+                            seq: c.teleport_seq,
+                            command: "cow",
+                            requested: rest.trim().to_string(),
+                            resolved: true,
+                            cell_form_id: t.world.unwrap_or(0),
+                            is_exterior: true,
+                            dest_z: t.feet[2],
+                        });
                         c.print(format!("Travelling to {name}"));
                         console_cell_move(script.as_deref_mut());
                         travel.write(crate::loading::TravelRequest(t));
                     }
-                    Err(e) => c.print(e),
+                    Err(e) => {
+                        c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                        c.last_teleport = Some(ConsoleTeleportRecord {
+                            seq: c.teleport_seq,
+                            command: "cow",
+                            requested: rest.trim().to_string(),
+                            resolved: false,
+                            cell_form_id: 0,
+                            is_exterior: true,
+                            dest_z: 0.0,
+                        });
+                        c.print(e);
+                    }
                 }
             }
             _ => match script.as_deref_mut() {

@@ -424,6 +424,9 @@ pub fn queue_oblivion_anims(
     for req in anims.read() {
         if !is_valid_oblivion_combat_clip(req.clip_path) {
             debug!("oblivion combat render: skipping unrecognized clip path {}", req.clip_path);
+            if req.weapon_kind == Some(fnv_combat::oblivion::OblivionWeaponKind::Bow) {
+                crate::oblivion_telemetry::ack_bow_draw_anim_played(false);
+            }
             continue;
         }
         info!(

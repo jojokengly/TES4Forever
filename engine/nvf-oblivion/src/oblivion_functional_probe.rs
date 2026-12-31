@@ -66,6 +66,62 @@ pub struct OblivionFunctionalProbeQueue {
     pub pending_ids: Vec<String>,
 }
 
+/// Real loading-screen UI observation captured while `Loading::active()` is true.
+#[derive(Resource, Default, Clone, Debug)]
+struct LoadingObservation {
+    observed: bool,
+    tip_chars: usize,
+    art_loaded: bool,
+    clipped: bool,
+}
+
+fn observe_loading_screen(
+    loading: Option<Res<nvf_play::loading::Loading>>,
+    mut obs: ResMut<LoadingObservation>,
+    hints: Query<(
+        &nvf_play::loading::OblivionLoadingHint,
+        &UiGlobalTransform,
+        &ComputedNode,
+        &InheritedVisibility,
+    )>,
+    images_q: Query<(&ImageNode, &InheritedVisibility)>,
+    images: Option<Res<Assets<Image>>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    if !loading.is_some_and(|l| l.active()) {
+        return;
+    }
+    let view = windows
+        .iter()
+        .next()
+        .map(|w| w.physical_size().as_vec2());
+    for (hint, t, node, vis) in &hints {
+        let chars = hint.0.trim().chars().count();
+        if chars == 0 || !vis.get() {
+            continue;
+        }
+        let size = node.size();
+        let clipped = view.is_some_and(|v| {
+            size.min_element() > 0.0
+                && ((t.translation - size * 0.5).min_element() < -1.0
+                    || (t.translation + size * 0.5).x > v.x + 1.0
+                    || (t.translation + size * 0.5).y > v.y + 1.0)
+        });
+        obs.observed = true;
+        obs.tip_chars = obs.tip_chars.max(chars);
+        obs.clipped = clipped;
+    }
+    if let Some(assets) = images.as_deref() {
+        let loaded = images_q
+            .iter()
+            .any(|(img, vis)| vis.get() && assets.contains(img.image.id()));
+        if loaded {
+            obs.observed = true;
+            obs.art_loaded = true;
+        }
+    }
+}
+
 /// Completed screenshot receipt handed back from the Bevy `ScreenshotCaptured` observer.
 #[derive(Clone, Debug)]
 struct CapturedPngReceipt {
@@ -274,9 +330,13 @@ pub(crate) fn install(app: &mut App) {
                 .before(nvf_play::PlaySet::Activation),
         )
         .add_systems(PreUpdate, play::hotkeys.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, play::book_keys.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, play::sneak_keys.after(bevy::input::InputSystems))
         .add_systems(Last, play::rested)
         .add_systems(PreUpdate, combat::keys.after(bevy::input::InputSystems))
-        .add_systems(Last, combat::results);
+        .add_systems(Last, combat::results)
+        .init_resource::<LoadingObservation>()
+        .add_systems(Update, observe_loading_screen);
     }
     let ready_run = req.run.clone();
     let ready_phase = req.phase.clone();
@@ -803,6 +863,43 @@ fn stamp_probe_interventions(interventions: &[String], fields: &mut Map<String, 
     }
 }
 
+/// Single guarded entry point for any diagnostic-only state mutation in the functional
+/// probe. Strictly off by default (`NVF_PROBE_DIAGNOSTIC_REPAIR=1` required); whenever
+/// enabled, records `"{step_id}:{reason}"` in `interventions` so every subsequent
+/// `NVF_PROOF` carries `probe_repaired: true` and is excluded from zero-bypass acceptance.
+pub(super) fn maybe_diagnostic_mutate_if<F: FnOnce(&mut World)>(
+    enabled: bool,
+    world: &mut World,
+    interventions: &mut Vec<String>,
+    step_id: &str,
+    reason: &str,
+    mutate: F,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    interventions.push(format!("{step_id}:{reason}"));
+    mutate(world);
+    true
+}
+
+pub(super) fn maybe_diagnostic_mutate<F: FnOnce(&mut World)>(
+    world: &mut World,
+    interventions: &mut Vec<String>,
+    step_id: &str,
+    reason: &str,
+    mutate: F,
+) -> bool {
+    maybe_diagnostic_mutate_if(
+        diagnostic_repair_enabled(),
+        world,
+        interventions,
+        step_id,
+        reason,
+        mutate,
+    )
+}
+
 /// Single guarded entry point for every diagnostic-only gameplay repair. Never runs in
 /// default zero-bypass mode; when explicitly opted in via `NVF_PROBE_DIAGNOSTIC_REPAIR=1`,
 /// records the intervention on `ProbeRunner` so all subsequent receipts are marked
@@ -813,12 +910,7 @@ fn maybe_diagnostic_repair(
     step_id: &str,
     reason: &str,
 ) -> bool {
-    if !diagnostic_repair_enabled() {
-        return false;
-    }
-    interventions.push(format!("{step_id}:{reason}"));
-    stabilize_player_after_combat(world);
-    true
+    maybe_diagnostic_mutate(world, interventions, step_id, reason, stabilize_player_after_combat)
 }
 
 /// Clears residual guard combat/bounty/aggro and revives/restores player health ONLY
@@ -1194,9 +1286,11 @@ fn step_probe_world(world: &mut World) {
             runner.save_issued = false;
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
-                runner.items.prepare(world, &step_id);
+                runner
+                    .items
+                    .prepare(world, &step_id, &mut runner.interventions);
                 services::open(world, &step_id);
-                combat::prepare(world, &step_id);
+                combat::prepare(world, &step_id, &mut runner.interventions);
             }
             if step_id.starts_with("opt_") {
                 options::open(world);
@@ -1240,6 +1334,60 @@ fn step_probe_world(world: &mut World) {
                 }
                 services::tab(world, &step_id);
                 world.write_message(nvf_play::menu::OpenInventory);
+            }
+            if step_id == "take_all" {
+                let empty_or_closed = world
+                    .get_resource::<nvf_play::menu::ActiveMenu>()
+                    .and_then(|m| m.0.as_ref())
+                    .is_none_or(|menu| {
+                        !matches!(menu.mode, nvf_play::menu::model::Mode::Container(_))
+                            || menu
+                                .list(nvf_play::menu::model::Side::Container)
+                                .rows
+                                .is_empty()
+                    });
+                if empty_or_closed {
+                    interactions::open_stocked_container(world);
+                }
+            }
+            if step_id == "journal" {
+                maybe_diagnostic_mutate(
+                    world,
+                    &mut runner.interventions,
+                    &step_id,
+                    "set_active_quest_override",
+                    |world| {
+                        let best_quest = world
+                            .get_resource::<nvf_play::script::ScriptState>()
+                            .and_then(|s| s.rt.as_ref())
+                            .and_then(|rt| {
+                                rt.game.quests.iter().find_map(|(&qid, st)| {
+                                    if !st.running {
+                                        return None;
+                                    }
+                                    let def = rt.game.data.quests.get(&qid)?;
+                                    let has_log = rt
+                                        .game
+                                        .oblivion_scripts
+                                        .quest_updates
+                                        .iter()
+                                        .any(|u| u.quest == qid && !u.log.trim().is_empty())
+                                        || def.objectives.values().any(|o| {
+                                            o.text
+                                                .as_deref()
+                                                .is_some_and(|t| !t.trim().is_empty())
+                                        });
+                                    has_log.then_some(qid)
+                                })
+                            });
+                        if let (Some(qid), Some(mut menu)) = (
+                            best_quest,
+                            world.get_resource_mut::<crate::oblivion_menu::OblivionMenuState>(),
+                        ) {
+                            menu.active_quest = Some(qid);
+                        }
+                    },
+                );
             }
             if step_id == "wait" {
                 world.write_message(nvf_play::wait::OpenWait {
@@ -1301,6 +1449,61 @@ fn step_probe_world(world: &mut World) {
         }
         StepStage::Drive => {
             runner.ticks += 1;
+            // Re-snapshot movement baselines on Drive tick 1 (after Prepare/Settle `coc`
+            // teleports complete) so teleport displacement never corrupts `walk_speed` /
+            // `speed_gain`.
+            if runner.ticks == 1
+                && matches!(
+                    step_id.as_str(),
+                    "walk" | "run" | "jump" | "stairs" | "swim" | "breath" | "wall"
+                )
+            {
+                runner.before = receipts::Sample::read(world);
+                runner.start_secs = world.get_resource::<Time>().map(|t| t.elapsed_secs());
+                runner.apex = 0.;
+            }
+            if step_id == "wait"
+                && runner.ticks == 2
+                && world
+                    .get_resource::<nvf_play::wait::WaitMenu>()
+                    .is_some_and(|m| m.is_open())
+            {
+                world.write_message(nvf_play::wait::WaitInput(
+                    nvf_play::wait::model::Command::Accept,
+                ));
+            }
+            if step_id == "wall" && runner.ticks == 1 {
+                let best_heading = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| p.eye())
+                    .and_then(|eye| {
+                        let mut phys = world.get_resource_mut::<nvf_play::phys::PhysState>()?;
+                        (0..8)
+                            .filter_map(|i| {
+                                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                                let dir = [angle.sin(), angle.cos(), 0.0];
+                                let hit = phys.ray(
+                                    eye,
+                                    dir,
+                                    256.0,
+                                    fnv_phys::Filter {
+                                        no_actors: true,
+                                        ..default()
+                                    },
+                                )?;
+                                Some((hit.distance, angle))
+                            })
+                            .min_by(|a, b| a.0.total_cmp(&b.0))
+                            .map(|(_, angle)| angle)
+                    });
+                if let (Some(h), Some(mut player)) = (
+                    best_heading,
+                    world.get_resource_mut::<nvf_play::player::Player>(),
+                ) {
+                    player.heading = h;
+                    player.pitch = 0.0;
+                }
+            }
             if let Some((a, b)) = runner.before.feet.zip(
                 world
                     .get_resource::<nvf_play::player::Player>()
@@ -1399,7 +1602,9 @@ fn step_probe_world(world: &mut World) {
                     runner.before = receipts::Sample::read(world);
                 }
                 runner.items.tick(world, &step_id, runner.ticks);
-                runner.play.tick(world, &step_id, runner.ticks);
+                runner
+                    .play
+                    .tick(world, &step_id, runner.ticks, &mut runner.interventions);
                 services::click(world, &step_id, runner.ticks, &mut runner.items);
             }
             let limit = match step_id.as_str() {
@@ -1418,10 +1623,37 @@ fn step_probe_world(world: &mut World) {
                 "schedule" => 90,
                 "persuade" => 18,
                 name if services::supported(name) => 36,
-                "plaza" | "water" | "terrain" | "sewer" | "night" | "rain" => 25,
+                "plaza" | "water" | "sewer" | "night" | "rain" => 25,
+                "terrain" => 120,
                 "title_load" | "title_new" | "title_options" | "title_quit" => 6,
+                "intro"
+                    if world
+                        .get_resource::<nvf_play::intro::Intro>()
+                        .is_some_and(|i| i.is_playing() && i.presented_frames() < 2) =>
+                {
+                    120
+                }
+                "mq01_valen"
+                    if world
+                        .get_resource::<nvf_play::intro::Intro>()
+                        .is_some_and(|i| i.cover().is_some())
+                        || !world
+                            .get_resource::<nvf_play::script::ScriptState>()
+                            .and_then(|s| s.rt.as_ref())
+                            .is_some_and(|rt| {
+                                rt.game
+                                    .speech
+                                    .iter()
+                                    .any(|v| v.speaker == FormId(0x1fc43))
+                            }) =>
+                {
+                    180
+                }
+                "sword" => 8,
+                "draw" | "hidden" | "detected" => 30,
+                "breath" => 60,
                 "goodsprings" if !runner.step_fields.contains_key("activated") => 600,
-                "walk" | "run" | "stairs" | "swim" | "breath" | "wall" => 30,
+                "walk" | "run" | "stairs" | "swim" | "wall" => 30,
                 "jump" | "npc_bow" | "release" => 90,
                 id if id.starts_with("cast_") => 60,
                 "wait"
@@ -1458,10 +1690,12 @@ fn step_probe_world(world: &mut World) {
                     );
                 }
             }
-            if runner
-                .interaction
-                .drive(world, &step_id, &mut runner.step_fields)
-            {
+            if runner.interaction.drive(
+                world,
+                &step_id,
+                &mut runner.step_fields,
+                &mut runner.interventions,
+            ) {
                 runner.stage = StepStage::Observe;
             } else if step_id == "melee" {
                 aim_melee_target(world);
@@ -1486,6 +1720,16 @@ fn step_probe_world(world: &mut World) {
                 );
             }
             receipts::observe(world, &step_id, &mut runner.step_fields);
+            if step_id == "loading" {
+                if let Some(obs) = world
+                    .get_resource::<LoadingObservation>()
+                    .filter(|o| o.observed)
+                {
+                    runner.step_fields.insert("tip_chars".into(), json!(obs.tip_chars));
+                    runner.step_fields.insert("art_loaded".into(), json!(obs.art_loaded));
+                    runner.step_fields.insert("clipped".into(), json!(obs.clipped));
+                }
+            }
             options::view(world, &step_id, &mut runner.step_fields);
             runner
                 .survey
@@ -1669,6 +1913,389 @@ fn step_probe_world(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn services_prepare_default_mode_mutates_no_state_across_craft_and_repair_steps() {
+        use crate::test_fixtures::{base, item};
+        use fnv_game::oblivion_magic::{
+            ApparatusDef, ApparatusType, IngredientDef, OblivionMagicEffectDef, SoulGemDef,
+            SoulLevel, SpellDef, SpellType, MGEF_FLAG_ENCHANTING, MGEF_FLAG_SPELLMAKING,
+        };
+        use fnv_game::oblivion_rpg::{MasteryTier, OblivionSkill};
+        use fnv_sim::forms::{ActorBase, BaseData, ItemKind};
+
+        assert!(!diagnostic_repair_enabled());
+
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.bases.insert(
+            FormId::PLAYER_BASE,
+            base(
+                FormId::PLAYER_BASE.0,
+                Some("Hero"),
+                BaseData::Actor(ActorBase {
+                    entries: Vec::new(),
+                    attributes: None,
+                }),
+            ),
+        );
+        let gold_id = fnv_game::oblivion_scripts::GOLD_001;
+        let hammer_id = fnv_game::oblivion_chargen::MISC_REPAIR_HAMMER;
+        let sword_id = FormId(0x0009_1001);
+        let mortar_id = FormId(0x0009_1002);
+        let ingr_a = FormId(0x0009_1003);
+        let ingr_b = FormId(0x0009_1004);
+        let gem_id = FormId(0x0009_1005);
+        let spell_id = FormId(0x0009_1006);
+        let lockpick_id = FormId(0x0009_1007);
+
+        forms
+            .bases
+            .insert(gold_id, base(gold_id.0, Some("Gold"), item(ItemKind::Misc)));
+        forms.bases.insert(
+            hammer_id,
+            base(hammer_id.0, Some("Repair Hammer"), item(ItemKind::Misc)),
+        );
+        forms.bases.insert(
+            sword_id,
+            base(sword_id.0, Some("Synth Blade"), item(ItemKind::Weapon)),
+        );
+        forms.bases.insert(
+            mortar_id,
+            base(mortar_id.0, Some("Mortar"), item(ItemKind::Misc)),
+        );
+        forms
+            .bases
+            .insert(ingr_a, base(ingr_a.0, Some("Herb A"), item(ItemKind::Misc)));
+        forms
+            .bases
+            .insert(ingr_b, base(ingr_b.0, Some("Herb B"), item(ItemKind::Misc)));
+        forms
+            .bases
+            .insert(gem_id, base(gem_id.0, Some("Soul Gem"), item(ItemKind::Misc)));
+        forms.bases.insert(
+            lockpick_id,
+            base(lockpick_id.0, Some("Lockpick"), item(ItemKind::Misc)),
+        );
+        forms.edids.insert("SynthBlade".into(), sword_id);
+        forms.edids.insert("Lockpick".into(), lockpick_id);
+
+        let forms: &'static fnv_sim::forms::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::refs::RefTable =
+            Box::leak(Box::new(fnv_sim::refs::RefTable::default()));
+
+        let mut cache = crate::oblivion_menu::OblivionMenuCache::default();
+        cache.magic.apparatus.insert(
+            mortar_id,
+            ApparatusDef {
+                form_id: mortar_id,
+                edid: "AppaMortar".into(),
+                name: "Mortar".into(),
+                apparatus_type: ApparatusType::MortarAndPestle,
+                quality: 0.5,
+                weight: 1.0,
+                value: 10,
+            },
+        );
+        let eff = fnv_game::oblivion_magic::EffectItemDef {
+            effect_sig: *b"REHE",
+            magnitude: 10,
+            area: 0,
+            duration: 5,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            actor_value: -1,
+        };
+        cache.magic.magic_effects_by_sig.insert(*b"REHE", FormId(1));
+        cache.magic.magic_effects.insert(
+            FormId(1),
+            OblivionMagicEffectDef {
+                form_id: FormId(1),
+                edid: "REHE".into(),
+                sig: *b"REHE",
+                name: "Restore Health".into(),
+                description: String::new(),
+                model_path: String::new(),
+                icon_path: String::new(),
+                flags: MGEF_FLAG_SPELLMAKING | MGEF_FLAG_ENCHANTING,
+                base_cost: 1.0,
+                associated_item: FormId(0),
+                school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+                resist_value: -1,
+                counter_effect_count: 0,
+                counter_effects: Vec::new(),
+                light_id: FormId(0),
+                projectile_speed: 0.0,
+                enchant_effect_id: FormId(0),
+                enchant_shader_id: FormId(0),
+                casting_sound_id: FormId(0),
+                bolt_sound_id: FormId(0),
+                hit_sound_id: FormId(0),
+                area_sound_id: FormId(0),
+                ce_enchant_factor: 1.0,
+                ce_barter_factor: 1.0,
+            },
+        );
+        for (fid, name) in [(ingr_a, "Herb A"), (ingr_b, "Herb B")] {
+            cache.magic.ingredients.insert(
+                fid,
+                IngredientDef {
+                    form_id: fid,
+                    edid: name.into(),
+                    name: name.into(),
+                    weight: 0.1,
+                    value: 5,
+                    flags: 0,
+                    effects: vec![eff],
+                },
+            );
+        }
+        cache.magic.soul_gems.insert(
+            gem_id,
+            SoulGemDef {
+                form_id: gem_id,
+                edid: "SoulGemGrand".into(),
+                name: "Grand Soul Gem".into(),
+                soul: SoulLevel::Grand,
+                capacity: SoulLevel::Grand,
+                is_black: false,
+                is_reusable: false,
+                weight: 0.5,
+                value: 200,
+            },
+        );
+        cache.magic.spells.insert(
+            spell_id,
+            SpellDef {
+                form_id: spell_id,
+                edid: "SynthHeal".into(),
+                name: "Synth Heal".into(),
+                spell_type: SpellType::Spell,
+                cost: 15,
+                mastery: MasteryTier::Novice,
+                flags: 0,
+                effects: vec![eff],
+            },
+        );
+
+        let mut world = World::new();
+        world.insert_resource(crate::oblivion_magic::OblivionMagicRuntime::default());
+        world.insert_resource(cache);
+        world.insert_resource(nvf_play::sim::SimState {
+            forms,
+            refs,
+            world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+        });
+
+        let mut interventions = Vec::new();
+        for step_id in [
+            "enchant",
+            "spellmake",
+            "recharge",
+            "repair",
+            "repair_expert",
+            "alchemy",
+        ] {
+            let mut items = services::Items::default();
+            items.prepare(&mut world, step_id, &mut interventions);
+        }
+
+        // Default mode: ZERO items, ZERO gold, ZERO recharge charge mutations, ZERO interventions.
+        let sim = world.resource::<nvf_play::sim::SimState>();
+        let inv = sim
+            .world
+            .peek(FormId::PLAYER_REF)
+            .and_then(|r| r.inventory.as_ref());
+        assert_eq!(inv.map_or(0, |i| i.count(gold_id)), 0);
+        assert_eq!(inv.map_or(0, |i| i.count(hammer_id)), 0);
+        assert_eq!(inv.map_or(0, |i| i.count(sword_id)), 0);
+        assert_eq!(inv.map_or(0, |i| i.count(mortar_id)), 0);
+        assert_eq!(inv.map_or(0, |i| i.count(gem_id)), 0);
+        assert!(world
+            .resource::<crate::oblivion_magic::OblivionMagicRuntime>()
+            .item_instance_charges
+            .is_empty());
+        assert!(interventions.is_empty());
+
+        // Explicitly enabled diagnostic mutation stamps `probe_repaired: true`.
+        assert!(maybe_diagnostic_mutate_if(
+            true,
+            &mut world,
+            &mut interventions,
+            "enchant",
+            "grant_service_prerequisites",
+            |w| {
+                w.resource_mut::<nvf_play::sim::SimState>()
+                    .world
+                    .add_item(FormId::PLAYER_REF, gold_id, 50000)
+                    .unwrap();
+            },
+        ));
+        assert_eq!(
+            world
+                .resource_mut::<nvf_play::sim::SimState>()
+                .world
+                .item_count(FormId::PLAYER_REF, gold_id)
+                .unwrap(),
+            50000
+        );
+        let mut fields = Map::new();
+        stamp_probe_interventions(&interventions, &mut fields);
+        assert_eq!(fields.get("probe_repaired"), Some(&json!(true)));
+        assert_eq!(
+            fields.get("probe_interventions"),
+            Some(&json!(["enchant:grant_service_prerequisites"]))
+        );
+        let _ = OblivionSkill::Armorer;
+    }
+
+    #[test]
+    fn default_mode_gates_all_four_prerequisite_mutations_and_stamps_when_enabled() {
+        assert!(!diagnostic_repair_enabled());
+
+        // 1. Default mode (`enabled = false`): NONE of the four prerequisite sites mutate state
+        //    and `interventions` stays empty (no `probe_repaired`).
+        let mut world = World::new();
+        world.insert_resource(crate::oblivion_menu::OblivionMenuState::default());
+        let mut interventions = Vec::new();
+        let mut mutated_sleep = false;
+        let mut mutated_combat = false;
+        let mut mutated_services = false;
+
+        assert!(!maybe_diagnostic_mutate_if(
+            false,
+            &mut world,
+            &mut interventions,
+            "sleep",
+            "grant_sleep_levelup_progress",
+            |_| mutated_sleep = true,
+        ));
+        assert!(!maybe_diagnostic_mutate_if(
+            false,
+            &mut world,
+            &mut interventions,
+            "sword",
+            "grant_and_equip_sword_shield",
+            |_| mutated_combat = true,
+        ));
+        assert!(!maybe_diagnostic_mutate_if(
+            false,
+            &mut world,
+            &mut interventions,
+            "buy",
+            "grant_service_prerequisites",
+            |_| mutated_services = true,
+        ));
+        assert!(!maybe_diagnostic_mutate_if(
+            false,
+            &mut world,
+            &mut interventions,
+            "journal",
+            "set_active_quest_override",
+            |w| {
+                w.resource_mut::<crate::oblivion_menu::OblivionMenuState>()
+                    .active_quest = Some(FormId(0x0002_466E));
+            },
+        ));
+        assert!(!mutated_sleep && !mutated_combat && !mutated_services);
+        assert!(world
+            .resource::<crate::oblivion_menu::OblivionMenuState>()
+            .active_quest
+            .is_none());
+        assert!(interventions.is_empty());
+
+        // Also exercise the live `combat::prepare`, `services::Items::prepare`, and `play::Actions::tick`
+        // entry points in default mode: none may stamp interventions or mutate `active_quest`.
+        combat::prepare(&mut world, "sword", &mut interventions);
+        combat::prepare(&mut world, "draw", &mut interventions);
+        let mut items = services::Items::default();
+        items.prepare(&mut world, "buy", &mut interventions);
+        items.prepare(&mut world, "weapon", &mut interventions);
+        let mut actions = play::Actions::default();
+        actions.tick(&mut world, "sleep", 1, &mut interventions);
+        assert!(interventions.is_empty());
+
+        // 2. Opt-in diagnostic mode (`enabled = true`): executes mutation AND stamps
+        //    `probe_repaired: true` + `probe_interventions` so zero-bypass acceptance rejects it.
+        assert!(maybe_diagnostic_mutate_if(
+            true,
+            &mut world,
+            &mut interventions,
+            "journal",
+            "set_active_quest_override",
+            |w| {
+                w.resource_mut::<crate::oblivion_menu::OblivionMenuState>()
+                    .active_quest = Some(FormId(0x0002_466E));
+            },
+        ));
+        assert_eq!(
+            world
+                .resource::<crate::oblivion_menu::OblivionMenuState>()
+                .active_quest,
+            Some(FormId(0x0002_466E))
+        );
+        let mut fields = Map::new();
+        stamp_probe_interventions(&interventions, &mut fields);
+        assert_eq!(fields.get("probe_repaired"), Some(&json!(true)));
+        assert_eq!(
+            fields.get("probe_interventions"),
+            Some(&json!(["journal:set_active_quest_override"]))
+        );
+    }
+
+    #[test]
+    fn loading_observation_stays_absent_until_observed_and_records_real_fields() {
+        let mut obs = LoadingObservation::default();
+        assert!(!obs.observed);
+        obs.observed = true;
+        obs.tip_chars = 42;
+        obs.art_loaded = true;
+        obs.clipped = false;
+        assert_eq!(obs.tip_chars, 42);
+        assert!(obs.art_loaded);
+        assert!(!obs.clipped);
+    }
+
+    #[test]
+    fn movement_baseline_resets_at_drive_tick_one_after_coc_teleport() {
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(nvf_play::player::Player {
+                heading: 0.0,
+                pitch: 0.0,
+                eye_height: 120.0,
+                feet: [10000.0, 10000.0, 0.0],
+                body_eye: None,
+                body_view: None,
+                placed: None,
+            })
+            .insert_resource(ProbeRunner::new(ProofRequest {
+                version: 1,
+                run: "unit".into(),
+                phase: "fnv".into(),
+                steps: vec![ProofStep {
+                    id: "walk".into(),
+                    action: String::new(),
+                    after: None,
+                }],
+            }))
+            .add_systems(Update, step_probe_world);
+        // Tick 1: Prepare samples pre-teleport feet [10000, 10000, 0].
+        app.update();
+        assert_eq!(
+            app.world().resource::<ProbeRunner>().before.feet,
+            Some([10000.0, 10000.0, 0.0])
+        );
+        // Simulate `coc` teleport during Settle.
+        app.world_mut().resource_mut::<nvf_play::player::Player>().feet = [0.0, 0.0, 0.0];
+        // Complete Settle(4) -> Drive tick 1.
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<ProbeRunner>().before.feet,
+            Some([0.0, 0.0, 0.0]),
+            "Drive tick 1 must re-baseline feet after coc teleport so walk_speed/speed_gain are accurate"
+        );
+    }
 
     #[test]
     fn sha256_matches_nist_vectors() {

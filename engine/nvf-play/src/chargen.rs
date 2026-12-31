@@ -555,6 +555,10 @@ pub struct ChargenMenus {
     pub dirty: bool,
     /// Done was pressed; the runtime closes the menu after this frame's scripts.
     pub answered: bool,
+    /// Read-only observability record of the most recent *committed* Oblivion chargen menu
+    /// (`Op::Done` returning `Ok(true)`). Never updated on cancel/Esc (`Op::Reset`).
+    pub last_oblivion_commit: Option<(fnv_game::oblivion_chargen::OblivionMenuKind, u64)>,
+    commit_seq: u64,
     /// Counted up each time a menu opens, so nothing a drawing queued for one acts on the next.
     generation: u64,
     /// The game's count of character menu reopenings (`UiRequests::char_menu_reopens`) when
@@ -1536,6 +1540,8 @@ fn apply(st: &mut ChargenMenus, script: &mut ScriptState, sim: &mut SimState, cr
                         Ok(close) => {
                             info!("oblivion chargen: committed {:?} ({how})", m.kind);
                             if close {
+                                st.commit_seq = st.commit_seq.wrapping_add(1);
+                                st.last_oblivion_commit = Some((m.kind, st.commit_seq));
                                 st.answered = true;
                             }
                             st.dirty = true;

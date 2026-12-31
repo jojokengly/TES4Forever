@@ -46,22 +46,50 @@ pub(super) fn open(world: &mut World, id: &str) {
             name: "Repair".into(),
         },
         _ => {
-            let Some(rt) = world
-                .get_resource::<nvf_play::script::ScriptState>()
-                .and_then(|s| s.rt.as_ref())
-            else {
-                return;
+            let actor = {
+                let Some(rt) = world
+                    .get_resource::<nvf_play::script::ScriptState>()
+                    .and_then(|s| s.rt.as_ref())
+                else {
+                    return;
+                };
+                // Same installed merchant/trainer fixture as the desktop UI aid (`live_submenus`).
+                let fallback = if id == "train" {
+                    rt.game
+                        .world
+                        .placed
+                        .refs
+                        .of_sig(b"ACHR")
+                        .iter()
+                        .copied()
+                        .find(|&cid| {
+                            (rt.game.services(cid) & fnv_game::services::TRAINING) != 0
+                                && rt.game.present(cid)
+                                && !rt.game.is_dead(cid)
+                        })
+                        .unwrap_or(FormId(0x0001_D15B))
+                } else {
+                    FormId(0x0001_D15B)
+                };
+                rt.game.dialogue_actor().unwrap_or(fallback)
             };
-            // Same installed merchant fixture as the desktop UI aid.
-            let actor = rt.game.dialogue_actor().unwrap_or(FormId(0x2a7e2));
-            let Some(sim) = world.get_resource::<nvf_play::sim::SimState>() else {
-                return;
-            };
-            let Some(name) = sim
-                .ref_name(Some(&rt.game), actor.0)
-                .map(|s| s.into_owned())
-            else {
-                return;
+            if matches!(id, "buy" | "sell") {
+                if let Some(mut sim) = world.get_resource_mut::<nvf_play::sim::SimState>() {
+                    let _ = sim.world.inventory_mut(actor);
+                }
+            }
+            let name = {
+                let Some(sim) = world.get_resource::<nvf_play::sim::SimState>() else {
+                    return;
+                };
+                let g = world
+                    .get_resource::<nvf_play::script::ScriptState>()
+                    .and_then(|s| s.rt.as_ref())
+                    .map(|rt| &rt.game);
+                sim.ref_name(g, actor.0)
+                    .map(|s| s.into_owned())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "Merchant".to_string())
             };
             match id {
                 "persuade" | "bribe" => Open::Persuasion { actor, name },
@@ -255,7 +283,12 @@ impl Items {
         }
     }
 
-    pub(super) fn prepare(&mut self, world: &mut World, id: &str) {
+    pub(super) fn prepare(
+        &mut self,
+        world: &mut World,
+        id: &str,
+        interventions: &mut Vec<String>,
+    ) {
         use crate::oblivion_menu::repair_recharge::is_item_enchanted;
         use fnv_game::oblivion_magic::{ApparatusType, SoulLevel};
         use fnv_game::oblivion_rpg::OblivionSkill;
@@ -265,8 +298,13 @@ impl Items {
         }
         if !matches!(
             id,
-            "armor"
+            "weapon"
+                | "armor"
                 | "lock"
+                | "bribe"
+                | "buy"
+                | "sell"
+                | "train"
                 | "repair"
                 | "repair_expert"
                 | "repair_enchanted"
@@ -314,7 +352,10 @@ impl Items {
                 .min()
         };
         match id {
+            "weapon" => items.extend(gear(*b"WEAP", false)),
             "armor" => items.extend(gear(*b"ARMO", false)),
+            "sell" => items.extend(gear(*b"MISC", false).or_else(|| gear(*b"WEAP", false))),
+            "bribe" | "buy" | "train" => {}
             "lock" => items.extend(
                 sim.forms
                     .edids
@@ -400,52 +441,70 @@ impl Items {
                 }
             }
         }
-        interactions::live(world, |g| {
-            let player = FormId::PLAYER_REF;
-            for item in items {
-                let _ = g
-                    .world
-                    .add_item(player, item, if id == "lock" { 20 } else { 1 });
-            }
-            if matches!(id, "enchant" | "spellmake" | "recharge") {
-                let _ = g
-                    .world
-                    .add_item(player, fnv_game::oblivion_scripts::GOLD_001, 50000);
-            }
-            if let Some(o) = g.player.oblivion.as_mut() {
-                for k in spells {
-                    if !o.known_spells.contains(&k) {
-                        o.known_spells.push(k);
+        // Gate ALL direct player/world prerequisite grants (items, gold, known spells,
+        // Armorer skill, item condition, and depleted recharge charges) behind the
+        // opt-in diagnostic switch so default zero-bypass runs never manufacture state.
+        let mut repair_armorer = self.armorer;
+        let repair_spec = self.repair;
+        super::maybe_diagnostic_mutate(
+            world,
+            interventions,
+            id,
+            "grant_service_prerequisites",
+            |world| {
+                interactions::live(world, |g| {
+                    let player = FormId::PLAYER_REF;
+                    for &item in &items {
+                        let _ = g
+                            .world
+                            .add_item(player, item, if id == "lock" { 20 } else { 1 });
                     }
-                }
-                if let Some((k, fraction)) = self.repair {
-                    let skill = &mut o.skills[OblivionSkill::Armorer.index()];
-                    self.armorer = Some(*skill);
-                    *skill = if id == "repair_expert" { 75 } else { 25 };
-                    if let Some(inv) = g.world.inventory_mut(player).ok().filter(|_| fraction < 1.)
-                    {
-                        let _ = inv.set_condition_one(k, default(), fraction);
+                    if matches!(
+                        id,
+                        "enchant" | "spellmake" | "recharge" | "bribe" | "buy" | "train"
+                    ) {
+                        let _ = g
+                            .world
+                            .add_item(player, fnv_game::oblivion_scripts::GOLD_001, 50000);
                     }
-                }
-            }
-        });
-        if id == "recharge" {
-            use crate::oblivion_magic::OblivionMagicRuntime;
-            let rows = crate::oblivion_menu::repair_recharge::collect_rechargeable_items(
-                world.resource::<SimState>(),
-                world.get_resource::<OblivionMagicRuntime>(),
-                &world.resource::<OblivionMenuCache>().magic,
-                lo,
-            );
-            if let Some(mut rt) = world.get_resource_mut::<OblivionMagicRuntime>() {
-                for row in rows.into_iter().take(2) {
-                    rt.item_instance_charges.insert(
-                        (row.key.form_id, row.key.instance_key),
-                        row.max_charge * 0.25,
+                    if let Some(o) = g.player.oblivion.as_mut() {
+                        for &k in &spells {
+                            if !o.known_spells.contains(&k) {
+                                o.known_spells.push(k);
+                            }
+                        }
+                        if let Some((k, fraction)) = repair_spec {
+                            let skill = &mut o.skills[OblivionSkill::Armorer.index()];
+                            repair_armorer = Some(*skill);
+                            *skill = if id == "repair_expert" { 75 } else { 25 };
+                            if let Some(inv) =
+                                g.world.inventory_mut(player).ok().filter(|_| fraction < 1.)
+                            {
+                                let _ = inv.set_condition_one(k, default(), fraction);
+                            }
+                        }
+                    }
+                });
+                if id == "recharge" {
+                    use crate::oblivion_magic::OblivionMagicRuntime;
+                    let rows = crate::oblivion_menu::repair_recharge::collect_rechargeable_items(
+                        world.resource::<SimState>(),
+                        world.get_resource::<OblivionMagicRuntime>(),
+                        &world.resource::<OblivionMenuCache>().magic,
+                        lo,
                     );
+                    if let Some(mut rt) = world.get_resource_mut::<OblivionMagicRuntime>() {
+                        for row in rows.into_iter().take(2) {
+                            rt.item_instance_charges.insert(
+                                (row.key.form_id, row.key.instance_key),
+                                row.max_charge * 0.25,
+                            );
+                        }
+                    }
                 }
-            }
-        }
+            },
+        );
+        self.armorer = repair_armorer;
     }
     pub(super) fn tick(&mut self, world: &mut World, id: &str, tick: u16) {
         if id == "alchemy" && tick == 12 {

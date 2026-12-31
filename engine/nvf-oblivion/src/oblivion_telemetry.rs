@@ -33,9 +33,216 @@ type PcmLineKey = (u32, u32, String, u64);
 type PcmByLineMap = HashMap<PcmLineKey, PcmStats>;
 
 static LAST_PCM_BY_LINE: OnceLock<Mutex<PcmByLineMap>> = OnceLock::new();
+static POTION_DRINK_SOURCE: OnceLock<Mutex<HashMap<u32, bool>>> = OnceLock::new();
+static ACTOR_WEAPON_DRAWN: OnceLock<Mutex<HashMap<u32, bool>>> = OnceLock::new();
+static RESISTED_ARREST_GUARDS: OnceLock<Mutex<Vec<u32>>> = OnceLock::new();
+static BOW_DRAW_ANIM_ACK: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
+static PENDING_POTION_CONSUME: OnceLock<Mutex<std::collections::VecDeque<PendingPotionConsume>>> =
+    OnceLock::new();
 
 fn last_pcm_cell() -> &'static Mutex<PcmByLineMap> {
     LAST_PCM_BY_LINE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn potion_source_cell() -> &'static Mutex<HashMap<u32, bool>> {
+    POTION_DRINK_SOURCE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn actor_weapon_drawn_cell() -> &'static Mutex<HashMap<u32, bool>> {
+    ACTOR_WEAPON_DRAWN.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn resisted_arrest_guards_cell() -> &'static Mutex<Vec<u32>> {
+    RESISTED_ARREST_GUARDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn bow_draw_anim_ack_cell() -> &'static Mutex<Option<bool>> {
+    BOW_DRAW_ANIM_ACK.get_or_init(|| Mutex::new(None))
+}
+
+fn pending_potion_cell() -> &'static Mutex<std::collections::VecDeque<PendingPotionConsume>> {
+    PENDING_POTION_CONSUME.get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+}
+
+/// Update the live `WeaponHold.drawn` state for an NPC reference (called from `weapons::reparent`).
+pub fn update_actor_weapon_drawn(actor: fnv_sim::FormId, drawn: bool) {
+    if !is_enabled() {
+        return;
+    }
+    if let Ok(mut map) = actor_weapon_drawn_cell().lock() {
+        if map.len() >= 256 && !map.contains_key(&actor.0) {
+            map.clear();
+        }
+        map.insert(actor.0, drawn);
+    }
+}
+
+/// Query the live observed `WeaponHold.drawn` state for `actor` (`false` when unobserved/holstered).
+pub fn actor_weapon_drawn(actor: fnv_sim::FormId) -> bool {
+    actor_weapon_drawn_cell()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&actor.0).copied())
+        .unwrap_or(false)
+}
+
+/// Record the specific guard(s) involved in an actual Resist Arrest decision.
+pub fn record_resisted_arrest_guards(primary: fnv_sim::FormId, hostile_guards: &[fnv_sim::FormId]) {
+    if !is_enabled() {
+        return;
+    }
+    if let Ok(mut list) = resisted_arrest_guards_cell().lock() {
+        if !list.contains(&primary.0) {
+            list.push(primary.0);
+        }
+        for g in hostile_guards {
+            if !list.contains(&g.0) {
+                list.push(g.0);
+            }
+        }
+    }
+}
+
+/// Clear tracked resisted-arrest guards when arrest resolves (paid fine / jail / bounty cleared).
+pub fn clear_resisted_arrest_guards() {
+    if let Ok(mut list) = resisted_arrest_guards_cell().lock() {
+        list.clear();
+    }
+}
+
+fn resisted_arrest_guards_snapshot() -> Vec<fnv_sim::FormId> {
+    resisted_arrest_guards_cell()
+        .lock()
+        .ok()
+        .map(|list| list.iter().copied().map(fnv_sim::FormId).collect())
+        .unwrap_or_default()
+}
+
+/// Clear any prior bow draw animation acknowledgement when a new bow draw starts.
+pub fn reset_bow_draw_anim_ack() {
+    if let Ok(mut guard) = bow_draw_anim_ack_cell().lock() {
+        *guard = None;
+    }
+}
+
+/// Record consumer-side acceptance (`true`) or rejection (`false`) of the bow draw animation clip.
+pub fn ack_bow_draw_anim_played(played: bool) {
+    if !is_enabled() {
+        return;
+    }
+    if let Ok(mut guard) = bow_draw_anim_ack_cell().lock() {
+        // Once genuinely accepted & started, preserve `Some(true)` until release.
+        if played || guard.is_none() {
+            *guard = Some(played);
+        }
+    }
+}
+
+/// Consume the consumer-side bow draw animation acknowledgement on release (`None` if unconfirmed).
+pub fn take_bow_draw_anim_ack() -> Option<bool> {
+    bow_draw_anim_ack_cell()
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
+
+/// Staged potion consumption telemetry awaiting `nvf_play::sfx` resolution of `PotionDrink` SFX.
+#[derive(Debug, Clone)]
+pub struct PendingPotionConsume {
+    pub item_edid: String,
+    pub sfx_path: String,
+    pub by_hotkey: bool,
+    pub active_potion_count: u32,
+    pub count_delta: i32,
+    pub hp_delta: f32,
+    pub mp_delta: f32,
+    pub sp_delta: f32,
+}
+
+/// Normalize a sound path relative to `Data\Sound\` via `nvf_play::sfx::normalize_sound_path`.
+pub fn normalize_sound_rel_path(raw: &str) -> String {
+    nvf_play::sfx::normalize_sound_path(raw).unwrap_or_default()
+}
+
+/// Stage a consumed potion for `potion_consume_event` emission once `nvf_play::sfx` resolves its SFX.
+pub fn stage_potion_consume(mut pending: PendingPotionConsume) {
+    if !is_enabled() {
+        return;
+    }
+    pending.sfx_path = normalize_sound_rel_path(&pending.sfx_path);
+    if pending.sfx_path.is_empty() {
+        emit_potion_consume_event(
+            &pending.item_edid,
+            pending.by_hotkey,
+            true,
+            false,
+            pending.active_potion_count,
+            pending.count_delta,
+            pending.hp_delta,
+            pending.mp_delta,
+            pending.sp_delta,
+            Some(false),
+        );
+        return;
+    }
+    if let Ok(mut q) = pending_potion_cell().lock() {
+        if q.len() >= 16 {
+            q.pop_front();
+        }
+        q.push_back(pending);
+    }
+}
+
+/// Finalize any staged potion consume whose normalized SFX path matches `path` with the
+/// real `nvf_play::sfx` playback outcome (`played`).
+pub fn finalize_potion_consume_sfx_for_path(path: &str, played: bool) {
+    if !is_enabled() {
+        return;
+    }
+    let norm = normalize_sound_rel_path(path);
+    let matched = pending_potion_cell().lock().ok().and_then(|mut q| {
+        let idx = q.iter().position(|p| p.sfx_path == norm)?;
+        q.remove(idx)
+    });
+    if let Some(p) = matched {
+        emit_potion_consume_event(
+            &p.item_edid,
+            p.by_hotkey,
+            true,
+            false,
+            p.active_potion_count,
+            p.count_delta,
+            p.hp_delta,
+            p.mp_delta,
+            p.sp_delta,
+            Some(played),
+        );
+    }
+}
+
+/// Record whether a pending potion drink request originated from a hotkey (`true`) vs inventory click (`false`).
+pub fn record_potion_drink_source(potion_id: fnv_sim::FormId, by_hotkey: bool) {
+    if !is_enabled() {
+        return;
+    }
+    if let Ok(mut map) = potion_source_cell().lock() {
+        if map.len() >= 32 {
+            map.clear();
+        }
+        map.insert(potion_id.0, by_hotkey);
+    }
+}
+
+/// Consume the recorded hotkey provenance for `potion_id` (`false` when unset).
+pub fn take_potion_drink_source(potion_id: fnv_sim::FormId) -> bool {
+    if !is_enabled() {
+        return false;
+    }
+    potion_source_cell()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&potion_id.0))
+        .unwrap_or(false)
 }
 
 /// Convert linear RMS (`0.0..=1.0`) to dBFS (`-120.0` floor for silence/non-finite).
@@ -162,17 +369,34 @@ pub fn is_enabled() -> bool {
 }
 
 /// Format a single `NVF_OBL_TELEMETRY|{...}` line without touching disk.
+///
+/// Emits canonical top-level `"t"`, `"ts_ms"`, `"event"`, `"metrics"` AND merges any
+/// object fields from `metrics` onto the top level (without overwriting reserved keys)
+/// so both legacy `metrics.*` consumers and Wave 3 flat-field consumers parse cleanly.
 pub fn format_line(t_secs: f64, event: &str, metrics: &serde_json::Value) -> String {
     let t = if t_secs.is_finite() && t_secs >= 0.0 {
         (t_secs * 1000.0).round() / 1000.0
     } else {
         0.0
     };
-    let payload = serde_json::json!({
-        "t": t,
-        "event": event,
-        "metrics": metrics,
-    });
+    let ts_ms = if t_secs.is_finite() && t_secs >= 0.0 {
+        (t_secs * 1000.0).round() as u64
+    } else {
+        0
+    };
+    let mut obj = serde_json::Map::new();
+    obj.insert("t".to_string(), serde_json::json!(t));
+    obj.insert("ts_ms".to_string(), serde_json::json!(ts_ms));
+    obj.insert("event".to_string(), serde_json::json!(event));
+    obj.insert("metrics".to_string(), metrics.clone());
+    if let Some(map) = metrics.as_object() {
+        for (k, v) in map {
+            if !matches!(k.as_str(), "t" | "ts_ms" | "event" | "metrics") {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let payload = serde_json::Value::Object(obj);
     format!("{TELEMETRY_PREFIX}{payload}")
 }
 
@@ -364,8 +588,20 @@ pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples
     on_voice_pcm_decoded_for_speaker(fnv_sim::FormId(0), fnv_sim::FormId(0), path, 0.0, sample_rate, channels, samples);
 }
 
-/// Emit Hook #1 (`screen_state`) from title/pause/menu observers.
+/// Emit Hook #1 (`screen_state`) from title/pause/menu observers (legacy 3-arg signature).
 pub fn emit_screen_state(screen: &str, new_game_auto_started: bool, map_delta_px: f32) {
+    emit_screen_state_full(screen, new_game_auto_started, map_delta_px, "", false, false);
+}
+
+/// Emit D01 `screen_state` with full live cell & Continue button state.
+pub fn emit_screen_state_full(
+    screen: &str,
+    new_game_auto_started: bool,
+    map_delta_px: f32,
+    cell_edid: &str,
+    is_exterior: bool,
+    continue_button_clickable: bool,
+) {
     if !is_enabled() {
         return;
     }
@@ -373,10 +609,629 @@ pub fn emit_screen_state(screen: &str, new_game_auto_started: bool, map_delta_px
         "screen_state",
         serde_json::json!({
             "screen": screen,
+            "screen_state": screen,
             "new_game_auto_started": new_game_auto_started,
             "map_transform_delta_px": map_delta_px,
+            "cell_edid": cell_edid,
+            "is_exterior": is_exterior,
+            "continue_button_clickable": continue_button_clickable,
         }),
     );
+}
+
+/// Emit D01 `menu_action` for title/pause menu interactions (`by_click` reflects real pointer provenance).
+pub fn emit_menu_action(action: &str, by_click: bool, from_screen: &str, to_screen: &str) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "menu_action",
+        serde_json::json!({
+            "action": action,
+            "by_click": by_click,
+            "from_screen": from_screen,
+            "to_screen": to_screen,
+        }),
+    );
+}
+
+// ---- D02: Generic Head/Hair Mesh Metrics & `racemenu_head_state` ----------------
+
+/// Deterministic 64-bit FNV-1a hash of quantized vertex positions (`1e-3` unit grid).
+pub fn hash_vertices_fnv1a(verts: &[[f32; 3]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in verts {
+        for &c in v {
+            let q = if c.is_finite() { (c * 1000.0).round() as i32 } else { 0 };
+            for b in q.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+/// Compute `(height_width_ratio, depth_width_ratio)` from a head mesh's vertex positions
+/// (Gamebryo coordinates: `X` width, `Y` depth, `Z` height). Returns `(0.0, 0.0)` if degenerate.
+pub fn compute_head_aabb_ratios(verts: &[[f32; 3]]) -> (f32, f32) {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    let mut count = 0usize;
+    for v in verts {
+        if v.iter().all(|c| c.is_finite()) {
+            for k in 0..3 {
+                min[k] = min[k].min(v[k]);
+                max[k] = max[k].max(v[k]);
+            }
+            count += 1;
+        }
+    }
+    if count < 3 {
+        return (0.0, 0.0);
+    }
+    let dx = (max[0] - min[0]).abs();
+    let dy = (max[1] - min[1]).abs();
+    let dz = (max[2] - min[2]).abs();
+    if dx <= 1e-4 {
+        return (0.0, 0.0);
+    }
+    (dz / dx, dy / dx)
+}
+
+/// Measure hair-to-skull penetration fraction and attachment validity purely from
+/// live head and hair vertex sets (generic AABB inner-core ellipsoid test).
+pub fn compute_hair_skull_penetration(head_verts: &[[f32; 3]], hair_verts: &[[f32; 3]]) -> (f32, bool) {
+    if head_verts.len() < 3 || hair_verts.is_empty() {
+        return (0.0, false);
+    }
+    let mut hmin = [f32::INFINITY; 3];
+    let mut hmax = [f32::NEG_INFINITY; 3];
+    let mut valid_head = 0usize;
+    for v in head_verts {
+        if v.iter().all(|c| c.is_finite()) {
+            for k in 0..3 {
+                hmin[k] = hmin[k].min(v[k]);
+                hmax[k] = hmax[k].max(v[k]);
+            }
+            valid_head += 1;
+        }
+    }
+    if valid_head < 3 {
+        return (0.0, false);
+    }
+    let center = [
+        (hmin[0] + hmax[0]) * 0.5,
+        (hmin[1] + hmax[1]) * 0.5,
+        (hmin[2] + hmax[2]) * 0.5,
+    ];
+    let half = [
+        ((hmax[0] - hmin[0]) * 0.5).max(1e-3),
+        ((hmax[1] - hmin[1]) * 0.5).max(1e-3),
+        ((hmax[2] - hmin[2]) * 0.5).max(1e-3),
+    ];
+    // Inner skull core (82% of head semi-axes) to avoid false positives on the surface seam.
+    let core = [half[0] * 0.82, half[1] * 0.82, half[2] * 0.82];
+    let mut inside = 0usize;
+    let mut valid_hair = 0usize;
+    let mut hair_sum = [0.0f64; 3];
+    for v in hair_verts {
+        if !v.iter().all(|c| c.is_finite()) {
+            continue;
+        }
+        valid_hair += 1;
+        for k in 0..3 {
+            hair_sum[k] += f64::from(v[k]);
+        }
+        let nx = (v[0] - center[0]) / core[0];
+        let ny = (v[1] - center[1]) / core[1];
+        let nz = (v[2] - center[2]) / core[2];
+        if nx * nx + ny * ny + nz * nz < 1.0 {
+            inside += 1;
+        }
+    }
+    if valid_hair == 0 {
+        return (0.0, false);
+    }
+    let hair_centroid = [
+        (hair_sum[0] / valid_hair as f64) as f32,
+        (hair_sum[1] / valid_hair as f64) as f32,
+        (hair_sum[2] / valid_hair as f64) as f32,
+    ];
+    let offset_dist = ((hair_centroid[0] - center[0]).powi(2)
+        + (hair_centroid[1] - center[1]).powi(2)
+        + (hair_centroid[2] - center[2]).powi(2))
+    .sqrt();
+    let max_span = half[0].max(half[1]).max(half[2]);
+    let attach_valid = offset_dist <= max_span * 2.5;
+    (inside as f32 / valid_hair as f32, attach_valid)
+}
+
+/// Root-mean-square Euclidean vertex delta between two matching vertex arrays.
+pub fn compute_vertex_rms_delta(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let mut sum_sq = 0.0f64;
+    let mut valid = 0usize;
+    for i in 0..n {
+        if a[i].iter().all(|c| c.is_finite()) && b[i].iter().all(|c| c.is_finite()) {
+            let dx = f64::from(a[i][0] - b[i][0]);
+            let dy = f64::from(a[i][1] - b[i][1]);
+            let dz = f64::from(a[i][2] - b[i][2]);
+            sum_sq += dx * dx + dy * dy + dz * dz;
+            valid += 1;
+        }
+    }
+    if valid == 0 {
+        0.0
+    } else {
+        (sum_sq / valid as f64).sqrt() as f32
+    }
+}
+
+/// Structured D02 `racemenu_head_state` payload.
+#[derive(Debug, Clone)]
+pub struct RacemenuHeadSample<'a> {
+    pub race_edid: &'a str,
+    pub female: bool,
+    pub head_nif: &'a str,
+    pub hair_nif: &'a str,
+    pub head_vertex_hash: u64,
+    pub facegen_preset_hash: u64,
+    pub head_height_width_ratio: f32,
+    pub head_depth_width_ratio: f32,
+    pub hair_skull_penetration_fraction: f32,
+    pub hair_attach_offset_valid: bool,
+    pub slider_vertex_rms_delta: f32,
+    pub playable_race_count: usize,
+    pub committed: bool,
+}
+
+/// Emit D02 `racemenu_head_state`.
+pub fn emit_racemenu_head_state(s: &RacemenuHeadSample<'_>) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "racemenu_head_state",
+        serde_json::json!({
+            "race_edid": s.race_edid,
+            "female": s.female,
+            "head_nif": s.head_nif,
+            "hair_nif": s.hair_nif,
+            "head_vertex_hash": format!("{:016X}", s.head_vertex_hash),
+            "facegen_preset_hash": format!("{:016X}", s.facegen_preset_hash),
+            "head_height_width_ratio": s.head_height_width_ratio,
+            "head_depth_width_ratio": s.head_depth_width_ratio,
+            "hair_skull_penetration_fraction": s.hair_skull_penetration_fraction,
+            "hair_attach_offset_valid": s.hair_attach_offset_valid,
+            "slider_vertex_rms_delta": s.slider_vertex_rms_delta,
+            "playable_race_count": s.playable_race_count,
+            "committed": s.committed,
+        }),
+    );
+}
+
+// ---- D03: Audio Distance Attenuation -------------------------------------------
+
+/// Emit D03 `audio_distance_sample` for spatialized voice attenuation.
+pub fn emit_audio_distance_sample(speaker: fnv_sim::FormId, distance_units: f32, gain_linear: f32) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "audio_distance_sample",
+        serde_json::json!({
+            "speaker_form_id": format!("{:08X}", speaker.0),
+            "distance_units": distance_units,
+            "gain_db": rms_to_dbfs(gain_linear),
+        }),
+    );
+}
+
+// ---- D04: Dynamic & Hinged Physics Props ---------------------------------------
+
+/// Emit D04 `physics_prop_sample` for generic dynamic/hinged prop kinematics.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_physics_prop_sample(
+    ref_id: u32,
+    base_edid: &str,
+    angular_deg: f32,
+    peak_angular_displacement_deg: f32,
+    oscillation_duration_secs: f32,
+    anchor_detached: bool,
+    linear_displacement_units: f32,
+    tunneled_below_floor: bool,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "physics_prop_sample",
+        serde_json::json!({
+            "ref_id": format!("{ref_id:08X}"),
+            "base_edid": base_edid,
+            "angular_deg": angular_deg,
+            "peak_angular_displacement_deg": peak_angular_displacement_deg,
+            "oscillation_duration_secs": oscillation_duration_secs,
+            "anchor_detached": anchor_detached,
+            "linear_displacement_units": linear_displacement_units,
+            "tunneled_below_floor": tunneled_below_floor,
+        }),
+    );
+}
+
+// ---- D05: AI Combat Strike -----------------------------------------------------
+
+/// Emit D05 `ai_combat_strike` when an AI actor performs a melee strike.
+pub fn emit_ai_combat_strike(attacker_edid: &str, unarmed: bool) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "ai_combat_strike",
+        serde_json::json!({
+            "attacker_edid": attacker_edid,
+            "unarmed": unarmed,
+        }),
+    );
+}
+
+// ---- D06: Crime, Bounty, Guard Detection & Arrest ------------------------------
+
+/// Structured D06 `crime_telemetry` payload.
+#[derive(Debug, Clone)]
+pub struct CrimeTelemetry<'a> {
+    pub kind: &'a str,
+    pub guard_ref: Option<fnv_sim::FormId>,
+    pub bounty: i32,
+    pub bounty_delta: i32,
+    pub gold_delta: i32,
+    pub stolen_confiscated: bool,
+    pub guard_alerted: bool,
+    pub guard_in_combat: bool,
+    pub guard_weapon_drawn: bool,
+    pub arrest_options: u32,
+    pub elapsed_secs: f32,
+}
+
+/// Emit D06 `crime_telemetry`.
+pub fn emit_crime_telemetry(c: &CrimeTelemetry<'_>) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "kind": c.kind,
+        "bounty": c.bounty,
+        "bounty_delta": c.bounty_delta,
+        "gold_delta": c.gold_delta,
+        "stolen_confiscated": c.stolen_confiscated,
+        "guard_alerted": c.guard_alerted,
+        "guard_in_combat": c.guard_in_combat,
+        "guard_weapon_drawn": c.guard_weapon_drawn,
+        "arrest_options": c.arrest_options,
+        "elapsed_secs": c.elapsed_secs,
+    });
+    if let Some(g) = c.guard_ref {
+        payload["guard_ref"] = serde_json::json!(format!("{:08X}", g.0));
+    }
+    emit("crime_telemetry", payload);
+}
+
+// ---- D07: Live Weapon Pose, Bow Shot & Lodged Arrow ----------------------------
+
+/// Structured D07 `weapon_pose_sample` read from live skeleton parent bone & transforms.
+#[derive(Debug, Clone)]
+pub struct WeaponPoseSample<'a> {
+    pub perspective: &'a str,
+    pub weapon_kind: &'a str,
+    pub weapon_edid: &'a str,
+    pub attach_bone: &'a str,
+    pub upright_dot: f32,
+    pub forward_dot: f32,
+    pub aim_axis: [f32; 3],
+    pub local_pos: [f32; 3],
+    pub local_rot_quat: [f32; 4],
+}
+
+/// Emit D07 `weapon_pose_sample` from real live skeleton parent bone & transform axes.
+pub fn emit_weapon_pose_sample(s: &WeaponPoseSample<'_>) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "weapon_pose_sample",
+        serde_json::json!({
+            "perspective": s.perspective,
+            "weapon_kind": s.weapon_kind,
+            "weapon_edid": s.weapon_edid,
+            "attach_bone": s.attach_bone,
+            "upright_dot": s.upright_dot,
+            "forward_dot": s.forward_dot,
+            "aim_axis": s.aim_axis,
+            "local_pos": s.local_pos,
+            "local_rot_quat": s.local_rot_quat,
+        }),
+    );
+}
+
+/// Emit D07 `bow_shot_event` on player bow release (`draw_anim_played` omitted when unconfirmed).
+pub fn emit_bow_shot_event(
+    draw_anim_played: Option<bool>,
+    draw_fraction: f32,
+    speed_units_per_sec: f32,
+    damage: f32,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "draw_fraction": draw_fraction,
+        "speed_units_per_sec": speed_units_per_sec,
+        "damage": damage,
+    });
+    if let Some(played) = draw_anim_played {
+        payload["draw_anim_played"] = serde_json::json!(played);
+    }
+    emit("bow_shot_event", payload);
+}
+
+/// Emit D07 `lodged_arrow_event` with exact arrow reference & ammo FormIDs and before/after counts.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_lodged_arrow_event(
+    arrow_ref_id: u32,
+    ammo_form_id: u32,
+    prompt_shown: bool,
+    picked_up: bool,
+    despawned: bool,
+    arrow_count_before: i32,
+    arrow_count_after: i32,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "lodged_arrow_event",
+        serde_json::json!({
+            "arrow_ref_id": format!("{arrow_ref_id:08X}"),
+            "ammo_form_id": format!("{ammo_form_id:08X}"),
+            "prompt_shown": prompt_shown,
+            "picked_up": picked_up,
+            "despawned": despawned,
+            "arrow_count_before": arrow_count_before,
+            "arrow_count_after": arrow_count_after,
+            "arrow_count": arrow_count_after,
+        }),
+    );
+}
+
+// ---- D08: Magic Casts & Impacts ------------------------------------------------
+
+/// Structured D08 `magic_cast_event` payload.
+#[derive(Debug, Clone)]
+pub struct MagicCastTelemetry<'a> {
+    pub spell_id: u32,
+    pub school: &'a str,
+    pub magicka_cost: f32,
+    pub projectile_speed: Option<f32>,
+    pub duration_secs: f32,
+    pub player_hp_delta: f32,
+    pub active_shield_magnitude: f32,
+    pub summon_spawned: bool,
+    pub summon_spawn_distance_units: Option<f32>,
+    pub light_effect_active: bool,
+}
+
+/// Emit D08 `magic_cast_event`.
+pub fn emit_magic_cast_event(m: &MagicCastTelemetry<'_>) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "magic_cast_event",
+        serde_json::json!({
+            "spell_id": format!("{:08X}", m.spell_id),
+            "school": m.school,
+            "magicka_cost": m.magicka_cost,
+            "projectile_speed": m.projectile_speed,
+            "duration_secs": m.duration_secs,
+            "player_hp_delta": m.player_hp_delta,
+            "active_shield_magnitude": m.active_shield_magnitude,
+            "summon_spawned": m.summon_spawned,
+            "summon_spawn_distance_units": m.summon_spawn_distance_units,
+            "light_effect_active": m.light_effect_active,
+        }),
+    );
+}
+
+/// Emit D08 `magic_impact_event`.
+pub fn emit_magic_impact_event(
+    spell_id: u32,
+    t_impact_secs: f32,
+    target_hp_delta: f32,
+    projectile_speed: f32,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "magic_impact_event",
+        serde_json::json!({
+            "spell_id": format!("{spell_id:08X}"),
+            "t_impact_secs": t_impact_secs,
+            "target_hp_delta": target_hp_delta,
+            "projectile_speed": projectile_speed,
+        }),
+    );
+}
+
+// ---- D09: Potions, Inventory & Crafting ----------------------------------------
+
+/// Emit D09 `potion_consume_event` (`drink_sfx_played` comes strictly from the audio consumer).
+#[allow(clippy::too_many_arguments)]
+pub fn emit_potion_consume_event(
+    item_edid: &str,
+    by_hotkey: bool,
+    consumed: bool,
+    blocked_by_cap: bool,
+    active_potion_count: u32,
+    count_delta: i32,
+    hp_delta: f32,
+    mp_delta: f32,
+    sp_delta: f32,
+    drink_sfx_played: Option<bool>,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "item_edid": item_edid,
+        "by_hotkey": by_hotkey,
+        "consumed": consumed,
+        "blocked_by_cap": blocked_by_cap,
+        "active_potion_count": active_potion_count,
+        "count_delta": count_delta,
+        "hp_delta": hp_delta,
+        "mp_delta": mp_delta,
+        "sp_delta": sp_delta,
+    });
+    if let Some(sfx) = drink_sfx_played {
+        payload["drink_sfx_played"] = serde_json::json!(sfx);
+    }
+    emit("potion_consume_event", payload);
+}
+
+/// Emit D09 `inventory_action_event` (`equip|unequip|drop|take`) with exact item/ref IDs and counts.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_inventory_action_event(
+    action: &str,
+    item_form_id: u32,
+    world_ref_id: Option<u32>,
+    succeeded: bool,
+    world_ref_spawned: bool,
+    count_before: i32,
+    count_after: i32,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "action": action,
+        "item_form_id": format!("{item_form_id:08X}"),
+        "succeeded": succeeded,
+        "world_ref_spawned": world_ref_spawned,
+        "count_before": count_before,
+        "count_after": count_after,
+        "item_count": count_after,
+    });
+    if let Some(wr) = world_ref_id {
+        payload["world_ref_id"] = serde_json::json!(format!("{wr:08X}"));
+    }
+    emit("inventory_action_event", payload);
+}
+
+/// Emit D09 `craft_action_event` (`alchemy|repair|lockpick|enchant|spellmake`).
+#[allow(clippy::too_many_arguments)]
+pub fn emit_craft_action_event(
+    kind: &str,
+    ingredients_delta: i32,
+    potions_delta: i32,
+    condition_delta: f32,
+    sfx_played: bool,
+    lock_unlocked: bool,
+    soul_gem_delta: i32,
+    custom_spell_learned: bool,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "craft_action_event",
+        serde_json::json!({
+            "kind": kind,
+            "ingredients_delta": ingredients_delta,
+            "potions_delta": potions_delta,
+            "condition_delta": condition_delta,
+            "sfx_played": sfx_played,
+            "lock_unlocked": lock_unlocked,
+            "soul_gem_delta": soul_gem_delta,
+            "custom_spell_learned": custom_spell_learned,
+        }),
+    );
+}
+
+// ---- D11: Console `coc`/`cow` & Fast Travel ------------------------------------
+
+/// Compute signed ground clearance (`player_z - ground_hit_z`) and void-fall detection.
+/// Never applies `abs()` and never substitutes a destination Z when player or ground hit is absent.
+pub fn compute_signed_ground_clearance(
+    player_z: Option<f32>,
+    ground_hit_z: Option<f32>,
+) -> (Option<f32>, bool) {
+    let Some(pz) = player_z else {
+        return (None, false);
+    };
+    if !pz.is_finite() || pz < -50_000.0 {
+        return (None, true);
+    }
+    match ground_hit_z.filter(|hz| hz.is_finite()) {
+        Some(hz) => {
+            let signed = pz - hz;
+            (Some(signed), signed < -64.0)
+        }
+        None => (None, false),
+    }
+}
+
+/// Emit D11 `cell_teleport_event` (`coc` / `cow`). Omits `ground_clearance_units` when unavailable.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_cell_teleport_event(
+    command: &str,
+    requested: &str,
+    resolved: bool,
+    cell_form_id: u32,
+    cell_edid: &str,
+    is_exterior: bool,
+    ground_clearance_units: Option<f32>,
+    void_fall_detected: bool,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "command": command,
+        "requested": requested,
+        "resolved": resolved,
+        "cell_form_id": format!("{cell_form_id:08X}"),
+        "cell_edid": cell_edid,
+        "is_exterior": is_exterior,
+        "void_fall_detected": void_fall_detected,
+    });
+    if let Some(c) = ground_clearance_units {
+        payload["ground_clearance_units"] = serde_json::json!(c);
+    }
+    emit("cell_teleport_event", payload);
+}
+
+/// Emit D11 `fast_travel_event` (omits `game_hours_advanced` when clock advance failed/`None`).
+pub fn emit_fast_travel_event(
+    arrived: bool,
+    game_hours_advanced: Option<f32>,
+    dest_cell_edid: &str,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "arrived": arrived,
+        "dest_cell_edid": dest_cell_edid,
+    });
+    if let Some(hours) = game_hours_advanced {
+        payload["game_hours_advanced"] = serde_json::json!(hours);
+    }
+    emit("fast_travel_event", payload);
 }
 
 /// True when gameplay is reached on a build with a main menu without that menu ever having
@@ -565,6 +1420,74 @@ pub fn actor_edid_from_load_order(lo: &fnv_esm::LoadOrder<'_>, form_id: u32) -> 
         .unwrap_or_default()
 }
 
+/// Reads the winning non-deleted `QUST` record's canonical `EDID` subrecord (`""` when absent).
+pub fn quest_edid_from_load_order(lo: &fnv_esm::LoadOrder<'_>, form_id: u32) -> String {
+    let Some(def) = lo.index.get(&form_id).and_then(|defs| defs.last()) else {
+        return String::new();
+    };
+    let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+    if &rec.header.sig != b"QUST"
+        || rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0
+    {
+        return String::new();
+    }
+    let Ok(subs) = rec.subrecords() else {
+        return String::new();
+    };
+    subs.into_iter()
+        .find(|s| &s.sig == b"EDID")
+        .map(|s| {
+            let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+            String::from_utf8_lossy(&s.data[..end]).into_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Resolves the canonical EDID of the player's current cell (interior or exterior) from `PlayWorld`.
+fn cell_edid_from_location(
+    pw: Option<&nvf_play::PlayWorld>,
+    loc: Option<&nvf_play::Location>,
+    player: Option<&nvf_play::player::Player>,
+) -> String {
+    let (Some(pw), Some(loc)) = (pw, loc) else {
+        return String::new();
+    };
+    if let Some(cid) = loc.interior {
+        return pw
+            .0
+            .index
+            .cells
+            .get(&cid)
+            .and_then(|c| c.edid.clone())
+            .unwrap_or_default();
+    }
+    if let (Some(ws), Some(p)) = (pw.0.index.worldspaces.get(&loc.world), player) {
+        let gx = (p.feet[0] / fnv_world::CELL_SIZE).floor() as i32;
+        let gy = (p.feet[1] / fnv_world::CELL_SIZE).floor() as i32;
+        if let Some(cid) = ws.grid.get(&(gx, gy)) {
+            if let Some(edid) = pw.0.index.cells.get(cid).and_then(|c| c.edid.clone()) {
+                return edid;
+            }
+        }
+        if let Some(edid) = ws.edid.clone() {
+            return edid;
+        }
+    }
+    String::new()
+}
+
+/// Reads the live `GameHour` global from the script runtime if available.
+fn current_game_hour(script: Option<&nvf_play::script::ScriptState>) -> f32 {
+    let Some(rt) = script.and_then(|s| s.rt.as_ref()) else {
+        return 0.0;
+    };
+    if let Some((gid, default_val)) = rt.game.world.forms.global_by_edid("GameHour") {
+        rt.game.world.global(gid).ok().unwrap_or(default_val)
+    } else {
+        0.0
+    }
+}
+
 /// Pure helper resolving `(dialogue_actor_form_id, dialogue_speaker_edid)` from winning records.
 pub(crate) fn dialogue_speaker_fields(
     lo: &fnv_esm::LoadOrder<'_>,
@@ -623,9 +1546,19 @@ pub(crate) fn lip_entry_matches_spoken(
     a.sound_path == path && (a.started_at - started_at).abs() < 1e-6
 }
 
+/// Compute time-weighted lip-sync active fraction (`active_secs / total_secs`), returning
+/// `None` when no playback duration has elapsed yet (never snapping to an instantaneous 0/1).
+pub fn time_weighted_lip_fraction(active_secs: f32, total_secs: f32) -> Option<f32> {
+    if !total_secs.is_finite() || total_secs <= 0.0 || !active_secs.is_finite() {
+        return None;
+    }
+    Some((active_secs / total_secs).clamp(0.0, 1.0))
+}
+
 /// Pure builder for an atomic, speaker-attributed `dialogue_voice_sample` payload binding
 /// the speaker's canonical FormID/EDID, INFO line, response index, clip path, playback start,
-/// exact-playback lip state, and exact `(speaker, info, path)` PCM statistics.
+/// exact-playback lip state, time-weighted lip fraction (omitted when unavailable), and
+/// exact `(speaker, info, path)` PCM statistics.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_dialogue_voice_sample(
     lo: &fnv_esm::LoadOrder<'_>,
@@ -636,6 +1569,7 @@ pub(crate) fn build_dialogue_voice_sample(
     clip_path: Option<&str>,
     started_at: f64,
     lip_active_for_spoken: bool,
+    lip_active_fraction: Option<f32>,
     pcm: Option<PcmStats>,
 ) -> serde_json::Value {
     let (ref_hex, edid) = dialogue_speaker_fields(lo, Some(speaker), speaker_base);
@@ -647,12 +1581,23 @@ pub(crate) fn build_dialogue_voice_sample(
         "clip_path": clip_path.unwrap_or(""),
         "started_at": started_at,
         "lip_sync_active": lip_active_for_spoken,
-        "lip_sync_active_fraction": if lip_active_for_spoken { 1.0 } else { 0.0 },
     });
+    if let Some(frac) = lip_active_fraction {
+        payload["lip_sync_active_fraction"] = serde_json::json!(frac);
+    }
     if let Some(stats) = pcm {
+        let total_samples = stats.frame_count.saturating_mul(usize::from(stats.channels.max(1)));
+        let clip_frac = if total_samples > 0 {
+            stats.clip_count as f64 / total_samples as f64
+        } else {
+            0.0
+        };
         payload["rms"] = serde_json::json!(stats.rms);
         payload["pcm_rms_dbfs"] = serde_json::json!(rms_to_dbfs(stats.rms));
         payload["clip_duration_secs"] = serde_json::json!(stats.duration_secs);
+        payload["pcm_sample_rate_hz"] = serde_json::json!(stats.sample_rate);
+        payload["pcm_clipping_fraction"] = serde_json::json!(clip_frac);
+        payload["pcm_nan_samples"] = serde_json::json!(stats.non_finite_count);
     }
     payload
 }
@@ -683,6 +1628,8 @@ pub fn emit_block_event(
 pub fn install(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
     nvf_play::voice::set_voice_pcm_tap(Some(on_voice_pcm_decoded_for_speaker));
+    nvf_play::menu::set_inventory_action_tap(Some(emit_inventory_action_event));
+    nvf_play::sfx::set_sound_path_tap(Some(finalize_potion_consume_sfx_for_path));
     app.add_systems(
         Update,
         (
@@ -690,6 +1637,7 @@ pub fn install(app: &mut bevy::prelude::App) {
             observe_racemenu_and_audio,
             observe_actors_and_ecology,
             observe_combat_and_spells,
+            observe_crime_and_travel,
         )
             .run_if(is_enabled)
             .run_if(nvf_assets::data::oblivion_game),
@@ -703,8 +1651,11 @@ fn observe_screen_and_options(
     paused: Option<bevy::prelude::Res<nvf_play::pause::Paused>>,
     chargen: Option<bevy::prelude::Res<nvf_play::chargen::ChargenMenus>>,
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
+    play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
+    player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     mut last_screen: bevy::prelude::Local<Option<&'static str>>,
     mut last_cell: bevy::prelude::Local<Option<u32>>,
+    mut last_menu_action_seq: bevy::prelude::Local<u64>,
     title_pending: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenuStart>>,
     mut title_seen: bevy::prelude::Local<bool>,
     page: Option<bevy::prelude::Res<nvf_play::pause::Page>>,
@@ -715,10 +1666,19 @@ fn observe_screen_and_options(
     if title_pending.is_some() {
         return;
     }
-    let screen = if menu.as_deref().is_some_and(|m| m.open) {
+    let menu_open = menu.as_deref().is_some_and(|m| m.open);
+    let options_now = menu_open
+        && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
+    let load_now = menu_open
+        && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Load { .. }));
+    let screen = if options_now {
+        "options"
+    } else if load_now {
+        "load"
+    } else if menu_open {
         "title_menu"
     } else if chargen.as_deref().and_then(|c| c.open.as_ref()).is_some() {
-        "racemenu"
+        "race_menu"
     } else if paused.as_deref().is_some_and(|p| p.0) {
         "pause"
     } else if play.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Menu) {
@@ -729,24 +1689,57 @@ fn observe_screen_and_options(
     if screen == "title_menu" {
         *title_seen = true;
     }
+    let cell_edid = cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref());
+    let is_exterior = location.as_deref().is_some_and(|l| l.interior.is_none());
+    let continue_clickable = menu
+        .as_deref()
+        .is_some_and(|m| nvf_play::main_menu::Entry::Continue.enabled(m.saves, m.coop));
+
     if *last_screen != Some(screen) {
         *last_screen = Some(screen);
         // Auto-started only when a title was configured yet gameplay is reached without the
         // title ever having been shown (not after the player chose New Game from it).
-        emit_screen_state(screen, screen_auto_started(screen, menu.is_some(), *title_seen), 0.0);
+        emit_screen_state_full(
+            screen,
+            screen_auto_started(screen, menu.is_some(), *title_seen),
+            0.0,
+            &cell_edid,
+            is_exterior,
+            continue_clickable,
+        );
     }
-    let menu_open = menu.as_deref().is_some_and(|m| m.open);
-    let options_now = menu_open
-        && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
+
+    // D01: Observe real title menu entry activations with pointer-click provenance.
+    if let Some((entry, by_click, seq)) = menu.as_deref().and_then(|m| m.last_entry_action) {
+        if seq != *last_menu_action_seq {
+            *last_menu_action_seq = seq;
+            use nvf_play::main_menu::Entry;
+            let (action, to_screen) = match entry {
+                Entry::Continue => ("continue", "gameplay"),
+                Entry::New => ("new", "gameplay"),
+                Entry::Load => ("load", "load"),
+                Entry::Settings => ("options", "options"),
+                Entry::Quit => ("exit", "exit"),
+                Entry::JoinLobby => ("join", "title_menu"),
+                Entry::Split => ("split", "title_menu"),
+            };
+            emit_menu_action(action, by_click, "title_menu", to_screen);
+        }
+    }
+
     let on_main_page = page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Main));
     let opened_by_click = menu.as_deref().is_some_and(|m| m.settings_opened_by_click);
     if let Some((event, payload)) =
         options_transition(*options_from_title, options_now, menu_open, on_main_page, opened_by_click)
     {
         emit(event, payload);
+        if event == "returned_to_title" {
+            emit_menu_action("return_to_title", false, "options", "title_menu");
+        }
     }
     *options_from_title = options_now;
-    // Hook #7: console_travel / cell transition telemetry.
+
+    // Hook #7: console_travel / cell transition telemetry (legacy compatibility).
     let cur_cell = location.as_deref().map(|l| l.interior.unwrap_or(l.world));
     if cur_cell.is_some() && cur_cell != *last_cell {
         *last_cell = cur_cell;
@@ -754,10 +1747,71 @@ fn observe_screen_and_options(
             "console_travel",
             serde_json::json!({
                 "coc_cell_form_id": format!("{:08X}", cur_cell.unwrap_or(0)),
-                "is_exterior": location.as_deref().is_some_and(|l| l.interior.is_none()),
+                "cell_edid": cell_edid,
+                "is_exterior": is_exterior,
             }),
         );
     }
+}
+
+type LipPlaybackKey = (u32, u32, usize, String, u64);
+
+#[derive(Clone, Debug)]
+struct LipPlaybackRecord {
+    speaker: fnv_sim::FormId,
+    speaker_base: Option<fnv_sim::FormId>,
+    info: fnv_sim::FormId,
+    response: usize,
+    clip_path: String,
+    started_at: f64,
+    active_secs: f32,
+    total_secs: f32,
+    last_lip_active: bool,
+}
+
+/// Drain and finalize all inactive/completed lip-sync playback accumulators so their full
+/// duration-weighted `lip_sync_active_fraction` (including any silent tail) is emitted.
+fn finalize_inactive_lip_playbacks(
+    accum: &mut HashMap<LipPlaybackKey, LipPlaybackRecord>,
+    active_keys: &[LipPlaybackKey],
+    lo: &fnv_esm::LoadOrder<'_>,
+) -> Vec<serde_json::Value> {
+    let finished: Vec<LipPlaybackKey> = accum
+        .keys()
+        .filter(|k| !active_keys.contains(k))
+        .cloned()
+        .collect();
+    let mut payloads = Vec::with_capacity(finished.len());
+    for key in finished {
+        if let Some(rec) = accum.remove(&key) {
+            let clip_opt = (!rec.clip_path.is_empty()).then_some(rec.clip_path.as_str());
+            let frac = time_weighted_lip_fraction(rec.active_secs, rec.total_secs);
+            let pcm = lookup_pcm_for_line(rec.speaker, rec.info, clip_opt, rec.started_at);
+            payloads.push(build_dialogue_voice_sample(
+                lo,
+                rec.speaker,
+                rec.speaker_base,
+                rec.info,
+                rec.response,
+                clip_opt,
+                rec.started_at,
+                rec.last_lip_active,
+                frac,
+                pcm,
+            ));
+        }
+    }
+    payloads
+}
+
+#[derive(Default)]
+struct RacemenuAudioLocal {
+    last_race_key: Option<(u32, bool)>,
+    last_speaker: Option<(u32, String)>,
+    last_voice_samples: HashMap<u32, VoiceSampleSig>,
+    last_audio_dist: HashMap<u32, i32>,
+    lip_accum: HashMap<LipPlaybackKey, LipPlaybackRecord>,
+    audio_accum: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -769,19 +1823,19 @@ fn observe_racemenu_and_audio(
     script: Option<bevy::prelude::Res<nvf_play::script::ScriptState>>,
     voice: Option<bevy::prelude::Res<nvf_play::voice::VoiceState>>,
     lip: Option<bevy::prelude::Res<crate::oblivion_lip_sync::OblivionLipSyncState>>,
-    mut last_race_key: bevy::prelude::Local<Option<(u32, bool)>>,
-    mut last_speaker: bevy::prelude::Local<Option<(u32, String)>>,
-    mut last_voice_samples: bevy::prelude::Local<HashMap<u32, VoiceSampleSig>>,
-    mut audio_accum: bevy::prelude::Local<f32>,
+    player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
+    mut local: bevy::prelude::Local<RacemenuAudioLocal>,
 ) {
-    // Hook #2: RaceMenu race/gender transitions.
+    let dt = time.delta_secs();
+    // Hook #2: legacy racemenu_mesh_sample on RaceMenu race/gender transitions
+    // (real mesh-level `racemenu_head_state` is emitted from `player_body.rs` when head/hair meshes build).
     if let Some(ch) = chargen.as_deref() {
         if let Some(nvf_play::chargen::OpenMenu::Oblivion(ref m)) = ch.open {
             if m.kind == fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu {
                 let race_idx = m.selected_race as u32;
                 let key = (race_idx, m.female);
-                if *last_race_key != Some(key) {
-                    *last_race_key = Some(key);
+                if local.last_race_key != Some(key) {
+                    local.last_race_key = Some(key);
                     let (race_edid, race_display_name) = match m.races.get(m.selected_race) {
                         Some(r) => {
                             let edid = play_world
@@ -828,8 +1882,8 @@ fn observe_racemenu_and_audio(
     match active_speaker {
         Some((ref_id, ref ref_hex, ref edid)) => {
             let key = (ref_id, edid.clone());
-            if *last_speaker != Some(key.clone()) {
-                *last_speaker = Some(key);
+            if local.last_speaker != Some(key.clone()) {
+                local.last_speaker = Some(key);
                 emit(
                     "dialogue_speaker",
                     serde_json::json!({
@@ -840,7 +1894,7 @@ fn observe_racemenu_and_audio(
             }
         }
         None => {
-            if last_speaker.take().is_some() {
+            if local.last_speaker.take().is_some() {
                 emit(
                     "dialogue_speaker",
                     serde_json::json!({
@@ -852,11 +1906,12 @@ fn observe_racemenu_and_audio(
         }
     }
 
-    // Emit atomic, speaker-bound `dialogue_voice_sample` events linking each active `Spoken`
-    // response strictly to its own speaker EDID, exact-playback lip entry (`sound_path` +
-    // `started_at`), and exact-playback `(speaker, info, path, started_at)` PCM.
+    // Emit atomic, speaker-bound `dialogue_voice_sample` events AND spatial `audio_distance_sample`
+    // linking each active `Spoken` response strictly to its own speaker EDID, exact-playback lip
+    // entry (`sound_path` + `started_at`), time-weighted lip active fraction, and exact-playback PCM.
     if let (Some(voice_ref), Some(pw)) = (voice.as_deref(), play_world.as_deref()) {
         let mut active_ids = Vec::new();
+        let mut active_lip_keys = Vec::new();
         for sp in voice_ref.spoken() {
             active_ids.push(sp.speaker.0);
             let lip_active = lip_entry_matches_spoken(
@@ -864,16 +1919,43 @@ fn observe_racemenu_and_audio(
                 sp.path,
                 sp.started_at,
             );
+            let base = sim.as_deref().and_then(|s| {
+                s.world
+                    .peek(sp.speaker)
+                    .map(|r| r.base)
+                    .or_else(|| s.refs.get(sp.speaker).map(|r| r.base))
+            });
+            let lip_key: LipPlaybackKey = (
+                sp.speaker.0,
+                sp.info.0,
+                sp.response,
+                sp.path.unwrap_or("").to_ascii_lowercase(),
+                sp.started_at.to_bits(),
+            );
+            active_lip_keys.push(lip_key.clone());
+            let entry = local.lip_accum.entry(lip_key).or_insert_with(|| LipPlaybackRecord {
+                speaker: sp.speaker,
+                speaker_base: base,
+                info: sp.info,
+                response: sp.response,
+                clip_path: sp.path.unwrap_or("").to_string(),
+                started_at: sp.started_at,
+                active_secs: 0.0,
+                total_secs: 0.0,
+                last_lip_active: lip_active,
+            });
+            entry.last_lip_active = lip_active;
+            if dt.is_finite() && dt > 0.0 {
+                entry.total_secs += dt;
+                if lip_active {
+                    entry.active_secs += dt;
+                }
+            }
+            let lip_frac = time_weighted_lip_fraction(entry.active_secs, entry.total_secs);
             let pcm = lookup_pcm_for_line(sp.speaker, sp.info, sp.path, sp.started_at);
             let sig = VoiceSampleSig::new(sp.info, sp.response, sp.path, sp.started_at, lip_active, pcm.is_some());
-            if last_voice_samples.get(&sp.speaker.0) != Some(&sig) {
-                last_voice_samples.insert(sp.speaker.0, sig);
-                let base = sim.as_deref().and_then(|s| {
-                    s.world
-                        .peek(sp.speaker)
-                        .map(|r| r.base)
-                        .or_else(|| s.refs.get(sp.speaker).map(|r| r.base))
-                });
+            if local.last_voice_samples.get(&sp.speaker.0) != Some(&sig) {
+                local.last_voice_samples.insert(sp.speaker.0, sig);
                 let payload = build_dialogue_voice_sample(
                     pw.0.lo,
                     sp.speaker,
@@ -883,19 +1965,42 @@ fn observe_racemenu_and_audio(
                     sp.path,
                     sp.started_at,
                     lip_active,
+                    lip_frac,
                     pcm,
                 );
                 emit("dialogue_voice_sample", payload);
             }
+            // D03: Real spatial distance attenuation sample from live speaker & player positions.
+            if let (Some(s), Some(p)) = (sim.as_deref(), player.as_deref()) {
+                if let Some(st) = s.world.peek(sp.speaker) {
+                    let eye = p.eye();
+                    let dist = ((st.pos[0] - eye[0]).powi(2)
+                        + (st.pos[1] - eye[1]).powi(2)
+                        + (st.pos[2] - eye[2]).powi(2))
+                    .sqrt();
+                    let bucket = (dist / 16.0).round() as i32;
+                    if local.last_audio_dist.get(&sp.speaker.0) != Some(&bucket) {
+                        local.last_audio_dist.insert(sp.speaker.0, bucket);
+                        let gain = nvf_play::voice::oblivion_voice_distance_gain(dist);
+                        emit_audio_distance_sample(sp.speaker, dist, gain);
+                    }
+                }
+            }
         }
-        last_voice_samples.retain(|id, _| active_ids.contains(id));
+        // Finalize any completed/stopped playback accumulators before pruning so long silent
+        // tails are reflected in the final duration-weighted `lip_sync_active_fraction`.
+        for final_payload in finalize_inactive_lip_playbacks(&mut local.lip_accum, &active_lip_keys, pw.0.lo) {
+            emit("dialogue_voice_sample", final_payload);
+        }
+        local.last_voice_samples.retain(|id, _| active_ids.contains(id));
+        local.last_audio_dist.retain(|id, _| active_ids.contains(id));
     }
 
     // Hook #3: periodic audio_idle_summary (every 2s) — strictly non-speaker spell-loop & count metrics
     // so unrelated speakers' lip poses cannot cross-contaminate speaker-bound dialogue metrics.
-    *audio_accum += time.delta_secs();
-    if *audio_accum >= 2.0 {
-        *audio_accum = 0.0;
+    local.audio_accum += dt;
+    if local.audio_accum >= 2.0 {
+        local.audio_accum = 0.0;
         let spoken_n = voice.as_deref().map_or(0, |v| v.spoken().count());
         emit(
             "audio_idle_summary",
@@ -908,12 +2013,15 @@ fn observe_racemenu_and_audio(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn observe_actors_and_ecology(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     script: Option<bevy::prelude::Res<nvf_play::script::ScriptState>>,
+    play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
+    ai_state: Option<bevy::prelude::Res<crate::ai::OblivionAiSystemState>>,
     mut actor_accum: bevy::prelude::Local<f32>,
     mut eco_accum: bevy::prelude::Local<f32>,
 ) {
@@ -921,50 +2029,128 @@ fn observe_actors_and_ecology(
     *actor_accum += dt;
     *eco_accum += dt;
 
-    // Hook #5: 0.5s MQ01 / active actor trace sample.
+    // D05: Generic ~2 Hz `ai_actor_snapshot` of loaded actors, active quests, and shop doors.
     if *actor_accum >= 0.5 {
         *actor_accum = 0.0;
-        if let (Some(sim), Some(rt)) = (sim.as_deref(), script.as_deref().and_then(|s| s.rt.as_ref())) {
-            const MQ01_DOOR: fnv_sim::FormId = fnv_sim::FormId(0x0001_FC44);
-            const WATCH_REFS: [u32; 5] = [0x0000_0014, 0x0002_3999, 0x0002_24F1, 0x0003_2A16, 0x0002_5285];
-            let door_open = sim.world.peek(MQ01_DOOR).is_some_and(|r| r.open);
-            let door_locked = sim
-                .world
-                .peek(MQ01_DOOR)
-                .and_then(|r| r.lock.as_ref())
-                .is_some_and(|l| l.locked);
-            for raw in WATCH_REFS {
-                let fid = fnv_sim::FormId(raw);
-                let Some(st) = sim.world.peek(fid) else { continue };
-                let pkg = rt.game.extra.get(&fid).and_then(|e| e.current_package).map_or(0, |p| p.0);
-                let in_combat = rt.game.awareness.get(fid).is_some_and(|a| a.combat_target().is_some());
-                let weap = st
-                    .inventory
-                    .as_ref()
-                    .and_then(|inv| inv.equipped().into_iter().next())
-                    .map_or(0, |w| w.0);
-                emit(
-                    "actor_trace_sample",
-                    serde_json::json!({
-                        "ref": format!("{raw:08X}"),
-                        "base": format!("{:08X}", st.base.0),
-                        "cell": format!("{:08X}", st.cell.map_or(0, |c| c.0)),
-                        "x": st.pos[0],
-                        "y": st.pos[1],
-                        "z": st.pos[2],
-                        "yaw": st.rot[2],
-                        "pkg": format!("{pkg:08X}"),
-                        "weap": format!("{weap:08X}"),
-                        "in_combat": in_combat,
-                        "cell_door_open": door_open,
-                        "cell_door_locked": door_locked,
-                    }),
-                );
+        if let (Some(sim), Some(rt), Some(pw)) = (
+            sim.as_deref(),
+            script.as_deref().and_then(|s| s.rt.as_ref()),
+            play_world.as_deref(),
+        ) {
+            let game_hour = current_game_hour(script.as_deref());
+            let cell_edid = cell_edid_from_location(Some(pw), location.as_deref(), player.as_deref());
+            let cur_interior = location.as_deref().and_then(|l| l.interior);
+            let p_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
+
+            // Collect candidate actor FormIDs generically from AI state + script extra state.
+            let mut seen = std::collections::BTreeSet::new();
+            let mut candidates: Vec<(f32, fnv_sim::FormId)> = Vec::new();
+            if let Some(ai) = ai_state.as_deref() {
+                for &fid in ai.npcs.keys() {
+                    seen.insert(fid);
+                }
             }
+            for &fid in rt.game.extra.keys() {
+                seen.insert(fid);
+            }
+            for fid in seen {
+                if fid == fnv_sim::FormId::PLAYER_REF {
+                    continue;
+                }
+                let Some(st) = sim.world.peek(fid) else { continue };
+                if !st.enabled() {
+                    continue;
+                }
+                if let Some(ic) = cur_interior {
+                    if st.cell != Some(fnv_sim::FormId(ic)) {
+                        continue;
+                    }
+                }
+                let d2 = (st.pos[0] - p_feet[0]).powi(2) + (st.pos[1] - p_feet[1]).powi(2);
+                if cur_interior.is_none() && d2 > 8192.0 * 8192.0 {
+                    continue;
+                }
+                candidates.push((d2, fid));
+            }
+            candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            candidates.truncate(64);
+
+            let mut actors = Vec::with_capacity(candidates.len());
+            for (_, fid) in candidates {
+                let Some(st) = sim.world.peek(fid) else { continue };
+                let edid = actor_edid_from_load_order(pw.0.lo, st.base.0);
+                let in_combat = rt.game.awareness.get(fid).is_some_and(|a| a.combat_target().is_some())
+                    || ai_state.as_deref().is_some_and(|ai| ai.combatants.contains(&fid));
+                let eq_weap = st.inventory.as_ref().and_then(|inv| {
+                    inv.equipped().into_iter().find(|&w| {
+                        crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w).is_some()
+                    })
+                });
+                let weapon_equipped = eq_weap.is_some();
+                let weapon_kind = eq_weap
+                    .and_then(|w| crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w))
+                    .map_or("Unarmed".to_string(), |(k, ..)| format!("{k:?}"));
+                let pkg_type = ai_state
+                    .as_deref()
+                    .and_then(|ai| ai.npcs.get(&fid))
+                    .and_then(|npc| npc.current_package)
+                    .map_or_else(|| "None".to_string(), |p| format!("{p:?}"));
+                actors.push(serde_json::json!({
+                    "ref_id": format!("{:08X}", fid.0),
+                    "edid": edid,
+                    "pos": [st.pos[0], st.pos[1], st.pos[2]],
+                    "in_combat": in_combat,
+                    "weapon_equipped": weapon_equipped,
+                    "weapon_kind": weapon_kind,
+                    "pkg_type": pkg_type,
+                }));
+            }
+
+            // Active quest stages resolved generically from winning QUST EDIDs.
+            let mut quest_stages = serde_json::Map::new();
+            for (&qid, qst) in &rt.game.quests {
+                if !qst.running && !qst.completed && qst.stages_done.is_empty() {
+                    continue;
+                }
+                let stage = qst.stages_done.iter().next_back().copied().unwrap_or(0);
+                let qedid = quest_edid_from_load_order(pw.0.lo, qid.0);
+                let key = if qedid.is_empty() { format!("{:08X}", qid.0) } else { qedid };
+                quest_stages.insert(key, serde_json::json!(stage));
+            }
+
+            // Generic shop door open/total census from `ai.shop_hours` door references.
+            let mut shop_doors_total = 0u32;
+            let mut shop_doors_open = 0u32;
+            if let Some(ai) = ai_state.as_deref() {
+                for &door_ref in ai.shop_hours.keys() {
+                    if let Some(st) = sim.world.peek(door_ref) {
+                        let in_scope = cur_interior.is_none_or(|ic| st.cell == Some(fnv_sim::FormId(ic)));
+                        if in_scope {
+                            shop_doors_total += 1;
+                            let locked = st.lock.as_ref().is_some_and(|l| l.locked);
+                            if !locked || st.open {
+                                shop_doors_open += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            emit(
+                "ai_actor_snapshot",
+                serde_json::json!({
+                    "game_hour": game_hour,
+                    "cell_edid": cell_edid,
+                    "actors": actors,
+                    "quest_stages": quest_stages,
+                    "shop_doors_open": shop_doors_open,
+                    "shop_doors_total": shop_doors_total,
+                }),
+            );
         }
     }
 
-    // Hook #7: 2.0s exterior LVLC / ACRE ecology census.
+    // D10: 2.0s exterior LVLC / ACRE ecology census.
     if *eco_accum >= 2.0 {
         *eco_accum = 0.0;
         let is_exterior = location.as_deref().is_some_and(|l| l.interior.is_none());
@@ -977,7 +2163,16 @@ fn observe_actors_and_ecology(
                 let mut count = 0usize;
                 let mut dist_sum = 0.0f64;
                 let mut species: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+                let mut seen = std::collections::BTreeSet::new();
                 for &fid in rt.game.extra.keys() {
+                    seen.insert(fid);
+                }
+                if let Some(ai) = ai_state.as_deref() {
+                    for &fid in ai.npcs.keys() {
+                        seen.insert(fid);
+                    }
+                }
+                for fid in seen {
                     if fid == fnv_sim::FormId::PLAYER_REF {
                         continue;
                     }
@@ -1024,40 +2219,386 @@ fn observe_actors_and_ecology(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn observe_combat_and_spells(
+    time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     mut casts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSpellCastRequest>,
-    combat: Option<bevy::prelude::Res<crate::oblivion_combat::OblivionCombatState>>,
-    mut last_weapon_sig: bevy::prelude::Local<Option<(u32, bool)>>,
+    mut projs: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicProjectileSpawn>,
+    mut impacts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicImpactEvent>,
+    mut summons: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSummonSpawnRequest>,
+    magic_rt: Option<bevy::prelude::Res<crate::oblivion_magic::OblivionMagicRuntime>>,
+    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
+    player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
+    mut cast_times: bevy::prelude::Local<HashMap<u32, f64>>,
+    mut proj_speeds: bevy::prelude::Local<HashMap<u32, f32>>,
 ) {
-    // Hook #7: spell_cast events.
+    let now = time.elapsed_secs_f64();
+
+    // Capture projectile speeds launched this frame so cast & impact telemetry share exact live speed.
+    for p in projs.read() {
+        let spd = (p.velocity[0].powi(2) + p.velocity[1].powi(2) + p.velocity[2].powi(2)).sqrt();
+        proj_speeds.insert(p.spell_id.0, spd);
+    }
+
+    // Capture summon spawns this frame with real distance from player when placed in world.
+    let mut summon_by_spell: HashMap<u32, Option<f32>> = HashMap::new();
+    let p_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
+    for s in summons.read() {
+        let dist = sim
+            .as_deref()
+            .and_then(|st| st.world.peek(s.target_form_id))
+            .map(|r| {
+                ((r.pos[0] - p_feet[0]).powi(2)
+                    + (r.pos[1] - p_feet[1]).powi(2)
+                    + (r.pos[2] - p_feet[2]).powi(2))
+                .sqrt()
+            });
+        summon_by_spell.insert(s.source_spell.0, dist);
+    }
+
+    // Collect impacts this frame (also used to enrich OnSelf casts with player_hp_delta / duration_secs).
+    let frame_impacts: Vec<_> = impacts.read().cloned().collect();
+
+    // D08: `magic_cast_event` + legacy `spell_cast`.
     for c in casts.read() {
+        cast_times.insert(c.spell_id.0, now);
+        let school = format!("{:?}", c.school);
+        let projectile_speed = proj_speeds.get(&c.spell_id.0).copied();
+        let self_imp = frame_impacts
+            .iter()
+            .find(|i| i.spell_id == c.spell_id && i.target == fnv_sim::FormId::PLAYER_REF);
+        let player_hp_delta = self_imp.map_or(0.0, |i| i.outcome.target_health_delta);
+        let duration_secs = self_imp.map_or_else(
+            || {
+                magic_rt
+                    .as_deref()
+                    .and_then(|rt| rt.data.as_ref())
+                    .and_then(|d| d.spells.get(&c.spell_id))
+                    .and_then(|sp| sp.effects.iter().map(|e| e.duration as f32).reduce(f32::max))
+                    .unwrap_or(0.0)
+            },
+            |i| i.outcome.duration_secs,
+        );
+        let active_shield_magnitude = magic_rt
+            .as_deref()
+            .map_or(0.0, |rt| rt.actor.armor_rating_bonus);
+        let light_effect_active = magic_rt
+            .as_deref()
+            .is_some_and(|rt| rt.actor.light_radius > 0.0);
+        let summon_entry = summon_by_spell.get(&c.spell_id.0).copied();
+        emit_magic_cast_event(&MagicCastTelemetry {
+            spell_id: c.spell_id.0,
+            school: &school,
+            magicka_cost: c.magicka_cost,
+            projectile_speed,
+            duration_secs,
+            player_hp_delta,
+            active_shield_magnitude,
+            summon_spawned: summon_entry.is_some(),
+            summon_spawn_distance_units: summon_entry.flatten(),
+            light_effect_active,
+        });
         emit(
             "spell_cast",
             serde_json::json!({
                 "caster": format!("{:08X}", c.caster.0),
                 "spell_id": format!("{:08X}", c.spell_id.0),
                 "magicka_cost": c.magicka_cost,
-                "school": format!("{:?}", c.school),
+                "school": school,
             }),
         );
     }
-    // Hook #6: weapon_bone_sample on weapon equip/state change.
-    if let Some(c) = combat.as_deref() {
-        let wid = c.weapon.as_ref().map_or(0, |w| w.form_id.0);
-        let key = (wid, c.blocking);
-        if *last_weapon_sig != Some(key) {
-            *last_weapon_sig = Some(key);
-            let is_bow = c.active_weapon_kind() == fnv_combat::oblivion::OblivionWeaponKind::Bow;
-            emit(
-                "weapon_bone_sample",
-                serde_json::json!({
-                    "weapon_id": format!("{wid:08X}"),
-                    "weapon_kind": format!("{:?}", c.active_weapon_kind()),
-                    "bow_1p_attach_bone": if is_bow { "Bip01 L Hand" } else { "Weapon" },
-                    "bow_3p_attach_bone": if is_bow { "Bip01 L Hand" } else { "Weapon" },
-                    "blocking": c.blocking,
-                }),
+
+    // D08: `magic_impact_event` for all spell impacts.
+    for imp in &frame_impacts {
+        let t_impact = cast_times
+            .get(&imp.spell_id.0)
+            .map_or(0.0, |&t0| (now - t0).max(0.0) as f32);
+        let spd = proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0);
+        emit_magic_impact_event(
+            imp.spell_id.0,
+            t_impact,
+            imp.outcome.target_health_delta,
+            spd,
+        );
+    }
+}
+
+#[derive(Default)]
+struct CrimeTravelLocal {
+    last_bounty: Option<i32>,
+    last_arrest_open: bool,
+    last_resisted_guard_state: HashMap<u32, (bool, bool)>,
+    crime_start_t: Option<f64>,
+    last_teleport_seq: u64,
+    last_ft_seq: u64,
+    pending_ft_arrival: Option<nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
+    last_lodged_prompt: Option<u32>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn observe_crime_and_travel(
+    time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
+    ai_state: Option<bevy::prelude::Res<crate::ai::OblivionAiSystemState>>,
+    submenu: Option<bevy::prelude::Res<crate::oblivion_menu::live_submenus::OblivionSubmenuOverlay>>,
+    console: Option<bevy::prelude::Res<nvf_play::console::Console>>,
+    location: Option<bevy::prelude::Res<nvf_play::Location>>,
+    play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
+    player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
+    mut phys: Option<bevy::prelude::ResMut<nvf_play::phys::PhysState>>,
+    ft_pending: Option<bevy::prelude::Res<nvf_play::pipboy::data::travel::Pending>>,
+    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
+    target: Option<bevy::prelude::Res<nvf_play::activate::Target>>,
+    mut ref_changes: bevy::prelude::MessageReader<nvf_play::RefChanged>,
+    mut ui_sounds: bevy::prelude::MessageReader<nvf_play::ui_sounds::UiSound>,
+    mut local: bevy::prelude::Local<CrimeTravelLocal>,
+) {
+    let now = time.elapsed_secs_f64();
+
+    // D06: Observe live bounty changes, guard alerts, real guard combat/weapon-drawn state
+    // strictly for guards that actually underwent Resist Arrest, and GuardArrest dialogue opening.
+    if let Some(ai) = ai_state.as_deref() {
+        let bounty = ai.player_bounty;
+        let any_guard_alerted = !ai.pending_guard_arrests.is_empty()
+            || ai.npcs.values().any(|n| n.is_guard && n.provoked);
+        let any_guard_combat = ai.npcs.iter().any(|(id, n)| n.is_guard && ai.combatants.contains(id));
+        let any_guard_weapon_drawn = ai
+            .npcs
+            .iter()
+            .any(|(id, n)| n.is_guard && actor_weapon_drawn(*id));
+
+        if let Some(prev) = local.last_bounty {
+            if bounty != prev {
+                if bounty > prev && local.crime_start_t.is_none() {
+                    local.crime_start_t = Some(now);
+                }
+                let elapsed = local.crime_start_t.map_or(0.0, |t0| (now - t0).max(0.0) as f32);
+                emit_crime_telemetry(&CrimeTelemetry {
+                    kind: "bounty",
+                    guard_ref: None,
+                    bounty,
+                    bounty_delta: bounty - prev,
+                    gold_delta: 0,
+                    stolen_confiscated: false,
+                    guard_alerted: any_guard_alerted,
+                    guard_in_combat: any_guard_combat,
+                    guard_weapon_drawn: any_guard_weapon_drawn,
+                    arrest_options: 0,
+                    elapsed_secs: elapsed,
+                });
+                if bounty == 0 {
+                    local.crime_start_t = None;
+                    clear_resisted_arrest_guards();
+                    local.last_resisted_guard_state.clear();
+                }
+            }
+        }
+        local.last_bounty = Some(bounty);
+
+        // Emit `resist_arrest` updates ONLY for guards explicitly recorded by a Resist Arrest choice,
+        // reading THAT guard's actual `ai.combatants` membership and real `WeaponHold.drawn` state.
+        let resisted_guards = resisted_arrest_guards_snapshot();
+        for g in &resisted_guards {
+            let in_combat = ai.combatants.contains(g);
+            let weapon_drawn = actor_weapon_drawn(*g);
+            let pair = (in_combat, weapon_drawn);
+            if local.last_resisted_guard_state.get(&g.0).copied() != Some(pair) {
+                local.last_resisted_guard_state.insert(g.0, pair);
+                let elapsed = local.crime_start_t.map_or(0.0, |t0| (now - t0).max(0.0) as f32);
+                emit_crime_telemetry(&CrimeTelemetry {
+                    kind: "resist_arrest",
+                    guard_ref: Some(*g),
+                    bounty,
+                    bounty_delta: 0,
+                    gold_delta: 0,
+                    stolen_confiscated: false,
+                    guard_alerted: true,
+                    guard_in_combat: in_combat,
+                    guard_weapon_drawn: weapon_drawn,
+                    arrest_options: 0,
+                    elapsed_secs: elapsed,
+                });
+            }
+        }
+        local
+            .last_resisted_guard_state
+            .retain(|id, _| resisted_guards.iter().any(|g| g.0 == *id));
+
+        let arrest_open = submenu.as_deref().is_some_and(|ov| {
+            matches!(
+                ov.active,
+                Some(crate::oblivion_menu::live_submenus::ActiveOblivionSubmenu::GuardArrest(_))
+            )
+        });
+        if arrest_open && !local.last_arrest_open {
+            let guard_ref = submenu.as_deref().and_then(|ov| match &ov.active {
+                Some(crate::oblivion_menu::live_submenus::ActiveOblivionSubmenu::GuardArrest(ga)) => {
+                    Some(ga.guard)
+                }
+                _ => None,
+            });
+            let elapsed = local.crime_start_t.map_or(0.0, |t0| (now - t0).max(0.0) as f32);
+            // Oblivion arrest dialogue presents 3 choices: Go to Jail, Pay Gold, Resist Arrest.
+            emit_crime_telemetry(&CrimeTelemetry {
+                kind: "guard_dialogue",
+                guard_ref,
+                bounty,
+                bounty_delta: 0,
+                gold_delta: 0,
+                stolen_confiscated: false,
+                guard_alerted: true,
+                guard_in_combat: guard_ref.is_some_and(|g| ai.combatants.contains(&g)),
+                guard_weapon_drawn: guard_ref.is_some_and(actor_weapon_drawn),
+                arrest_options: 3,
+                elapsed_secs: elapsed,
+            });
+        }
+        local.last_arrest_open = arrest_open;
+    }
+
+    // D11: Console `coc` / `cow` cell teleport events with REAL signed ground clearance.
+    if let Some(rec) = console.as_deref().and_then(|c| c.last_teleport.as_ref()) {
+        if rec.seq != local.last_teleport_seq {
+            local.last_teleport_seq = rec.seq;
+            let cell_edid = if rec.resolved {
+                play_world
+                    .as_deref()
+                    .and_then(|pw| pw.0.index.cells.get(&rec.cell_form_id))
+                    .and_then(|c| c.edid.clone())
+                    .unwrap_or_else(|| {
+                        cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref())
+                    })
+            } else {
+                String::new()
+            };
+            let (clearance, void_fall) = if rec.resolved {
+                let player_z = player.as_deref().map(|p| p.feet[2]);
+                let ground_hit_z = player.as_deref().zip(phys.as_deref_mut()).and_then(|(p, ph)| {
+                    ph.ground_below(p.feet, 512.0, 8192.0).map(|hit| hit.point[2])
+                });
+                compute_signed_ground_clearance(player_z, ground_hit_z)
+            } else {
+                (None, false)
+            };
+            emit_cell_teleport_event(
+                rec.command,
+                &rec.requested,
+                rec.resolved,
+                rec.cell_form_id,
+                &cell_edid,
+                rec.is_exterior,
+                clearance,
+                void_fall,
             );
+        }
+    }
+
+    // D11: Fast travel arrival confirmed strictly against the dispatched destination (never clock alone).
+    if let Some(rec) = ft_pending.as_deref().and_then(|p| p.last_completed()) {
+        if rec.seq != local.last_ft_seq {
+            local.last_ft_seq = rec.seq;
+            local.pending_ft_arrival = Some(rec.clone());
+        }
+    }
+    if let Some(ref dest) = local.pending_ft_arrival {
+        let cell_matches = match (dest.dest_cell, dest.dest_world, location.as_deref()) {
+            (Some(c), None, Some(loc)) => loc.interior == Some(c),
+            (_, Some(w), Some(loc)) => loc.interior.is_none() && loc.world == w,
+            _ => false,
+        };
+        let pos_matches = player.as_deref().is_some_and(|p| {
+            let d2 = (p.feet[0] - dest.dest_feet[0]).powi(2)
+                + (p.feet[1] - dest.dest_feet[1]).powi(2);
+            d2 <= 1024.0 * 1024.0
+        });
+        if cell_matches && pos_matches {
+            let hours = dest.observed_hours_advanced;
+            local.pending_ft_arrival = None;
+            let dest_edid = cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref());
+            emit_fast_travel_event(true, hours, &dest_edid);
+        }
+    }
+
+    // D09: Lockpick unlock event observed from live UI unlock sound.
+    for snd in ui_sounds.read() {
+        if snd.menu == nvf_play::ui_sounds::UiMenu::Lockpick
+            && snd.event == nvf_play::ui_sounds::UiEvent::Unlocked
+        {
+            emit_craft_action_event("lockpick", 0, 0, 0.0, true, true, 0, false);
+        }
+    }
+
+    // D09 (`take`) & D07 (lodged arrow pickup/despawn): strictly post-execution via `RefChanged`.
+    for rc in ref_changes.read() {
+        if rc.taker == Some(fnv_sim::FormId::PLAYER_REF.0) {
+            if let Some((item, count)) = rc.transfer {
+                if count > 0 {
+                    let post_count = sim
+                        .as_deref()
+                        .and_then(|s| s.world.peek(fnv_sim::FormId::PLAYER_REF))
+                        .and_then(|r| r.inventory.as_ref())
+                        .map_or(0, |inv| inv.count(item));
+                    let pre_count = post_count.saturating_sub(count);
+                    emit_inventory_action_event(
+                        "take",
+                        item.0,
+                        Some(rc.form_id),
+                        true,
+                        false,
+                        pre_count,
+                        post_count,
+                    );
+                    if let Some(st) = sim.as_deref().and_then(|s| s.world.peek(fnv_sim::FormId(rc.form_id))) {
+                        if st.lodged_projectile {
+                            let despawned = !st.enabled();
+                            emit_lodged_arrow_event(
+                                rc.form_id,
+                                item.0,
+                                false,
+                                true,
+                                despawned,
+                                pre_count,
+                                post_count,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // D07: Lodged arrow crosshair prompt telemetry (`prompt_shown: true`).
+    let aimed_lodged = target
+        .as_deref()
+        .and_then(|t| t.0.as_ref())
+        .and_then(|tgt| {
+            let fid = fnv_sim::FormId(tgt.form_id);
+            let s = sim.as_deref()?;
+            let st = s.world.peek(fid)?;
+            st.lodged_projectile.then_some((tgt.form_id, st.base))
+        });
+    match aimed_lodged {
+        Some((ref_id, ammo_base)) => {
+            if local.last_lodged_prompt != Some(ref_id) {
+                local.last_lodged_prompt = Some(ref_id);
+                let arrow_count = sim
+                    .as_deref()
+                    .and_then(|s| s.world.peek(fnv_sim::FormId::PLAYER_REF))
+                    .and_then(|r| r.inventory.as_ref())
+                    .map_or(0, |inv| inv.count(ammo_base));
+                emit_lodged_arrow_event(
+                    ref_id,
+                    ammo_base.0,
+                    true,
+                    false,
+                    false,
+                    arrow_count,
+                    arrow_count,
+                );
+            }
+        }
+        None => {
+            local.last_lodged_prompt = None;
         }
     }
 }
@@ -1268,11 +2809,12 @@ mod tests {
             Some("voice/line_a.mp3"),
             10.0,
             true,
+            Some(0.75),
             lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3"), 10.0),
         );
         assert_eq!(payload_a["dialogue_speaker_edid"], "SynthSpeaker");
         assert_eq!(payload_a["response_index"], 0);
-        assert_eq!(payload_a["lip_sync_active_fraction"], 1.0);
+        assert_eq!(payload_a["lip_sync_active_fraction"], 0.75);
         assert!((payload_a["pcm_rms_dbfs"].as_f64().unwrap() - (-18.0618)).abs() < 0.02);
 
         // Same-speaker, same-INFO, same-path restart at a new `started_at` without a new
@@ -1291,8 +2833,10 @@ mod tests {
             Some("voice/line_a.mp3"),
             15.0,
             false,
+            None,
             silent_restart_pcm,
         );
+        assert!(payload_silent_restart.get("lip_sync_active_fraction").is_none());
         assert!(payload_silent_restart.get("pcm_rms_dbfs").is_none());
         assert!(payload_silent_restart.get("rms").is_none());
         assert!(payload_silent_restart.get("clip_duration_secs").is_none());
@@ -1333,5 +2877,398 @@ mod tests {
             !lip_entry_matches_spoken(lip_state.active_entry(sp_a), Some("voice/line_a.mp3"), 15.0),
             "prior playback's lip entry must not match a restarted playback at a different start time"
         );
+    }
+
+    #[test]
+    fn format_line_emits_ts_ms_t_event_metrics_and_flat_fields() {
+        let line = format_line(
+            12.345,
+            "weapon_pose_sample",
+            &serde_json::json!({
+                "perspective": "1p",
+                "attach_bone": "Bip01 L Hand",
+                "upright_dot": 0.98,
+            }),
+        );
+        let raw = line.strip_prefix(TELEMETRY_PREFIX).expect("prefix");
+        let v: serde_json::Value = serde_json::from_str(raw).expect("valid json");
+        assert_eq!(v["t"], 12.345);
+        assert_eq!(v["ts_ms"], 12345);
+        assert_eq!(v["event"], "weapon_pose_sample");
+        assert_eq!(v["metrics"]["attach_bone"], "Bip01 L Hand");
+        assert_eq!(v["attach_bone"], "Bip01 L Hand");
+        assert_eq!(v["perspective"], "1p");
+    }
+
+    #[test]
+    fn racemenu_mesh_metrics_compute_real_hashes_ratios_penetration_and_rms() {
+        // Synthetic unit box head: X in [-5, 5] (w=10), Y in [-6, 6] (d=12), Z in [-7, 7] (h=14).
+        let head = vec![
+            [-5.0, -6.0, -7.0],
+            [5.0, -6.0, -7.0],
+            [5.0, 6.0, -7.0],
+            [-5.0, 6.0, -7.0],
+            [-5.0, -6.0, 7.0],
+            [5.0, -6.0, 7.0],
+            [5.0, 6.0, 7.0],
+            [-5.0, 6.0, 7.0],
+        ];
+        let (hw, dw) = compute_head_aabb_ratios(&head);
+        assert!((hw - 1.4).abs() < 1e-4, "expected H/W=1.4 got {hw}");
+        assert!((dw - 1.2).abs() < 1e-4, "expected D/W=1.2 got {dw}");
+
+        // Distinct deformed mesh must change vertex hash and produce exact RMS delta.
+        let deformed: Vec<[f32; 3]> = head.iter().map(|v| [v[0] + 0.3, v[1], v[2]]).collect();
+        assert_ne!(hash_vertices_fnv1a(&head), hash_vertices_fnv1a(&deformed));
+        let rms = compute_vertex_rms_delta(&head, &deformed);
+        assert!((rms - 0.3).abs() < 1e-4, "expected rms=0.3 got {rms}");
+
+        // Hair cap outside the skull core -> 0% penetration, valid attach offset.
+        let outer_hair = vec![[0.0, 0.0, 8.0], [3.0, 0.0, 7.5], [-3.0, 0.0, 7.5]];
+        let (pen_outer, valid_outer) = compute_hair_skull_penetration(&head, &outer_hair);
+        assert_eq!(pen_outer, 0.0);
+        assert!(valid_outer);
+
+        // Hair vertices buried at skull center -> 100% penetration.
+        let inner_hair = vec![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]];
+        let (pen_inner, _) = compute_hair_skull_penetration(&head, &inner_hair);
+        assert_eq!(pen_inner, 1.0);
+    }
+
+    #[test]
+    fn voice_sample_includes_pcm_sample_rate_clipping_and_nan_counts() {
+        let base = tes4_race_plugin("SynthVoice.esm", &[], 0x0000_1200, "SynthRace", "Race");
+        let plugins = [base];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
+        let samples = [0.5f32, -0.5, 1.0, f32::NAN];
+        let stats = compute_pcm_stats(&samples, 22_050, 1);
+        assert_eq!(stats.sample_rate, 22_050);
+        assert_eq!(stats.clip_count, 1);
+        assert_eq!(stats.non_finite_count, 1);
+        let payload = build_dialogue_voice_sample(
+            &lo,
+            fnv_sim::FormId(0x0000_5500),
+            None,
+            fnv_sim::FormId(0x0000_7700),
+            0,
+            Some("voice/test.mp3"),
+            2.0,
+            true,
+            time_weighted_lip_fraction(0.6, 1.0),
+            Some(stats),
+        );
+        assert_eq!(payload["pcm_sample_rate_hz"], 22_050);
+        assert!((payload["pcm_clipping_fraction"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+        assert_eq!(payload["pcm_nan_samples"], 1);
+        assert!((payload["lip_sync_active_fraction"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn signed_ground_clearance_detects_below_ground_and_absent_surface() {
+        // Above ground: positive clearance, no void fall.
+        let (c_above, vf_above) = compute_signed_ground_clearance(Some(128.0), Some(100.0));
+        assert_eq!(c_above, Some(28.0));
+        assert!(!vf_above);
+
+        // Slightly below ground: negative signed clearance (never abs()!).
+        let (c_below, vf_below) = compute_signed_ground_clearance(Some(90.0), Some(100.0));
+        assert_eq!(c_below, Some(-10.0));
+        assert!(!vf_below);
+
+        // Deep below ground: negative signed clearance + void_fall_detected = true.
+        let (c_void, vf_void) = compute_signed_ground_clearance(Some(-50.0), Some(100.0));
+        assert_eq!(c_void, Some(-150.0));
+        assert!(vf_void);
+
+        // Absent player or absent surface hit: clearance is None (never substituted with dest_z).
+        assert_eq!(compute_signed_ground_clearance(None, Some(100.0)), (None, false));
+        assert_eq!(compute_signed_ground_clearance(Some(100.0), None), (None, false));
+    }
+
+    #[test]
+    fn time_weighted_lip_fraction_returns_ratio_and_none_when_zero_duration() {
+        assert_eq!(time_weighted_lip_fraction(0.0, 0.0), None);
+        assert_eq!(time_weighted_lip_fraction(0.5, -1.0), None);
+        let frac = time_weighted_lip_fraction(0.75, 2.0).expect("valid ratio");
+        assert!((frac - 0.375).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wave3_domain_emitters_noop_when_disabled_and_serialize_when_enabled() {
+        let tmp = std::env::temp_dir().join(format!("nvf-obl-w3-tel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let log_path = tmp.join("w3.jsonl");
+
+        // Disabled -> zero bytes written.
+        disable();
+        emit_menu_action("options", true, "title_menu", "options");
+        emit_bow_shot_event(Some(true), 1.0, 1800.0, 18.0);
+        assert!(!log_path.exists());
+
+        // Enabled -> all Wave 3 domain emitters write valid JSONL with ts_ms + flat fields.
+        init(Some(&log_path));
+        emit_screen_state_full("title_menu", false, 0.0, "", false, true);
+        emit_menu_action("new", true, "title_menu", "gameplay");
+        emit_racemenu_head_state(&RacemenuHeadSample {
+            race_edid: "SynthRace",
+            female: true,
+            head_nif: "head.nif",
+            hair_nif: "hair.nif",
+            head_vertex_hash: 0x1122_3344,
+            facegen_preset_hash: 0x5566_7788,
+            head_height_width_ratio: 1.35,
+            head_depth_width_ratio: 1.15,
+            hair_skull_penetration_fraction: 0.01,
+            hair_attach_offset_valid: true,
+            slider_vertex_rms_delta: 0.12,
+            playable_race_count: 10,
+            committed: true,
+        });
+        emit_audio_distance_sample(fnv_sim::FormId(0x0000_1234), 400.0, 0.5);
+        emit_physics_prop_sample(0x0000_2345, "PropA", 14.0, 22.0, 1.5, false, 0.2, false);
+        emit_ai_combat_strike("SynthBandit", false);
+        emit_crime_telemetry(&CrimeTelemetry {
+            kind: "pay_fine",
+            guard_ref: Some(fnv_sim::FormId(0x0000_6789)),
+            bounty: 0,
+            bounty_delta: -100,
+            gold_delta: -100,
+            stolen_confiscated: true,
+            guard_alerted: false,
+            guard_in_combat: false,
+            guard_weapon_drawn: false,
+            arrest_options: 3,
+            elapsed_secs: 2.0,
+        });
+        emit_weapon_pose_sample(&WeaponPoseSample {
+            perspective: "1p",
+            weapon_kind: "Bow",
+            weapon_edid: "SynthBow",
+            attach_bone: "Bip01 L Hand",
+            upright_dot: 0.99,
+            forward_dot: 0.98,
+            aim_axis: [0.0, 1.0, 0.0],
+            local_pos: [1.0, 2.0, 3.0],
+            local_rot_quat: [0.0, 0.0, 0.0, 1.0],
+        });
+        emit_bow_shot_event(Some(true), 0.95, 1750.0, 20.0);
+        emit_lodged_arrow_event(0x0000_8801, 0x0000_8802, true, true, false, 24, 25);
+        emit_magic_cast_event(&MagicCastTelemetry {
+            spell_id: 0x0000_3456,
+            school: "Destruction",
+            magicka_cost: 12.0,
+            projectile_speed: Some(900.0),
+            duration_secs: 1.0,
+            player_hp_delta: 0.0,
+            active_shield_magnitude: 0.0,
+            summon_spawned: false,
+            summon_spawn_distance_units: None,
+            light_effect_active: false,
+        });
+        emit_magic_impact_event(0x0000_3456, 0.45, -15.0, 900.0);
+        emit_potion_consume_event("SynthPotion", false, true, false, 1, -1, 20.0, 0.0, 0.0, Some(true));
+        emit_inventory_action_event("drop", 0x0000_9901, Some(0x0000_9902), true, true, 5, 4);
+        emit_craft_action_event("alchemy", -2, 1, 0.0, true, false, 0, false);
+        emit_cell_teleport_event("coc", "SynthCell", true, 0x0000_4567, "SynthCell", false, Some(0.5), false);
+        emit_fast_travel_event(true, Some(2.5), "SynthDest");
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read w3.jsonl");
+        let events: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let v: serde_json::Value =
+                    serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap();
+                assert!(v.get("ts_ms").and_then(|x| x.as_u64()).is_some());
+                v["event"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(events.len(), 17);
+        for req in [
+            "screen_state",
+            "menu_action",
+            "racemenu_head_state",
+            "audio_distance_sample",
+            "physics_prop_sample",
+            "ai_combat_strike",
+            "crime_telemetry",
+            "weapon_pose_sample",
+            "bow_shot_event",
+            "lodged_arrow_event",
+            "magic_cast_event",
+            "magic_impact_event",
+            "potion_consume_event",
+            "inventory_action_event",
+            "craft_action_event",
+            "cell_teleport_event",
+            "fast_travel_event",
+        ] {
+            assert!(events.iter().any(|e| e == req), "missing event {req}");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn r3_negative_controls_for_guard_draw_acks_identities_clock_and_lip_finalization() {
+        let tmp = std::env::temp_dir().join(format!("nvf-obl-r3-neg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let log_path = tmp.join("r3.jsonl");
+        init(Some(&log_path));
+
+        // 1. Equipped weapon with WeaponHold.drawn == false reports guard_weapon_drawn == false;
+        //    non-resisted guard is never in resisted_arrest_guards_snapshot().
+        clear_resisted_arrest_guards();
+        let guard_a = fnv_sim::FormId(0x0000_6100);
+        let guard_b = fnv_sim::FormId(0x0000_6101);
+        update_actor_weapon_drawn(guard_a, false);
+        assert!(!actor_weapon_drawn(guard_a), "holstered WeaponHold must report drawn=false");
+        assert!(resisted_arrest_guards_snapshot().is_empty(), "non-resisted guard must not be tracked");
+        record_resisted_arrest_guards(guard_a, &[]);
+        assert!(resisted_arrest_guards_snapshot().contains(&guard_a));
+        assert!(!resisted_arrest_guards_snapshot().contains(&guard_b));
+        clear_resisted_arrest_guards();
+
+        // 2. Rejected bow draw animation / unplayed potion SFX must NOT report true.
+        reset_bow_draw_anim_ack();
+        ack_bow_draw_anim_played(false);
+        assert_eq!(take_bow_draw_anim_ack(), Some(false));
+        assert_eq!(take_bow_draw_anim_ack(), None, "unconfirmed draw must return None");
+        emit_bow_shot_event(Some(false), 0.5, 900.0, 10.0);
+
+        stage_potion_consume(PendingPotionConsume {
+            item_edid: "SynthPot".to_string(),
+            sfx_path: "sound\\fx\\missing_potion.wav".to_string(),
+            by_hotkey: true,
+            active_potion_count: 1,
+            count_delta: -1,
+            hp_delta: 15.0,
+            mp_delta: 0.0,
+            sp_delta: 0.0,
+        });
+        finalize_potion_consume_sfx_for_path("fx\\missing_potion.wav", false);
+
+        // 3. inventory_action_event & lodged_arrow_event carry exact IDs & before/after counts.
+        emit_inventory_action_event("drop", 0x0000_AA01, Some(0x0000_AA02), true, true, 5, 4);
+        emit_lodged_arrow_event(0x0000_BB01, 0x0000_BB02, false, true, true, 24, 25);
+
+        // 4. Failed advance_hours (None) omits game_hours_advanced from fast_travel_event.
+        emit_fast_travel_event(true, None, "SynthDest");
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read r3.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(parsed[0]["event"], "bow_shot_event");
+        assert_eq!(parsed[0]["draw_anim_played"], false);
+        assert_eq!(parsed[1]["event"], "potion_consume_event");
+        assert_eq!(parsed[1]["drink_sfx_played"], false);
+        assert_eq!(parsed[1]["by_hotkey"], true);
+        assert_eq!(parsed[2]["event"], "inventory_action_event");
+        assert_eq!(parsed[2]["item_form_id"], "0000AA01");
+        assert_eq!(parsed[2]["world_ref_id"], "0000AA02");
+        assert_eq!(parsed[2]["count_before"], 5);
+        assert_eq!(parsed[2]["count_after"], 4);
+        assert_eq!(parsed[2]["item_count"], 4);
+        assert_eq!(parsed[3]["event"], "lodged_arrow_event");
+        assert_eq!(parsed[3]["arrow_ref_id"], "0000BB01");
+        assert_eq!(parsed[3]["ammo_form_id"], "0000BB02");
+        assert_eq!(parsed[3]["arrow_count_before"], 24);
+        assert_eq!(parsed[3]["arrow_count_after"], 25);
+        assert_eq!(parsed[3]["arrow_count"], 25);
+        assert_eq!(parsed[4]["event"], "fast_travel_event");
+        assert!(
+            parsed[4].get("game_hours_advanced").is_none(),
+            "failed advance_hours must omit game_hours_advanced"
+        );
+
+        // 5. Lip accumulator with active initial frames + long silent tail emits reduced finalized fraction.
+        let base = tes4_race_plugin("SynthLipFin.esm", &[], 0x0000_1200, "SynthRace", "Race");
+        let plugins = [base];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
+        let mut accum = HashMap::new();
+        let key: LipPlaybackKey = (0x5500, 0x7700, 0, "voice/tail.mp3".to_string(), 1.0f64.to_bits());
+        accum.insert(
+            key,
+            LipPlaybackRecord {
+                speaker: fnv_sim::FormId(0x5500),
+                speaker_base: None,
+                info: fnv_sim::FormId(0x7700),
+                response: 0,
+                clip_path: "voice/tail.mp3".to_string(),
+                started_at: 1.0,
+                active_secs: 0.5,
+                total_secs: 2.5,
+                last_lip_active: false,
+            },
+        );
+        let finalized = finalize_inactive_lip_playbacks(&mut accum, &[], &lo);
+        assert_eq!(finalized.len(), 1);
+        assert!(accum.is_empty());
+        let frac = finalized[0]["lip_sync_active_fraction"].as_f64().unwrap();
+        assert!((frac - 0.2).abs() < 1e-5, "expected finalized 0.5/2.5=0.2 got {frac}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sound_path_tap_matches_relative_prefixed_folder_and_missing_paths() {
+        let tmp = std::env::temp_dir().join(format!("nvf-obl-r4-sfx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let log_path = tmp.join("r4_sfx.jsonl");
+
+        // Disabled -> staging & finalizing are pure no-ops, creating no log file.
+        disable();
+        stage_potion_consume(PendingPotionConsume {
+            item_edid: "SynthPotDisabled".to_string(),
+            sfx_path: "fx\\beep.wav".to_string(),
+            by_hotkey: false,
+            active_potion_count: 1,
+            count_delta: -1,
+            hp_delta: 10.0,
+            mp_delta: 0.0,
+            sp_delta: 0.0,
+        });
+        finalize_potion_consume_sfx_for_path("fx\\beep.wav", true);
+        assert!(!log_path.exists());
+
+        // Enabled -> relative, sound\-prefixed, folder, and missing paths all normalize & match.
+        init(Some(&log_path));
+        for (staged_path, resolved_path, played) in [
+            ("fx\\beep.wav", "fx\\beep.wav", true),
+            ("Sound/FX/Beep.wav", "fx\\beep.wav", true),
+            ("data\\sound\\fx\\takes", "fx\\takes", true),
+            ("sound\\fx\\no_such_file.wav", "fx\\no_such_file.wav", false),
+        ] {
+            stage_potion_consume(PendingPotionConsume {
+                item_edid: "SynthPot".to_string(),
+                sfx_path: staged_path.to_string(),
+                by_hotkey: false,
+                active_potion_count: 1,
+                count_delta: -1,
+                hp_delta: 10.0,
+                mp_delta: 0.0,
+                sp_delta: 0.0,
+            });
+            finalize_potion_consume_sfx_for_path(resolved_path, played);
+        }
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read r4_sfx.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0]["drink_sfx_played"], true);
+        assert_eq!(parsed[1]["drink_sfx_played"], true);
+        assert_eq!(parsed[2]["drink_sfx_played"], true);
+        assert_eq!(parsed[3]["drink_sfx_played"], false);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

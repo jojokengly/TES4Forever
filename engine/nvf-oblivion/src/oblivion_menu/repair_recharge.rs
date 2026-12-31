@@ -141,13 +141,15 @@ pub fn collect_repairable_items(
 }
 
 /// Summary of a per-instance hammer repair pass (single item or Repair All).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct HammerRepairBatchSummary {
     pub repaired_count: usize,
     pub hammers_broken: usize,
     pub skipped_enchanted: usize,
     pub stopped_no_hammers: bool,
     pub armorer_levels_gained: u8,
+    /// Sum of actual condition fraction increases (`new_frac - old_frac`) across repaired items.
+    pub total_condition_delta: f32,
 }
 
 /// Persists one item's Oblivion condition fraction (`0.0..=1.25`), preserving Expert
@@ -226,6 +228,7 @@ pub fn execute_hammer_repair_batch(
                 if let Ok(inv) = game.world.inventory_mut(FormId::PLAYER_REF) {
                     if set_oblivion_condition_one(inv, item.form_id, item.extra, new_frac) {
                         summary.repaired_count += 1;
+                        summary.total_condition_delta += (new_frac - item.condition).max(0.0);
                     }
                 }
                 if hammer_broke {
@@ -257,8 +260,20 @@ pub fn execute_merchant_repair_batch(
     merchant_mercantile: u8,
     disposition: u8,
 ) -> Result<(usize, i32), (i32, i32)> {
+    execute_merchant_repair_batch_with_delta(game, items, merchant_mercantile, disposition)
+        .map(|(repaired, paid, _)| (repaired, paid))
+}
+
+/// Same as [`execute_merchant_repair_batch`], also returning the actual summed condition delta.
+pub fn execute_merchant_repair_batch_with_delta(
+    game: &mut fnv_game::game::Game<'_>,
+    items: &[RepairableItem],
+    merchant_mercantile: u8,
+    disposition: u8,
+) -> Result<(usize, i32, f32), (i32, i32)> {
     let mut repaired = 0usize;
     let mut total_paid = 0i32;
+    let mut total_cond_delta = 0.0f32;
     for item in items {
         if item.condition >= 1.0 - 1e-4 {
             continue;
@@ -281,6 +296,7 @@ pub fn execute_merchant_repair_batch(
                     if inv.set_condition_one(item.form_id, item.extra, new_frac) {
                         repaired += 1;
                         total_paid += gold_paid;
+                        total_cond_delta += (new_frac - item.condition).max(0.0);
                     }
                 }
             }
@@ -290,7 +306,7 @@ pub fn execute_merchant_repair_batch(
             _ => {}
         }
     }
-    Ok((repaired, total_paid))
+    Ok((repaired, total_paid, total_cond_delta))
 }
 
 /// Stable identity key for one charge-bearing enchanted item instance (`P1-B6`).

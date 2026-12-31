@@ -1256,6 +1256,10 @@ pub struct Applied {
     pub changed: bool,
     /// References created by this command (drops).
     pub created: Vec<FormId>,
+    /// Items newly equipped on the player by this command (post-mutation).
+    pub equipped: Vec<FormId>,
+    /// Items unequipped from the player by this command (post-mutation).
+    pub unequipped: Vec<FormId>,
     /// An item the player used up (an aid item "equipped" from the inventory): its
     /// effects (and effect scripts) are the script runtime's (`crate::ItemUsed`).
     pub used: Option<FormId>,
@@ -3158,6 +3162,7 @@ impl MenuModel {
                         Err(SimError::EquipLocked { .. }) => return Ok(format!("{} can't be unequipped", name(&r))),
                         other => other?,
                     };
+                    out.unequipped.push(r.item);
                     return Ok(format!("Unequipped {}", name(&r)));
                 }
                 let e = match world.equip_at(PLAYER, r.item, r.pick()) {
@@ -3171,7 +3176,10 @@ impl MenuModel {
                 };
                 if e.consumed {
                     out.used = Some(r.item);
+                } else {
+                    out.equipped.push(r.item);
                 }
+                out.unequipped.extend(e.unequipped.iter().copied());
                 let off: Vec<String> = e.unequipped.iter().map(|&i| display_name(world, i)).collect();
                 Ok(match (e.consumed, off.is_empty()) {
                     (true, _) => format!("Used {}", name(&r)),

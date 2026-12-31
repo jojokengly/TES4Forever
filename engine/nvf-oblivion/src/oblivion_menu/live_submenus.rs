@@ -14,7 +14,7 @@ use super::barter_model::{
 };
 use super::repair_recharge::{
     collect_rechargeable_items, collect_repairable_items, execute_hammer_repair_batch,
-    execute_merchant_repair_batch, RechargeItemKey,
+    execute_merchant_repair_batch_with_delta, RechargeItemKey,
 };
 use super::style::{
     body_text, spawn_bsa_carved_frame_edges, spawn_bsa_cropped_layer, spawn_bsa_rule,
@@ -1910,9 +1910,10 @@ pub(crate) fn open_submenus(
             let charge_pool = soul_gem
                 .and_then(|id| resolve_captured_soul_gem(id, &cache.magic, magic_rt.as_deref()))
                 .map_or(0, |(soul, _, _)| soul.charge_value());
+            let lo = play_world.as_deref().map(|pw| pw.0.lo);
             let items = sim
                 .as_deref()
-                .map(|s| collect_rechargeable_items(s, magic_rt.as_deref(), &cache.magic, None))
+                .map(|s| collect_rechargeable_items(s, magic_rt.as_deref(), &cache.magic, lo))
                 .unwrap_or_default();
             let first = items.first();
             let (selected_key, target_charge, target_max_charge) = first.map_or(
@@ -2345,12 +2346,29 @@ fn tick_submenus(
                         resolve_arrest(&mut rt.game, guard, choice, disp, &guards_nearby, 0xA1E5_7001)
                     });
                     match outcome {
-                        ArrestOutcome::PaidFine { .. } => {
+                        ArrestOutcome::PaidFine { gold_paid, stolen_confiscated, .. } => {
+                            let prev_bounty = ga.bounty;
                             ga.bounty = 0;
                             ga.resolved = true;
                             if let Some(ai) = ai_state.as_deref_mut() {
                                 crate::ai::clear_guard_arrest_on_resolution(ai);
                             }
+                            crate::oblivion_telemetry::clear_resisted_arrest_guards();
+                            crate::oblivion_telemetry::emit_crime_telemetry(
+                                &crate::oblivion_telemetry::CrimeTelemetry {
+                                    kind: "pay_fine",
+                                    guard_ref: Some(guard),
+                                    bounty: 0,
+                                    bounty_delta: -prev_bounty,
+                                    gold_delta: -gold_paid,
+                                    stolen_confiscated: stolen_confiscated > 0,
+                                    guard_alerted: false,
+                                    guard_in_combat: false,
+                                    guard_weapon_drawn: false,
+                                    arrest_options: 3,
+                                    elapsed_secs: 0.0,
+                                },
+                            );
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                             overlay.close();
                             return;
@@ -2370,6 +2388,26 @@ fn tick_submenus(
                             if let Some(ai) = ai_state.as_deref_mut() {
                                 crate::ai::record_guard_arrest_resisted(ai, &hostile_guards);
                             }
+                            crate::oblivion_telemetry::record_resisted_arrest_guards(guard, &hostile_guards);
+                            let observed_combat = ai_state
+                                .as_deref()
+                                .is_some_and(|ai| ai.combatants.contains(&guard));
+                            let observed_drawn = crate::oblivion_telemetry::actor_weapon_drawn(guard);
+                            crate::oblivion_telemetry::emit_crime_telemetry(
+                                &crate::oblivion_telemetry::CrimeTelemetry {
+                                    kind: "resist_arrest",
+                                    guard_ref: Some(guard),
+                                    bounty: ga.bounty,
+                                    bounty_delta: 0,
+                                    gold_delta: 0,
+                                    stolen_confiscated: false,
+                                    guard_alerted: !hostile_guards.is_empty(),
+                                    guard_in_combat: observed_combat,
+                                    guard_weapon_drawn: observed_drawn,
+                                    arrest_options: 3,
+                                    elapsed_secs: 0.0,
+                                },
+                            );
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             overlay.close();
                             return;
@@ -2837,11 +2875,28 @@ fn on_submenu_action_click(
                     });
                     match outcome {
                         ArrestOutcome::PaidFine { gold_paid, stolen_confiscated, .. } => {
+                            let prev_bounty = ga.bounty;
                             ga.bounty = 0;
                             ga.resolved = true;
                             if let Some(ai) = ai_state.as_deref_mut() {
                                 crate::ai::clear_guard_arrest_on_resolution(ai);
                             }
+                            crate::oblivion_telemetry::clear_resisted_arrest_guards();
+                            crate::oblivion_telemetry::emit_crime_telemetry(
+                                &crate::oblivion_telemetry::CrimeTelemetry {
+                                    kind: "pay_fine",
+                                    guard_ref: Some(guard),
+                                    bounty: 0,
+                                    bounty_delta: -prev_bounty,
+                                    gold_delta: -gold_paid,
+                                    stolen_confiscated: stolen_confiscated > 0,
+                                    guard_alerted: false,
+                                    guard_in_combat: false,
+                                    guard_weapon_drawn: false,
+                                    arrest_options: 3,
+                                    elapsed_secs: 0.0,
+                                },
+                            );
                             ga.status = Some(format!(
                                 "Paid {gold_paid}g fine ({stolen_confiscated} stolen item(s) confiscated)."
                             ));
@@ -2867,6 +2922,26 @@ fn on_submenu_action_click(
                             if let Some(ai) = ai_state.as_deref_mut() {
                                 crate::ai::record_guard_arrest_resisted(ai, &hostile_guards);
                             }
+                            crate::oblivion_telemetry::record_resisted_arrest_guards(guard, &hostile_guards);
+                            let observed_combat = ai_state
+                                .as_deref()
+                                .is_some_and(|ai| ai.combatants.contains(&guard));
+                            let observed_drawn = crate::oblivion_telemetry::actor_weapon_drawn(guard);
+                            crate::oblivion_telemetry::emit_crime_telemetry(
+                                &crate::oblivion_telemetry::CrimeTelemetry {
+                                    kind: "resist_arrest",
+                                    guard_ref: Some(guard),
+                                    bounty: ga.bounty,
+                                    bounty_delta: 0,
+                                    gold_delta: 0,
+                                    stolen_confiscated: false,
+                                    guard_alerted: !hostile_guards.is_empty(),
+                                    guard_in_combat: observed_combat,
+                                    guard_weapon_drawn: observed_drawn,
+                                    arrest_options: 3,
+                                    elapsed_secs: 0.0,
+                                },
+                            );
                             ga.status = Some("Resisted arrest! Guards are hostile.".to_string());
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             overlay.close();
@@ -3096,6 +3171,16 @@ fn on_submenu_action_click(
                 // Award Alchemy XP ONLY after output item is persisted in inventory.
                 let _ = obl.add_skill_xp(OblivionSkill::Alchemy, crafted.xp_awarded);
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::AlchemyPotionCreate));
+                crate::oblivion_telemetry::emit_craft_action_event(
+                    "alchemy",
+                    -(removed.len() as i32),
+                    1,
+                    0.0,
+                    true,
+                    false,
+                    0,
+                    false,
+                );
                 al.slots = [None, None, None, None];
                 al.status = Some(format!(
                     "Brewed {} ({} effect(s), val {}g, +{} Alchemy XP)!",
@@ -3399,6 +3484,16 @@ fn on_submenu_action_click(
                         }
                     }
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::SoulGemRecharge));
+                    crate::oblivion_telemetry::emit_craft_action_event(
+                        "spellmake",
+                        0,
+                        0,
+                        0.0,
+                        true,
+                        false,
+                        0,
+                        true,
+                    );
                     sm.status = Some(format!("Created & learned '{}' ({cost}g)!", created.name));
                     sm.added.clear();
                     sm.added_sigs.clear();
@@ -3610,6 +3705,16 @@ fn on_submenu_action_click(
                         }
                     }
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::SoulGemRecharge));
+                    crate::oblivion_telemetry::emit_craft_action_event(
+                        "enchant",
+                        0,
+                        0,
+                        0.0,
+                        true,
+                        false,
+                        if consume_source { -1 } else { 0 },
+                        false,
+                    );
                     en.status = Some(format!(
                         "Enchanted '{}' ({} max charge, {cost}g)!",
                         created.name, created.max_charge as u32
@@ -3820,6 +3925,16 @@ fn on_submenu_action_click(
                     });
                     if summary.repaired_count > 0 {
                         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::RepairHammer));
+                        crate::oblivion_telemetry::emit_craft_action_event(
+                            "repair",
+                            0,
+                            0,
+                            summary.total_condition_delta,
+                            true,
+                            false,
+                            0,
+                            false,
+                        );
                         let mut msg = format!("Repaired {} item(s)", summary.repaired_count);
                         if summary.hammers_broken > 0 {
                             msg.push_str(&format!(", {} hammer(s) broke", summary.hammers_broken));
@@ -3851,11 +3966,21 @@ fn on_submenu_action_click(
                     let merchant_id = rp.actor.unwrap_or(FormId(0));
                     let disp = live_oblivion_disposition(&rt.game, merchant_id);
                     let result = nvf_play::script::with_world(rt, s, |rt| {
-                        execute_merchant_repair_batch(&mut rt.game, &candidates, 50, disp)
+                        execute_merchant_repair_batch_with_delta(&mut rt.game, &candidates, 50, disp)
                     });
                     match result {
-                        Ok((repaired, paid)) if repaired > 0 => {
+                        Ok((repaired, paid, cond_delta)) if repaired > 0 => {
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::RepairHammer));
+                            crate::oblivion_telemetry::emit_craft_action_event(
+                                "repair",
+                                0,
+                                0,
+                                cond_delta,
+                                true,
+                                false,
+                                0,
+                                false,
+                            );
                             rp.status = Some(format!("Repaired {repaired} item(s) for {paid}g!"));
                         }
                         Ok(_) => {

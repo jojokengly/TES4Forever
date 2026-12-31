@@ -1818,11 +1818,36 @@ fn follow_script_nodes(state: Res<PlayerBody>, parents: Query<&ChildOf>, mut tra
 }
 
 /// An entity drawn for a part of the third-person body.
+/// Explicit geometry provenance for a spawned player body part (used by read-only
+/// RaceMenu telemetry so skull, hair, and headgear are separated by real slot/role
+/// rather than display-name substrings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadPartKind {
+    Skull,
+    Hair,
+    Headgear,
+    Other,
+}
+
+fn classify_head_part_kind(is_hair_record: bool, is_head_armor: bool, is_head_hidden: bool) -> HeadPartKind {
+    if is_hair_record {
+        HeadPartKind::Hair
+    } else if is_head_armor {
+        HeadPartKind::Headgear
+    } else if is_head_hidden {
+        HeadPartKind::Skull
+    } else {
+        HeadPartKind::Other
+    }
+}
+
 struct Drawn {
     entity: Entity,
     /// Of the head (head, hair, headgear): not seen when the body stands in for the
     /// first-person rig.
     head: bool,
+    /// Explicit head-slot provenance (skull vs hair vs headgear vs body).
+    head_kind: HeadPartKind,
     /// One the first-person rig has its own of (arms, hands, gloves, the Pip-Boy): not
     /// seen while that rig's arms are up in front of the body.
     arm: bool,
@@ -2912,7 +2937,7 @@ impl PlayerBody {
         let mut state = Self::for_extra_camera_test(third_root, first_root, false);
         if let Some(b) = state.body.as_mut() {
             b.third.seen = Some(Seen { body: true, head: true, arms: true, weapon: true });
-            b.third.drawn = shapes.iter().map(|&entity| Drawn { entity, head: false, arm: false }).collect();
+            b.third.drawn = shapes.iter().map(|&entity| Drawn { entity, head: false, head_kind: HeadPartKind::Other, arm: false }).collect();
         }
         state
     }
@@ -3552,9 +3577,286 @@ impl Plugin for PlayerBodyPlugin {
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
+            .add_systems(
+                PostUpdate,
+                observe_oblivion_weapon_and_head_telemetry
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .run_if(nvf_oblivion::oblivion_telemetry::is_enabled)
+                    .run_if(nvf_assets::data::oblivion_game),
+            )
             .add_systems(Last, report);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, extract_arms_shade);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LastRaceMenuSnapshot {
+    race_idx: usize,
+    female: bool,
+    hair_idx: usize,
+    sliders_q: [i32; 6],
+    race_edid: String,
+    playable_count: usize,
+}
+
+#[derive(Default)]
+struct OblivionBodyTelemetryLocal {
+    last_weapon_sig: [Option<(String, u32, usize, bool)>; 2],
+    weapon_accum: f32,
+    last_race_sig: Option<(usize, bool, usize, [i32; 6], u64, bool)>,
+    last_open_race: Option<LastRaceMenuSnapshot>,
+    last_commit_seq: u64,
+    baseline_race_key: Option<(usize, bool)>,
+    baseline_head_verts: Vec<[f32; 3]>,
+}
+
+/// Read-only Wave 3 telemetry observer for D07 live 1P/3P `weapon_pose_sample` (actual parent
+/// skeleton bone + live world/local transforms, never fabricated) and D02 `racemenu_head_state`
+/// (actual head/hair vertex hashes, AABB ratios, hair-skull penetration, and slider RMS deltas).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn observe_oblivion_weapon_and_head_telemetry(
+    time: Res<Time<Real>>,
+    body: Res<PlayerBody>,
+    combat: Option<Res<nvf_oblivion::oblivion_combat::OblivionCombatState>>,
+    player: Option<Res<Player>>,
+    sim: Option<Res<SimState>>,
+    chargen: Option<Res<nvf_play::chargen::ChargenMenus>>,
+    play_world: Option<Res<PlayWorld>>,
+    parents: Query<&ChildOf>,
+    transforms: Query<(&Transform, &GlobalTransform)>,
+    head_meshes: Query<(Option<&Name>, &Mesh3d)>,
+    meshes: Res<Assets<Mesh>>,
+    mut local: Local<OblivionBodyTelemetryLocal>,
+) {
+    let Some(b) = body.body.as_ref() else {
+        return;
+    };
+
+    // ---- D07: Real live 1P & 3P weapon pose telemetry ----
+    local.weapon_accum += time.delta_secs();
+    let periodic = local.weapon_accum >= 0.5;
+    if periodic {
+        local.weapon_accum = 0.0;
+    }
+    let look_dir = player
+        .as_deref()
+        .map_or(Vec3::Y, |p| Vec3::from_array(p.look_dir()).normalize_or(Vec3::Y));
+    let weapon_id = body.motion.weapon.map_or(0, |w| w.0);
+    let weapon_edid = body
+        .motion
+        .weapon
+        .and_then(|wid| sim.as_deref()?.forms.get(wid)?.edid.clone())
+        .unwrap_or_default();
+    let weapon_kind_enum = combat
+        .as_deref()
+        .map(|c| c.active_weapon_kind())
+        .or_else(|| crate::weapons::oblivion_weapon_kind_for_prefix(body.motion.prefix))
+        .unwrap_or(fnv_combat::oblivion::OblivionWeaponKind::HandToHand);
+    let weapon_kind_str = match weapon_kind_enum {
+        fnv_combat::oblivion::OblivionWeaponKind::Bow => "Bow",
+        fnv_combat::oblivion::OblivionWeaponKind::Blade1H => "Blade1H",
+        fnv_combat::oblivion::OblivionWeaponKind::Blade2H => "Blade2H",
+        fnv_combat::oblivion::OblivionWeaponKind::Blunt1H => "Blunt1H",
+        fnv_combat::oblivion::OblivionWeaponKind::Blunt2H => "Blunt2H",
+        fnv_combat::oblivion::OblivionWeaponKind::Staff => "Staff",
+        fnv_combat::oblivion::OblivionWeaponKind::HandToHand => "Unarmed",
+    };
+    let is_bow = weapon_kind_enum == fnv_combat::oblivion::OblivionWeaponKind::Bow;
+    let in_hand = body.motion.hands.in_hand;
+    let worn_count = b.worn.len();
+
+    let rigs: [(usize, &str, Option<&Rig>); 2] = [
+        (0, "1p", b.first.as_ref()),
+        (1, "3p", Some(&b.third)),
+    ];
+    for (slot, persp, rig_opt) in rigs {
+        let Some(rig) = rig_opt else { continue };
+        let Some(holder) = rig.weapon_model else { continue };
+        let attach_bone = parents
+            .get(holder)
+            .ok()
+            .and_then(|c| {
+                let p = c.parent();
+                rig.animator
+                    .nodes
+                    .iter()
+                    .position(|&n| n == p)
+                    .and_then(|idx| rig.animator.skel.names.get(idx).and_then(|n| n.as_deref()))
+            })
+            .unwrap_or("")
+            .to_string();
+        let sig = (attach_bone.clone(), weapon_id, worn_count, in_hand);
+        if local.last_weapon_sig[slot].as_ref() != Some(&sig) || (periodic && in_hand) {
+            local.last_weapon_sig[slot] = Some(sig);
+            let Ok((local_tr, global_tr)) = transforms.get(holder) else { continue };
+            let (_, world_rot, _) = global_tr.to_scale_rotation_translation();
+            let (aim_axis_vec, upright_dot, forward_dot) = if is_bow {
+                let aim = (world_rot * Vec3::X).normalize_or(Vec3::Y);
+                let limbs_up = (world_rot * Vec3::Y).normalize_or(Vec3::Z);
+                (aim, limbs_up.dot(Vec3::Z), aim.dot(look_dir))
+            } else {
+                let tip = (world_rot * Vec3::Y).normalize_or(Vec3::Y);
+                (tip, tip.dot(Vec3::Z), tip.dot(look_dir))
+            };
+            nvf_oblivion::oblivion_telemetry::emit_weapon_pose_sample(
+                &nvf_oblivion::oblivion_telemetry::WeaponPoseSample {
+                    perspective: persp,
+                    weapon_kind: weapon_kind_str,
+                    weapon_edid: &weapon_edid,
+                    attach_bone: &attach_bone,
+                    upright_dot,
+                    forward_dot,
+                    aim_axis: aim_axis_vec.to_array(),
+                    local_pos: local_tr.translation.to_array(),
+                    local_rot_quat: local_tr.rotation.to_array(),
+                },
+            );
+        }
+    }
+
+    // ---- D02: Real live RaceMenu head & hair mesh telemetry ----
+    let race_menu = chargen.as_deref().and_then(|c| match c.open.as_ref() {
+        Some(nvf_play::chargen::OpenMenu::Oblivion(m))
+            if m.kind == fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu =>
+        {
+            Some(m)
+        }
+        _ => None,
+    });
+    let committed_now = chargen
+        .as_deref()
+        .and_then(|c| c.last_oblivion_commit)
+        .is_some_and(|(kind, seq)| {
+            if kind == fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu
+                && seq != local.last_commit_seq
+            {
+                local.last_commit_seq = seq;
+                true
+            } else {
+                false
+            }
+        });
+
+    if race_menu.is_some() || committed_now {
+        let mut head_verts: Vec<[f32; 3]> = Vec::new();
+        let mut hair_verts: Vec<[f32; 3]> = Vec::new();
+        let mut head_nif = String::new();
+        let mut hair_nif = String::new();
+        for d in b.third.drawn.iter() {
+            if !matches!(d.head_kind, HeadPartKind::Skull | HeadPartKind::Hair) {
+                continue;
+            }
+            let Ok((name_opt, mesh_h)) = head_meshes.get(d.entity) else { continue };
+            let Some(mesh) = meshes.get(&mesh_h.0) else { continue };
+            let Some(VertexAttributeValues::Float32x3(pts)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                continue;
+            };
+            let label = name_opt.map_or("", |n| n.as_str());
+            match d.head_kind {
+                HeadPartKind::Hair => {
+                    if hair_nif.is_empty() && !label.is_empty() {
+                        hair_nif = label.to_string();
+                    }
+                    hair_verts.extend_from_slice(pts);
+                }
+                HeadPartKind::Skull => {
+                    if head_nif.is_empty() && !label.is_empty() {
+                        head_nif = label.to_string();
+                    }
+                    head_verts.extend_from_slice(pts);
+                }
+                HeadPartKind::Headgear | HeadPartKind::Other => {}
+            }
+        }
+        let head_hash = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&head_verts);
+        let (hw_ratio, dw_ratio) = nvf_oblivion::oblivion_telemetry::compute_head_aabb_ratios(&head_verts);
+        let (hair_pen, hair_valid) =
+            nvf_oblivion::oblivion_telemetry::compute_hair_skull_penetration(&head_verts, &hair_verts);
+
+        let snap = match race_menu {
+            Some(m) => {
+                let edid = m
+                    .races
+                    .get(m.selected_race)
+                    .and_then(|r| {
+                        play_world
+                            .as_deref()
+                            .map(|pw| nvf_oblivion::oblivion_telemetry::race_edid_from_load_order(pw.0.lo, r.form_id.0))
+                    })
+                    .unwrap_or_default();
+                let sq = m.face_sliders.map(|v| (v * 1000.0).round() as i32);
+                let s = LastRaceMenuSnapshot {
+                    race_idx: m.selected_race,
+                    female: m.female,
+                    hair_idx: m.hair_idx,
+                    sliders_q: sq,
+                    race_edid: edid,
+                    playable_count: m.races.len(),
+                };
+                local.last_open_race = Some(s.clone());
+                Some(s)
+            }
+            None => local.last_open_race.clone(),
+        };
+        let Some(snap) = snap else {
+            return;
+        };
+        let (race_idx, female, hair_idx, sliders_q, race_edid, playable_count) = (
+            snap.race_idx,
+            snap.female,
+            snap.hair_idx,
+            snap.sliders_q,
+            snap.race_edid,
+            snap.playable_count,
+        );
+
+        if local.baseline_race_key != Some((race_idx, female)) && !head_verts.is_empty() {
+            local.baseline_race_key = Some((race_idx, female));
+            local.baseline_head_verts = head_verts.clone();
+        }
+        let rms_delta = nvf_oblivion::oblivion_telemetry::compute_vertex_rms_delta(&local.baseline_head_verts, &head_verts);
+
+        // Compute deterministic FaceGen preset hash from live look + slider state.
+        let mut fg_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        mix(&mut fg_hash, &(race_idx as u64).to_le_bytes());
+        mix(&mut fg_hash, &[u8::from(female)]);
+        for q in sliders_q {
+            mix(&mut fg_hash, &q.to_le_bytes());
+        }
+        if let Some(look) = b.look.as_ref() {
+            for &v in &look.facegen.fggs {
+                mix(&mut fg_hash, &((v * 1000.0).round() as i32).to_le_bytes());
+            }
+        }
+
+        let sig = (race_idx, female, hair_idx, sliders_q, head_hash, committed_now);
+        if local.last_race_sig != Some(sig) {
+            local.last_race_sig = Some(sig);
+            nvf_oblivion::oblivion_telemetry::emit_racemenu_head_state(
+                &nvf_oblivion::oblivion_telemetry::RacemenuHeadSample {
+                    race_edid: &race_edid,
+                    female,
+                    head_nif: &head_nif,
+                    hair_nif: &hair_nif,
+                    head_vertex_hash: head_hash,
+                    facegen_preset_hash: fg_hash,
+                    head_height_width_ratio: hw_ratio,
+                    head_depth_width_ratio: dw_ratio,
+                    hair_skull_penetration_fraction: hair_pen,
+                    hair_attach_offset_valid: hair_valid,
+                    slider_vertex_rms_delta: rms_delta,
+                    playable_race_count: playable_count,
+                    committed: committed_now,
+                },
+            );
         }
     }
 }
@@ -3850,6 +4152,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                     a.restart(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
                 }
                 let index = a.want(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
+                nvf_oblivion::oblivion_telemetry::ack_bow_draw_anim_played(true);
                 *bow_pose = Some(clip);
                 let layer = &mut a.layers[index];
                 layer.rate = 0.0;
@@ -3898,6 +4201,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                 a.restart(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
             }
             let index = a.want(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
+            nvf_oblivion::oblivion_telemetry::ack_bow_draw_anim_played(true);
             *bow_pose_third = Some(clip);
             let layer = &mut a.layers[index];
             layer.rate = 0.0;
@@ -5640,7 +5944,17 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
         });
     }
     let drawn = (spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of))
-        .map(|((&entity, &p), &s)| Drawn { entity, head: hide[p][s], arm: extra_arm_part[p] || arm_shapes.contains(&(p, s)) || arms[p][s] })
+        .map(|((&entity, &p), &s)| {
+            let part = &a.parts[part_index[p]];
+            let is_hair = world.actors.hairs.contains_key(&part.form);
+            let is_head_armor = world.actors.armors.get(&part.form).is_some_and(|ar| ar.slots & head_slots != 0);
+            Drawn {
+                entity,
+                head: hide[p][s],
+                head_kind: classify_head_part_kind(is_hair, is_head_armor, hide[p][s]),
+                arm: extra_arm_part[p] || arm_shapes.contains(&(p, s)) || arms[p][s],
+            }
+        })
         .collect();
     if view == View::Third {
         for ((&e, &p), &s) in spawned.drawn.iter().zip(&spawned.part_of).zip(&spawned.shape_of) {
@@ -10975,7 +11289,7 @@ mod tests {
             skeleton: String::new(), skel: Arc::new(PreparedSkeleton::default()), nodes: vec![root], base_scale: 1.0,
         });
         let mut pb = PlayerBody::synthetic_script_models(rig(third), Some(rig(first)));
-        pb.body.as_mut().unwrap().third.drawn.push(Drawn { entity: sleeve, head: false, arm: true });
+        pb.body.as_mut().unwrap().third.drawn.push(Drawn { entity: sleeve, head: false, head_kind: HeadPartKind::Other, arm: true });
         world.insert_resource(pb);
         for outside in [true, false] {
             world.run_system_once(move |mut pb: ResMut<PlayerBody>, mut commands: Commands, mut vis: Query<&mut Visibility>| {
@@ -11943,8 +12257,8 @@ mod tests {
 
         // With first-person-body on and weapon up, torso stays visible and third-person arms hide.
         let seen = Seen::upright(true, false, false);
-        let torso_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, arm: false };
-        let arm_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, arm: true };
+        let torso_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, arm: false };
+        let arm_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, arm: true };
         assert!(seen.part(&torso_drawn), "torso stays visible in first-person-body mode");
         assert!(!seen.part(&arm_drawn), "third-person body arms hide while first-person arms are up");
         assert!(Seen::upright(false, false, false).part(&arm_drawn), "third-person body arms return when holstered");
@@ -12952,6 +13266,14 @@ mod oblivion_player_body_tests {
         assert!(ctrl.orbit.yaw.abs() > 0.0);
         assert!(!step_oblivion_r_pov(&mut st, &mut ctrl, false, true, Vec2::ZERO, 0.016));
         assert!(!ctrl.orbit.held);
+    }
+
+    #[test]
+    fn head_part_kind_excludes_headgear_from_skull_and_hair() {
+        assert_eq!(classify_head_part_kind(false, false, true), HeadPartKind::Skull);
+        assert_eq!(classify_head_part_kind(true, false, true), HeadPartKind::Hair);
+        assert_eq!(classify_head_part_kind(false, true, true), HeadPartKind::Headgear);
+        assert_eq!(classify_head_part_kind(false, false, false), HeadPartKind::Other);
     }
 }
 

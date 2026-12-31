@@ -163,10 +163,11 @@ pub struct PlayIntro {
     pub asked_frame: u32,
 }
 
-/// What the decoder thread shares: the sound queue, its format, and stop / done flags.
+/// What the decoder thread shares: the sound queue, its format, decoded count, and stop / done flags.
 struct Shared {
     sound: Mutex<VecDeque<i16>>,
     format: Mutex<Option<(u8, u32)>>,
+    decoded: AtomicU32,
     stop: AtomicBool,
     done: AtomicBool,
 }
@@ -182,6 +183,8 @@ struct Playing {
     frame_secs: f64,
     /// A valid decoded frame has reached the live image; Android cover admission.
     frame_uploaded: bool,
+    /// Number of decoded frames presented onto the live image texture.
+    presented_frames: u32,
     /// Real time the first frame was shown.
     started: Option<f64>,
     /// The next frame waiting for its time.
@@ -442,9 +445,41 @@ pub struct Intro {
     party_skip: bool,
     /// The film playing is to end now (`crate::coop_skip`).
     skip_asked: bool,
+    /// Cumulative decoded/presented frame counts from the most recent film playback.
+    last_decoded_frames: u32,
+    last_presented_frames: u32,
+    /// Whether the most recent film was skipped (`Some(true)`), played to completion (`Some(false)`),
+    /// or has not ended yet (`None`).
+    last_skipped: Option<bool>,
 }
 
 impl Intro {
+    /// Total frames decoded by the active or most recent film.
+    pub fn decoded_frames(&self) -> u32 {
+        self.playing
+            .as_ref()
+            .map_or(self.last_decoded_frames, |p| {
+                p.shared.decoded.load(Ordering::Relaxed)
+            })
+    }
+
+    /// Total decoded frames uploaded/presented onto the live UI texture for the active or most recent film.
+    pub fn presented_frames(&self) -> u32 {
+        self.playing
+            .as_ref()
+            .map_or(self.last_presented_frames, |p| p.presented_frames)
+    }
+
+    /// Whether the active or most recent film was skipped (`Some(true)`), played/playing without
+    /// skip (`Some(false)`), or no film has ever started (`None`).
+    pub fn was_skipped(&self) -> Option<bool> {
+        if self.playing.is_some() {
+            Some(false)
+        } else {
+            self.last_skipped
+        }
+    }
+
     pub fn frame_ready(&self) -> bool {
         self.playing.as_ref().is_some_and(|p| p.frame_uploaded)
     }
@@ -921,7 +956,13 @@ fn start(
             if f.letterboxed { ", letterboxed" } else { ", stretched" }
         ),
     }
-    let shared = Arc::new(Shared { sound: Mutex::new(VecDeque::new()), format: Mutex::new(None), stop: AtomicBool::new(false), done: AtomicBool::new(false) });
+    let shared = Arc::new(Shared {
+        sound: Mutex::new(VecDeque::new()),
+        format: Mutex::new(None),
+        decoded: AtomicU32::new(0),
+        stop: AtomicBool::new(false),
+        done: AtomicBool::new(false),
+    });
     let (tx, rx) = sync_channel::<Frame>(AHEAD);
     let s = shared.clone();
     std::thread::Builder::new()
@@ -942,6 +983,7 @@ fn start(
                             }
                         }
                         if let BikPixels::Rgba(px) = fr.video.pixels {
+                            s.decoded.fetch_add(1, Ordering::Relaxed);
                             if tx.send((i, px)).is_err() {
                                 break;
                             }
@@ -971,7 +1013,10 @@ fn start(
     if let Some(asked) = asked {
         info!("intro: black cover up {} frame(s) after New Game", frame.0.wrapping_sub(asked.asked_frame));
     }
-    intro.playing = Some(Playing { frames: Mutex::new(rx), shared, image, size: Vec2::new(w as f32, h as f32), frame_secs: frame_us.max(1) as f64 / 1e6, frame_uploaded: false, started: None, waiting: None, sound: None, root, film });
+    intro.last_decoded_frames = 0;
+    intro.last_presented_frames = 0;
+    intro.last_skipped = None;
+    intro.playing = Some(Playing { frames: Mutex::new(rx), shared, image, size: Vec2::new(w as f32, h as f32), frame_secs: frame_us.max(1) as f64 / 1e6, frame_uploaded: false, presented_frames: 0, started: None, waiting: None, sound: None, root, film });
 }
 
 /// The part of the window a picture of `size` takes when fitted inside it.
@@ -1053,6 +1098,7 @@ fn play(
                     info!("intro: first picture {:.2} s after New Game: black until then; {}", now - asked_at, audit_text(audit, ""));
                 }
                 p.frame_uploaded = true;
+                p.presented_frames = p.presented_frames.saturating_add(1);
             }
         }
     }
@@ -1097,7 +1143,12 @@ fn play(
         }
     }
     let root = p.root;
+    let final_decoded = p.shared.decoded.load(Ordering::Relaxed);
+    let final_presented = p.presented_frames;
     let film = intro.playing.take().map(|p| p.film);
+    intro.last_decoded_frames = final_decoded;
+    intro.last_presented_frames = final_presented;
+    intro.last_skipped = Some(skipped);
     match film {
         Some(Film::Script(_)) => {
             commands.entity(root).despawn();
@@ -1111,6 +1162,20 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intro_telemetry_defaults_and_tracks_playback_counts() {
+        let mut intro = Intro::default();
+        assert_eq!(intro.decoded_frames(), 0);
+        assert_eq!(intro.presented_frames(), 0);
+        assert_eq!(intro.was_skipped(), None);
+        intro.last_decoded_frames = 5;
+        intro.last_presented_frames = 4;
+        intro.last_skipped = Some(false);
+        assert_eq!(intro.decoded_frames(), 5);
+        assert_eq!(intro.presented_frames(), 4);
+        assert_eq!(intro.was_skipped(), Some(false));
+    }
 
     #[test]
     fn only_a_film_with_mute_audio_0_keeps_the_world_sounding() {
@@ -1319,9 +1384,9 @@ mod tests {
         let root = app.world_mut().spawn_empty().id();
         app.insert_resource(Intro { playing: Some(Playing {
             frames: Mutex::new(rx), shared: Arc::new(Shared { sound: Mutex::new(VecDeque::new()),
-                format: Mutex::new(None), stop: AtomicBool::new(false), done: AtomicBool::new(false) }),
+                format: Mutex::new(None), decoded: AtomicU32::new(0), stop: AtomicBool::new(false), done: AtomicBool::new(false) }),
             image: image.clone(), size: Vec2::ONE, frame_secs: 1.0, frame_uploaded: false,
-            started: None, waiting: None, sound: None, root, film: Film::Intro,
+            presented_frames: 0, started: None, waiting: None, sound: None, root, film: Film::Intro,
         }), ..default() });
         app.update();
         assert!(app.world().resource::<Intro>().is_playing());

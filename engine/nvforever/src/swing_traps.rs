@@ -102,6 +102,10 @@ struct Swinging {
     log_in: f32,
     /// Lines left to log.
     logs: u32,
+    /// Peak angular displacement observed so far (degrees) for D04 telemetry.
+    peak_angle_deg: f32,
+    /// Accumulated active oscillation duration (seconds) for D04 telemetry.
+    osc_secs: f32,
     /// Its bodies' nodes as last seen, for when it is drawn again.
     last: Vec<Iso>,
 }
@@ -447,6 +451,8 @@ fn let_go(
                 bump_cooldown: 0.0,
                 log_in: 0.0,
                 logs: SWING_LOGS,
+                peak_angle_deg: 0.0,
+                osc_secs: 0.0,
                 last: poses,
             },
         );
@@ -571,8 +577,8 @@ fn swing(
                 }
             }
         }
-        // Hook #4: read-only physics prop / trap kinematics telemetry when enabled.
-        if oblivion && nvf_oblivion::oblivion_telemetry::is_enabled() && (bumped_this_rig || (s.is_trap && s.log_in >= 0.99)) {
+        // Hook #4 / D04: read-only physics prop / trap kinematics telemetry when enabled.
+        if oblivion && nvf_oblivion::oblivion_telemetry::is_enabled() {
             if let Some(Some(wb)) = bodies.get(s.weight) {
                 let anchor_idx = s.data.bodies.iter().position(|b| b.object.motion != Motion::Dynamic).unwrap_or(0);
                 let anchor_pos = bodies.get(anchor_idx).and_then(|o| o.as_ref()).map_or(s.anchor_origin, |ab| ab.translation);
@@ -598,21 +604,41 @@ fn swing(
                 } else {
                     0.0
                 };
+                if angle_deg > s.peak_angle_deg {
+                    s.peak_angle_deg = angle_deg;
+                }
                 let max_vel = (wb.linvel[0].powi(2) + wb.linvel[1].powi(2) + wb.linvel[2].powi(2)).sqrt();
-                nvf_oblivion::oblivion_telemetry::emit(
-                    "physics_prop_impulse",
-                    serde_json::json!({
-                        "prop_edid": s.path,
-                        "ref_id": format!("{id:08X}"),
-                        "is_trap": s.is_trap,
-                        "peak_angular_displacement_deg": angle_deg,
-                        "anchor_drift_units": anchor_drift,
-                        "anchor_detached": anchor_drift > 1.0,
-                        "linear_displacement_units": lin_disp,
-                        "max_velocity": max_vel,
-                        "tunneled_below_floor": wb.translation[2] < s.anchor_origin[2] - 2000.0,
-                    }),
-                );
+                if angle_deg > 1.0 || max_vel > 2.0 {
+                    s.osc_secs += dt;
+                }
+                let anchor_detached = anchor_drift > 1.0;
+                let tunneled = wb.translation[2] < s.anchor_origin[2] - 2000.0;
+                if bumped_this_rig || (s.is_trap && s.log_in >= 0.99) || (angle_deg > 2.0 && s.log_in >= 0.25) {
+                    nvf_oblivion::oblivion_telemetry::emit(
+                        "physics_prop_impulse",
+                        serde_json::json!({
+                            "prop_edid": s.path,
+                            "ref_id": format!("{id:08X}"),
+                            "is_trap": s.is_trap,
+                            "peak_angular_displacement_deg": s.peak_angle_deg,
+                            "anchor_drift_units": anchor_drift,
+                            "anchor_detached": anchor_detached,
+                            "linear_displacement_units": lin_disp,
+                            "max_velocity": max_vel,
+                            "tunneled_below_floor": tunneled,
+                        }),
+                    );
+                    nvf_oblivion::oblivion_telemetry::emit_physics_prop_sample(
+                        id,
+                        &s.path,
+                        angle_deg,
+                        s.peak_angle_deg,
+                        s.osc_secs,
+                        anchor_detached,
+                        lin_disp,
+                        tunneled,
+                    );
+                }
             }
         }
     }

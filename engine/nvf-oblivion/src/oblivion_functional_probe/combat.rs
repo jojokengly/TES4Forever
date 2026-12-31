@@ -41,7 +41,107 @@ fn select_probe_spell<'a>(
 /// - ensures sufficient magicka and mastery for that real spell;
 /// - wounds the player before `cast_Restoration` so healing produces `hp_delta > 0`;
 /// - stages a real `CreatureRat` ahead if needed for `cast_Destruction`.
-pub(super) fn prepare(world: &mut World, id: &str) {
+pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<String>) {
+    if id == "sword" {
+        super::close_all_menus(world);
+        super::maybe_diagnostic_mutate(
+            world,
+            interventions,
+            id,
+            "grant_and_equip_sword_shield",
+            |world| {
+                super::interactions::live(world, |g| {
+                    let player = FormId::PLAYER_REF;
+                    if let Some(sword) = g.world.forms.by_edid("WeapIronLongsword") {
+                        if g.world.item_count(player, sword).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, sword, 1);
+                        }
+                        let _ = g.world.equip(player, sword);
+                    }
+                    if let Some(shield) = g
+                        .world
+                        .forms
+                        .by_edid("ArmorIronShield")
+                        .or_else(|| g.world.forms.by_edid("ArmorSteelShield"))
+                    {
+                        if g.world.item_count(player, shield).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, shield, 1);
+                        }
+                        let _ = g.world.equip(player, shield);
+                    }
+                });
+            },
+        );
+        if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+            ctrl.pov = nvf_play::control::Pov::First;
+            ctrl.weapon_out = true;
+        }
+        return;
+    }
+    if matches!(id, "draw" | "release") {
+        super::close_all_menus(world);
+        super::maybe_diagnostic_mutate(
+            world,
+            interventions,
+            id,
+            "grant_and_equip_bow_arrows",
+            |world| {
+                let player_pos = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| (p.feet, p.heading));
+                let staged = super::interactions::live(world, |g| {
+                    let player = FormId::PLAYER_REF;
+                    if let Some(bow) = g
+                        .world
+                        .forms
+                        .by_edid("WeapIronBow")
+                        .or_else(|| g.world.forms.by_edid("WeapSteelBow"))
+                    {
+                        if g.world.item_count(player, bow).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, bow, 1);
+                        }
+                        let _ = g.world.equip(player, bow);
+                    }
+                    if let Some(arrow) = g
+                        .world
+                        .forms
+                        .by_edid("Arrow1Iron")
+                        .or_else(|| g.world.forms.by_edid("Arrow2Steel"))
+                    {
+                        if g.world.item_count(player, arrow).unwrap_or(0) < 10 {
+                            let _ = g.world.add_item(player, arrow, 10);
+                        }
+                        let _ = g.world.equip(player, arrow);
+                    }
+                    if id == "release" {
+                        let (feet, heading) = player_pos?;
+                        let (s, c) = heading.sin_cos();
+                        let rat_base = g.world.forms.by_edid("CreatureRat")?;
+                        let cell = g.world.peek(player)?.cell?;
+                        let pos = [feet[0] + s * 140., feet[1] + c * 140., feet[2]];
+                        let actor = g.world.place(rat_base, Some(cell), pos, [0.; 3], 1).ok()?;
+                        return Some((actor, pos));
+                    }
+                    None
+                })
+                .flatten();
+                if let Some((rat, pos)) = staged {
+                    world.write_message(nvf_play::RefChanged::new(rat.0));
+                    if let Some(mut p) = world.get_resource_mut::<nvf_play::player::Player>() {
+                        let (h, pitch) =
+                            nvf_play::dialogue_look::aim(p.eye(), [pos[0], pos[1], pos[2] + 18.]);
+                        p.heading = h;
+                        p.pitch = pitch;
+                    }
+                }
+            },
+        );
+        if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+            ctrl.pov = nvf_play::control::Pov::First;
+            ctrl.weapon_out = true;
+        }
+        return;
+    }
     let Some(school) = id.strip_prefix("cast_") else {
         return;
     };
@@ -77,73 +177,105 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         fnv_game::oblivion_rpg::MasteryTier::Master => 100,
     };
     let needed_mp = (spell.cost as f32).max(40.0) + 10.0;
-    let player_pos = world
-        .get_resource::<nvf_play::player::Player>()
-        .map(|p| (p.feet, p.heading));
-    let staged_rat = super::interactions::live(world, |g| {
-        if let Some(o) = g.player.oblivion.as_mut() {
-            if !o.known_spells.contains(&spell.form_id) {
-                o.known_spells.push(spell.form_id);
-            }
-            let sk = dom_school.as_skill();
-            if o.skill(sk) < req_skill {
-                o.skills[sk.index()] = req_skill;
-            }
-            let max_mp = o.max_magicka();
-            if max_mp < needed_mp {
-                o.magicka_bonus += needed_mp - max_mp;
-            }
-            o.magicka = o.max_magicka();
-            if school == "Restoration" {
-                let target_hp = (o.max_health * 0.5).max(1.0);
-                if o.health > target_hp {
-                    o.health = target_hp;
+    super::maybe_diagnostic_mutate(
+        world,
+        interventions,
+        id,
+        "grant_spell_cast_prerequisites",
+        |world| {
+            let player_pos = world
+                .get_resource::<nvf_play::player::Player>()
+                .map(|p| (p.feet, p.heading));
+            let staged_rat = super::interactions::live(world, |g| {
+                if let Some(o) = g.player.oblivion.as_mut() {
+                    if !o.known_spells.contains(&spell.form_id) {
+                        o.known_spells.push(spell.form_id);
+                    }
+                    let sk = dom_school.as_skill();
+                    if o.skill(sk) < req_skill {
+                        o.skills[sk.index()] = req_skill;
+                    }
+                    let max_mp = o.max_magicka();
+                    if max_mp < needed_mp {
+                        o.magicka_bonus += needed_mp - max_mp;
+                    }
+                    o.magicka = o.max_magicka();
+                    if school == "Restoration" {
+                        let target_hp = (o.max_health * 0.5).max(1.0);
+                        if o.health > target_hp {
+                            o.health = target_hp;
+                        }
+                    }
+                }
+                if school == "Destruction" {
+                    let (feet, heading) = player_pos?;
+                    let (s, c) = heading.sin_cos();
+                    let rat_base = g.world.forms.by_edid("CreatureRat")?;
+                    let cell = g.world.peek(FormId::PLAYER_REF)?.cell?;
+                    let actor = g
+                        .world
+                        .place(
+                            rat_base,
+                            Some(cell),
+                            [feet[0] + s * 110., feet[1] + c * 110., feet[2]],
+                            [0.; 3],
+                            1,
+                        )
+                        .ok()?;
+                    return Some((actor, [feet[0] + s * 110., feet[1] + c * 110., feet[2]]));
+                }
+                None
+            })
+            .flatten();
+            if let Some((rat, pos)) = staged_rat {
+                world.write_message(nvf_play::RefChanged::new(rat.0));
+                if let Some(mut p) = world.get_resource_mut::<nvf_play::player::Player>() {
+                    let (h, pitch) =
+                        nvf_play::dialogue_look::aim(p.eye(), [pos[0], pos[1], pos[2] + 32.]);
+                    p.heading = h;
+                    p.pitch = pitch;
                 }
             }
-        }
-        if school == "Destruction" {
-            let (feet, heading) = player_pos?;
-            let (s, c) = heading.sin_cos();
-            let rat_base = g.world.forms.by_edid("CreatureRat")?;
-            let cell = g.world.peek(FormId::PLAYER_REF)?.cell?;
-            let actor = g
-                .world
-                .place(
-                    rat_base,
-                    Some(cell),
-                    [feet[0] + s * 110., feet[1] + c * 110., feet[2]],
-                    [0.; 3],
-                    1,
-                )
-                .ok()?;
-            return Some((actor, [feet[0] + s * 110., feet[1] + c * 110., feet[2]]));
-        }
-        None
-    })
-    .flatten();
-    if let Some((rat, pos)) = staged_rat {
-        world.write_message(nvf_play::RefChanged::new(rat.0));
-        if let Some(mut p) = world.get_resource_mut::<nvf_play::player::Player>() {
-            let (h, pitch) = nvf_play::dialogue_look::aim(p.eye(), [pos[0], pos[1], pos[2] + 32.]);
-            p.heading = h;
-            p.pitch = pitch;
-        }
-    }
+        },
+    );
     if let Some(mut menu) = world.get_resource_mut::<crate::oblivion_menu::OblivionMenuState>() {
         menu.active_spell = Some(spell.form_id);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn keys(
     r: Option<Res<ProbeRunner>>,
     play: Option<Res<State<nvf_play::PlayState>>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
     runtime: Option<Res<OblivionMagicRuntime>>,
     menu: Option<ResMut<crate::oblivion_menu::OblivionMenuState>>,
     mut sent: Local<bool>,
+    mut bow_held: Local<bool>,
 ) {
     if std::mem::take(&mut *sent) {
         keys.release(KeyCode::KeyC);
+    }
+    let current_id = r
+        .as_deref()
+        .and_then(|r| r.request.steps.get(r.cursor))
+        .map(|s| s.id.as_str())
+        .unwrap_or("");
+    let want_bow_hold = r.as_deref().is_some_and(|r| {
+        (current_id == "draw"
+            && matches!(
+                r.stage,
+                StepStage::Drive | StepStage::Observe | StepStage::AwaitScreenshot
+            ))
+            || (current_id == "release" && r.stage == StepStage::Drive && r.ticks < 25)
+    });
+    if want_bow_hold && !*bow_held {
+        mouse.press(MouseButton::Left);
+        *bow_held = true;
+    } else if !want_bow_hold && *bow_held {
+        mouse.release(MouseButton::Left);
+        *bow_held = false;
     }
     let Some(r) = r.filter(|r| {
         r.stage == StepStage::Drive

@@ -90,6 +90,35 @@ pub(crate) use model::Mode;
 use model::{Command, MenuModel, Side};
 use nvf_assets::GameData;
 
+/// Read-only post-mutation inventory action tap:
+/// `(action, item_form_id, world_ref_id, succeeded, world_ref_spawned, count_before, count_after)`.
+pub type InventoryActionTap = fn(&str, u32, Option<u32>, bool, bool, i32, i32);
+
+static INVENTORY_ACTION_TAP: std::sync::RwLock<Option<InventoryActionTap>> = std::sync::RwLock::new(None);
+
+/// Install or clear the read-only post-mutation inventory action tap (`equip|unequip|drop`).
+pub fn set_inventory_action_tap(tap: Option<InventoryActionTap>) {
+    if let Ok(mut guard) = INVENTORY_ACTION_TAP.write() {
+        *guard = tap;
+    }
+}
+
+fn notify_inventory_action(
+    action: &str,
+    item_form_id: u32,
+    world_ref_id: Option<u32>,
+    succeeded: bool,
+    world_ref_spawned: bool,
+    count_before: i32,
+    count_after: i32,
+) {
+    if let Ok(guard) = INVENTORY_ACTION_TAP.read() {
+        if let Some(cb) = *guard {
+            cb(action, item_form_id, world_ref_id, succeeded, world_ref_spawned, count_before, count_after);
+        }
+    }
+}
+
 /// The open menu, if any: `Some` while in `PlayState::Menu`, and while a barter menu or a
 /// companion's inventory is open over a conversation (`PlayState::Dialogue`).
 #[derive(Resource, Default)]
@@ -1951,9 +1980,48 @@ fn apply_input(
                 if let Ok(s) = sim.world.get(*id) {
                     s.rot = [0.0, 0.0, heading];
                 }
-                let (at, count) = sim.world.peek(*id).map(|s| (s.pos, s.count)).unwrap_or_default();
+                let (at, count, base) = sim
+                    .world
+                    .peek(*id)
+                    .map(|s| (s.pos, s.count, Some(s.base)))
+                    .unwrap_or((Default::default(), 0, None));
+                let world_ref_spawned = base.is_some();
+                let remaining = base
+                    .and_then(|b| {
+                        sim.world
+                            .peek(FormId::PLAYER_REF)
+                            .and_then(|p| p.inventory.as_ref())
+                            .map(|inv| inv.count(b))
+                    })
+                    .unwrap_or(0);
+                let count_before = remaining.saturating_add(count);
                 info!("menu: dropped reference {id} (count {count}) at ({:.1}, {:.1}, {:.1})", at[0], at[1], at[2]);
                 changed.write(RefChanged::new(id.0));
+                notify_inventory_action(
+                    "drop",
+                    base.map_or(0, |b| b.0),
+                    Some(id.0),
+                    world_ref_spawned,
+                    world_ref_spawned,
+                    count_before,
+                    remaining,
+                );
+            }
+            for &item in &a.equipped {
+                let count = sim
+                    .world
+                    .peek(FormId::PLAYER_REF)
+                    .and_then(|p| p.inventory.as_ref())
+                    .map_or(0, |inv| inv.count(item));
+                notify_inventory_action("equip", item.0, None, true, false, count, count);
+            }
+            for &item in &a.unequipped {
+                let count = sim
+                    .world
+                    .peek(FormId::PLAYER_REF)
+                    .and_then(|p| p.inventory.as_ref())
+                    .map_or(0, |inv| inv.count(item));
+                notify_inventory_action("unequip", item.0, None, true, false, count, count);
             }
             // A corpse's dropped weapon taken from its loot menu: picked up from the world,
             // so its collision and drawing go (`model::Row::reference`).

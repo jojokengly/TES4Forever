@@ -1253,12 +1253,21 @@ impl WeaponHold {
 /// [design, #2512] Hang the weapon from its draw-cycle bone and apply the current
 /// attack/reload visibility sample after `locomotion::drive` advanced it.
 /// What `reparent` reads per armed actor.
-type ReparentItem<'a> = (&'a mut WeaponHold, &'a BlendPlayer, Option<&'a crate::attack_anims::CombatPose>, Option<&'a Name>, Has<crate::alert::WeaponHidden>);
+type ReparentItem<'a> = (&'a mut WeaponHold, &'a BlendPlayer, Option<&'a crate::attack_anims::CombatPose>, Option<&'a Name>, Has<crate::alert::WeaponHidden>, Option<&'a crate::limbs::ActorRig>);
 
 /// [design, #2512] Hang the weapon from its draw-cycle bone and apply the current
 /// attack/reload visibility sample after `locomotion::drive` advanced it.
 pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Query<&ChildOf>, mut bows: Query<(&nvf_oblivion::equipment_pose::ActorBow, &mut Transform)>) {
-    for (mut w, player, pose, name, package_hidden) in &mut q {
+    let tel_on = nvf_oblivion::oblivion_telemetry::is_enabled();
+    for (mut w, player, pose, name, package_hidden, actor_rig) in &mut q {
+        if tel_on {
+            if let Some(rig) = actor_rig {
+                nvf_oblivion::oblivion_telemetry::update_actor_weapon_drawn(
+                    fnv_sim::FormId(rig.reference),
+                    w.drawn,
+                );
+            }
+        }
         for (node, shown) in w.part_visibility(pose.and_then(|p| p.weapon_visibility.as_ref())) {
             info!("npc weapon part: {} {node} {}", name.map_or("actor", |n| n.as_str()), if shown { "shown" } else { "hidden" });
         }
