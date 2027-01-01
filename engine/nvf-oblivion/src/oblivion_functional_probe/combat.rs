@@ -287,6 +287,118 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             Err(err) => return Some(err),
         }
     }
+    if id == "npc_bow" {
+        super::close_all_menus(world);
+        let lo = world.get_resource::<nvf_play::PlayWorld>().map(|pw| pw.0.lo);
+        let archer_info = super::interactions::live(world, |g| {
+            let player = FormId::PLAYER_REF;
+            let is_bow = |k: FormId| {
+                lo.is_some_and(|lo| {
+                    matches!(
+                        crate::oblivion_combat::decode_tes4_weapon(lo, k),
+                        Some((fnv_combat::oblivion::OblivionWeaponKind::Bow, ..))
+                    )
+                })
+            };
+            let mut best_bow_npc = None;
+            let mut best_any_npc = None;
+            for cell in &g.loaded_cells {
+                for &cid in g.world.placed.by_cell.get(cell).into_iter().flatten() {
+                    if cid == player || g.is_dead(cid) || !g.present(cid) {
+                        continue;
+                    }
+                    let Some(placed) = g.world.placed.get(cid) else { continue };
+                    if placed.sig != *b"ACHR" {
+                        continue;
+                    }
+                    let pos = g.world.peek(cid).map_or(placed.pos, |v| v.pos);
+                    let has_bow = g
+                        .world
+                        .peek(cid)
+                        .and_then(|r| r.inventory.as_ref())
+                        .is_some_and(|inv| inv.groups().any(|(k, _, c)| c > 0 && is_bow(k)));
+                    if has_bow {
+                        best_bow_npc = Some((cid, pos));
+                        break;
+                    } else if best_any_npc.is_none() {
+                        best_any_npc = Some((cid, pos));
+                    }
+                }
+                if best_bow_npc.is_some() {
+                    break;
+                }
+            }
+            let (archer, pos) = best_bow_npc.or(best_any_npc)?;
+            if best_bow_npc.is_none() {
+                // Equip a generic bow + arrows on the loaded NPC so real archer combat runs.
+                if let Some(bow) = super::discover_generic_item(g.world.forms, *b"WEAP", is_bow) {
+                    if g.world.item_count(archer, bow).unwrap_or(0) == 0 {
+                        let _ = g.world.add_item(archer, bow, 1);
+                    }
+                    let _ = g.world.equip(archer, bow);
+                }
+                if let Some(ammo) = super::discover_generic_item(g.world.forms, *b"AMMO", |_| true) {
+                    if g.world.item_count(archer, ammo).unwrap_or(0) < 20 {
+                        let _ = g.world.add_item(archer, ammo, 20);
+                    }
+                    let _ = g.world.equip(archer, ammo);
+                }
+            }
+            g.start_combat(archer, player);
+            Some((archer, pos))
+        })
+        .flatten();
+        if let Some((_archer, npc_pos)) = archer_info {
+            let origin = Vec3::from(npc_pos);
+            let mut placed_pos = None;
+            if let Some(mut phys) = world.get_resource_mut::<nvf_play::phys::PhysState>() {
+                for angle in [0.0_f32, 0.7, -0.7, 1.5, -1.5, 2.3, -2.3, std::f32::consts::PI] {
+                    let dir = Vec3::new(angle.sin(), angle.cos(), 0.0);
+                    let mut cand = origin + dir * 220.0;
+                    let Some(floor) = phys.ground_below(cand.into(), 64.0, 150.0) else {
+                        continue;
+                    };
+                    cand.z = floor.point[2];
+                    if (cand.z - origin.z).abs() > 64.0 {
+                        continue;
+                    }
+                    let delta = cand - origin;
+                    let dist = delta.length();
+                    if dist < 64.0 {
+                        continue;
+                    }
+                    if phys
+                        .ray(
+                            (origin + Vec3::Z * 54.0).into(),
+                            (delta / dist).into(),
+                            dist - 16.0,
+                            fnv_phys::Filter {
+                                no_actors: true,
+                                ..default()
+                            },
+                        )
+                        .is_none()
+                    {
+                        phys.place_player(cand.into(), 64.0, 150.0);
+                        placed_pos = Some(phys.prev_feet);
+                        break;
+                    }
+                }
+            }
+            if let (Some(feet), Some(mut player)) =
+                (placed_pos, world.get_resource_mut::<nvf_play::player::Player>())
+            {
+                player.feet = feet;
+                let (h, p) = nvf_play::dialogue_look::aim(
+                    player.eye(),
+                    [origin.x, origin.y, origin.z + 54.0],
+                );
+                player.heading = h;
+                player.pitch = p;
+            }
+        }
+        return None;
+    }
     let school = id.strip_prefix("cast_")?;
     super::close_all_menus(world);
     let Some(data) = world

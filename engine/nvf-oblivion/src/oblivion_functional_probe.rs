@@ -168,6 +168,9 @@ struct ProbeRunner {
     save_closed: SaveWindow,
     step_fields: Map<String, Value>,
     interventions: Vec<String>,
+    fixture_provisioned: bool,
+    wait_menu_was_open: bool,
+    saved_armorer_skill: Option<u8>,
     bow_setup_ready: bool,
     bow_setup_error: Option<String>,
     screenshot_wait_frames: u16,
@@ -201,6 +204,9 @@ impl ProbeRunner {
             save_closed: default(),
             step_fields: Map::new(),
             interventions: Vec::new(),
+            fixture_provisioned: false,
+            wait_menu_was_open: false,
+            saved_armorer_skill: None,
             bow_setup_ready: true,
             bow_setup_error: None,
             screenshot_wait_frames: 0,
@@ -831,12 +837,23 @@ fn after_capture(
 ) -> StepStage {
     use nvf_play::chargen::{ChargenMenus, OpenMenu};
     let step = &request.steps[cursor];
-    if step.id.starts_with("opt_")
-        || matches!(
-            step.id.as_str(),
-            "display_confirm" | "bindings" | "greeting" | "portrait"
-        )
-    {
+    if step.id.starts_with("opt_") || step.id == "display_confirm" {
+        let on_title = world
+            .get_resource::<nvf_play::main_menu::MainMenu>()
+            .is_some_and(|m| m.open);
+        if on_title {
+            if let Some(mut opts) =
+                world.get_resource_mut::<crate::oblivion_options::OblivionOptionsState>()
+            {
+                opts.close();
+            }
+            if let Some(mut page) = world.get_resource_mut::<nvf_play::pause::Page>() {
+                *page = nvf_play::pause::Page::Main;
+            }
+        } else {
+            close_all_menus(world);
+        }
+    } else if matches!(step.id.as_str(), "bindings" | "greeting" | "portrait") {
         close_all_menus(world);
     }
     if step.id.eq_ignore_ascii_case("cast_conjuration") {
@@ -1250,6 +1267,850 @@ fn should_resnapshot_before_on_drive_tick_one(step_id: &str) -> bool {
     )
 }
 
+/// Pure transition rule for `wait`: enter `StepStage::Observe` on the exact frame
+/// `WaitMenu` closes after having been open so late autosave/day ticks cannot turn
+/// a 1-hour wait into 25 hours.
+fn should_transition_wait_to_observe(was_open: bool, is_open: bool) -> bool {
+    was_open && !is_open
+}
+
+/// Returns the sorted list of save-state group names whose digests did not change
+/// between `initial` and `state` (for `save` step diagnostics).
+fn unchanged_state_groups(
+    initial: &BTreeMap<&'static str, String>,
+    state: &Map<String, Value>,
+) -> Vec<&'static str> {
+    initial
+        .iter()
+        .filter(|(k, v)| state.get(**k).and_then(Value::as_str) == Some(v.as_str()))
+        .map(|(k, _)| *k)
+        .collect()
+}
+
+/// Generically discovers a winning `BOOK` record from `LoadOrder` by scroll flag,
+/// minimum `DESC` text length, optional plugin mod index, and optional `SCRI` presence.
+/// Zero hardcoded FormIDs or English names.
+pub(super) fn discover_generic_book(
+    lo: &fnv_esm::LoadOrder,
+    want_scroll: bool,
+    min_text_len: usize,
+    required_mod_index: Option<u8>,
+    require_script: bool,
+) -> Option<FormId> {
+    let mut ids: Vec<u32> = lo.index.keys().copied().collect();
+    ids.sort_unstable();
+    for fid in ids {
+        if let Some(mod_idx) = required_mod_index {
+            if (fid >> 24) as u8 != mod_idx {
+                continue;
+            }
+        }
+        let Some(def) = lo.index.get(&fid).and_then(|v| v.last()) else {
+            continue;
+        };
+        let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+        if &rec.header.sig != b"BOOK"
+            || rec.header.flags & fnv_world::placed::ref_flags::DELETED != 0
+        {
+            continue;
+        }
+        let mut is_scroll = false;
+        let mut desc_len = 0usize;
+        let mut has_name = false;
+        let mut has_script = false;
+        let _ = rec.visit_subrecords(|sig, data| match sig {
+            b"DATA" if !data.is_empty() => {
+                is_scroll = (data[0] & 0x01) != 0;
+            }
+            b"DESC" => {
+                let text = String::from_utf8_lossy(data);
+                desc_len = text.trim_end_matches('\0').trim().len();
+            }
+            b"FULL" => {
+                has_name = data.iter().any(|&b| b != 0 && !b.is_ascii_whitespace());
+            }
+            b"SCRI" if data.len() >= 4 => {
+                has_script = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) != 0;
+            }
+            _ => {}
+        });
+        if is_scroll == want_scroll
+            && desc_len >= min_text_len
+            && (has_name || required_mod_index.is_some())
+            && (!require_script || has_script)
+        {
+            return Some(FormId(fid));
+        }
+    }
+    None
+}
+
+/// Generically discovers the lowest-FormID non-quest item matching `sig` and `predicate`
+/// from `FormStore` (zero hardcoded FormIDs or English names).
+pub(super) fn discover_generic_item(
+    forms: &fnv_sim::forms::FormStore,
+    sig: [u8; 4],
+    predicate: impl Fn(FormId) -> bool,
+) -> Option<FormId> {
+    let mut ids: Vec<FormId> = forms.bases.keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter().find(|&k| {
+        forms.sig(k) == Some(sig)
+            && !forms.is_quest_item(k)
+            && forms
+                .get(k)
+                .is_some_and(|b| b.name.as_deref().is_some_and(|n| !n.trim().is_empty()))
+            && predicate(k)
+    })
+}
+
+/// Generically discovers a non-quest `CREA` base record from `FormStore` for isolated
+/// combat target staging when no living hostile exists in the loaded cell.
+fn discover_generic_creature(forms: &fnv_sim::forms::FormStore) -> Option<FormId> {
+    let mut ids: Vec<FormId> = forms.bases.keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter().find(|&k| {
+        forms.sig(k) == Some(*b"CREA")
+            && !forms.is_quest_item(k)
+            && forms
+                .get(k)
+                .is_some_and(|b| b.name.as_deref().is_some_and(|n| !n.trim().is_empty()))
+    })
+}
+
+/// Isolated Pillar 2 test-driver `Prepare` prerequisite loadout provisioning.
+/// Runs ONLY inside `StepStage::Prepare` when `NVF_PLAY_TEST_FUNCTIONS` is active
+/// (never in production gameplay), resolves prerequisite items/gold/spells/skills
+/// generically by record signature, flags, and type from loaded `FormStore`/`GameData`
+/// (only engine constants `GOLD_001`, `MISC_REPAIR_HAMMER`, `MISC_LOCKPICK`), and NEVER
+/// sets `probe_repaired: true` or bypasses any measured consumer.
+/// Returns `true` when at least one prerequisite input was provisioned.
+pub(super) fn provision_step_prerequisites(
+    world: &mut World,
+    step_id: &str,
+    saved_armorer_skill: &mut Option<u8>,
+) -> bool {
+    use crate::oblivion_combat::decode_tes4_weapon;
+    use crate::oblivion_magic::OblivionMagicRuntime;
+    use crate::oblivion_menu::repair_recharge::{
+        collect_rechargeable_items, is_item_enchanted,
+    };
+    use crate::oblivion_menu::OblivionMenuCache;
+    use fnv_combat::oblivion::OblivionWeaponKind;
+    use fnv_game::oblivion_chargen::{MISC_LOCKPICK, MISC_REPAIR_HAMMER};
+    use fnv_game::oblivion_dlc::{dlc_mod_index, PLUGIN_SPELL_TOMES};
+    use fnv_game::oblivion_magic::{
+        ApparatusType, MagicSchool, SoulLevel, SpellType, MGEF_FLAG_ENCHANTING,
+        MGEF_FLAG_SPELLMAKING,
+    };
+    use fnv_game::oblivion_rpg::{MasteryTier, OblivionSkill};
+    use fnv_game::oblivion_scripts::GOLD_001;
+    use fnv_sim::forms::ItemKind;
+
+    let needs_cache = matches!(
+        step_id,
+        "alchemy"
+            | "ingredient_scroll"
+            | "effect_scroll"
+            | "spellmake"
+            | "enchant"
+            | "recharge"
+            | "repair"
+            | "repair_enchanted"
+            | "repair_expert"
+    );
+    if needs_cache && world.contains_resource::<OblivionMenuCache>() {
+        world.resource_scope(|world, mut cache: Mut<OblivionMenuCache>| {
+            cache.ensure_loaded(world.get_resource::<nvf_play::PlayWorld>());
+        });
+    }
+
+    let lo = world.get_resource::<nvf_play::PlayWorld>().map(|pw| pw.0.lo);
+    let mut provisioned = false;
+    let player = FormId::PLAYER_REF;
+
+    match step_id {
+        "weapon" => {
+            let candidate = world.get_resource::<nvf_play::sim::SimState>().and_then(|sim| {
+                let has_unequipped = sim
+                    .world
+                    .peek(player)
+                    .and_then(|p| p.inventory.as_ref())
+                    .is_some_and(|inv| {
+                        inv.groups().any(|(k, ex, c)| {
+                            c > 0
+                                && !ex.equipped
+                                && sim.forms.sig(k) == Some(*b"WEAP")
+                                && !sim.forms.is_quest_item(k)
+                        })
+                    });
+                if has_unequipped {
+                    return None;
+                }
+                discover_generic_item(sim.forms, *b"WEAP", |k| {
+                    !is_item_enchanted(k, None, lo)
+                })
+                .or_else(|| discover_generic_item(sim.forms, *b"WEAP", |_| true))
+            });
+            if let Some(weap) = candidate {
+                interactions::live(world, |g| {
+                    let _ = g.world.add_item(player, weap, 1);
+                });
+                provisioned = true;
+            }
+        }
+        "armor" => {
+            let candidate = world.get_resource::<nvf_play::sim::SimState>().and_then(|sim| {
+                let has_unequipped = sim
+                    .world
+                    .peek(player)
+                    .and_then(|p| p.inventory.as_ref())
+                    .is_some_and(|inv| {
+                        inv.groups().any(|(k, ex, c)| {
+                            c > 0
+                                && !ex.equipped
+                                && sim.forms.sig(k) == Some(*b"ARMO")
+                                && !sim.forms.is_quest_item(k)
+                        })
+                    });
+                if has_unequipped {
+                    return None;
+                }
+                discover_generic_item(sim.forms, *b"ARMO", |k| {
+                    !is_item_enchanted(k, None, lo)
+                })
+                .or_else(|| discover_generic_item(sim.forms, *b"ARMO", |_| true))
+            });
+            if let Some(armo) = candidate {
+                interactions::live(world, |g| {
+                    let _ = g.world.add_item(player, armo, 1);
+                });
+                provisioned = true;
+            }
+        }
+        "book" | "scroll" => {
+            let want_scroll = step_id == "scroll";
+            let min_len = if want_scroll { 1 } else { 401 };
+            if let Some(book_id) = lo.and_then(|lo| {
+                discover_generic_book(lo, want_scroll, min_len, None, false)
+            }) {
+                if want_scroll {
+                    interactions::live(world, |g| {
+                        if g.world.item_count(player, book_id).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, book_id, 1);
+                        }
+                    });
+                }
+                provisioned = true;
+            }
+        }
+        "sword" | "melee" => {
+            let (need_blade, need_shield) = world
+                .get_resource::<nvf_play::sim::SimState>()
+                .map(|sim| {
+                    let inv = sim.world.peek(player).and_then(|p| p.inventory.as_ref());
+                    let is_1h_blade = |k: FormId| {
+                        lo.map_or_else(
+                            || sim.forms.sig(k) == Some(*b"WEAP"),
+                            |lo| {
+                                matches!(
+                                    decode_tes4_weapon(lo, k),
+                                    Some((OblivionWeaponKind::Blade1H, ..))
+                                )
+                            },
+                        )
+                    };
+                    let is_shield = |k: FormId| {
+                        sim.forms.item(k).is_some_and(|item| {
+                            item.kind == ItemKind::Armor
+                                && item.slots.is_some_and(|bits| bits & (1 << 13) != 0)
+                        })
+                    };
+                    let has_blade = inv.is_some_and(|i| {
+                        i.groups().any(|(k, _, c)| c > 0 && is_1h_blade(k))
+                    });
+                    let has_shield = inv.is_some_and(|i| {
+                        i.groups().any(|(k, _, c)| c > 0 && is_shield(k))
+                    });
+                    let blade = if has_blade {
+                        None
+                    } else {
+                        discover_generic_item(sim.forms, *b"WEAP", is_1h_blade)
+                            .or_else(|| discover_generic_item(sim.forms, *b"WEAP", |_| true))
+                    };
+                    let shield = if has_shield {
+                        None
+                    } else {
+                        discover_generic_item(sim.forms, *b"ARMO", is_shield)
+                    };
+                    (blade, shield)
+                })
+                .unwrap_or((None, None));
+            if need_blade.is_some() || need_shield.is_some() {
+                interactions::live(world, |g| {
+                    if let Some(blade) = need_blade {
+                        let _ = g.world.add_item(player, blade, 1);
+                    }
+                    if let Some(shield) = need_shield {
+                        let _ = g.world.add_item(player, shield, 1);
+                    }
+                });
+                provisioned = true;
+            }
+            if step_id == "melee" {
+                let player_pos = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| (p.feet, p.heading));
+                let staged = interactions::live(world, |g| {
+                    let has_living_hostile = g
+                        .player_combat_holders()
+                        .any(|(id, _)| !g.is_dead(id));
+                    if has_living_hostile {
+                        return None;
+                    }
+                    let (feet, heading) = player_pos?;
+                    let (s, c) = heading.sin_cos();
+                    let pos = [feet[0] + s * 70., feet[1] + c * 70., feet[2]];
+                    let cell = g.world.peek(player)?.cell?;
+                    let crea = discover_generic_creature(g.world.forms)?;
+                    let actor = g.world.place(crea, Some(cell), pos, [0.; 3], 1).ok()?;
+                    g.start_combat(actor, player);
+                    Some(actor)
+                })
+                .flatten();
+                if let Some(actor) = staged {
+                    world.write_message(nvf_play::RefChanged::new(actor.0));
+                    provisioned = true;
+                }
+            }
+        }
+        "draw" | "release" => {
+            let (need_bow, need_ammo) = world
+                .get_resource::<nvf_play::sim::SimState>()
+                .map(|sim| {
+                    let inv = sim.world.peek(player).and_then(|p| p.inventory.as_ref());
+                    let is_bow = |k: FormId| {
+                        lo.is_some_and(|lo| {
+                            matches!(
+                                decode_tes4_weapon(lo, k),
+                                Some((OblivionWeaponKind::Bow, ..))
+                            )
+                        })
+                    };
+                    let has_bow = inv.is_some_and(|i| {
+                        i.groups().any(|(k, _, c)| c > 0 && is_bow(k))
+                    });
+                    let ammo_count: i32 = inv.map_or(0, |i| {
+                        i.groups()
+                            .filter(|(k, _, c)| *c > 0 && sim.forms.sig(*k) == Some(*b"AMMO"))
+                            .map(|(_, _, c)| c)
+                            .sum()
+                    });
+                    let bow = if has_bow {
+                        None
+                    } else {
+                        discover_generic_item(sim.forms, *b"WEAP", is_bow)
+                    };
+                    let ammo = if ammo_count >= 20 {
+                        None
+                    } else {
+                        discover_generic_item(sim.forms, *b"AMMO", |_| true)
+                            .map(|k| (k, 20 - ammo_count))
+                    };
+                    (bow, ammo)
+                })
+                .unwrap_or((None, None));
+            if need_bow.is_some() || need_ammo.is_some() {
+                interactions::live(world, |g| {
+                    if let Some(bow) = need_bow {
+                        let _ = g.world.add_item(player, bow, 1);
+                    }
+                    if let Some((ammo, count)) = need_ammo {
+                        let _ = g.world.add_item(player, ammo, count);
+                    }
+                });
+                provisioned = true;
+            }
+            if step_id == "release" {
+                let player_pos = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| (p.feet, p.heading));
+                let staged = interactions::live(world, |g| {
+                    let (feet, heading) = player_pos?;
+                    let (s, c) = heading.sin_cos();
+                    let pos = [feet[0] + s * 140., feet[1] + c * 140., feet[2]];
+                    let cell = g.world.peek(player)?.cell?;
+                    let crea = discover_generic_creature(g.world.forms)?;
+                    let actor = g.world.place(crea, Some(cell), pos, [0.; 3], 1).ok()?;
+                    Some((actor, pos))
+                })
+                .flatten();
+                if let Some((actor, pos)) = staged {
+                    world.write_message(nvf_play::RefChanged::new(actor.0));
+                    if let Some(mut p) = world.get_resource_mut::<nvf_play::player::Player>() {
+                        let (h, pitch) =
+                            nvf_play::dialogue_look::aim(p.eye(), [pos[0], pos[1], pos[2] + 18.]);
+                        p.heading = h;
+                        p.pitch = pitch;
+                    }
+                    provisioned = true;
+                }
+            }
+        }
+        id if id.starts_with("cast_") => {
+            if let (Some(school), Some(data)) = (
+                id.strip_prefix("cast_"),
+                world
+                    .get_resource::<OblivionMagicRuntime>()
+                    .and_then(|m| m.data.clone()),
+            ) {
+                let lowest_spell = data
+                    .spells
+                    .values()
+                    .filter(|s| {
+                        s.cost > 0
+                            && s.spell_type == SpellType::Spell
+                            && s.effects
+                                .first()
+                                .and_then(|e| data.effect_by_sig(e.effect_sig))
+                                .is_some_and(|m| format!("{:?}", m.school) == school)
+                    })
+                    .min_by_key(|s| (s.cost, s.form_id.0))
+                    .cloned();
+                if let Some(spell) = lowest_spell {
+                    let dom_school = spell
+                        .effects
+                        .first()
+                        .and_then(|e| data.effect_by_sig(e.effect_sig))
+                        .map(|m| m.school)
+                        .unwrap_or(MagicSchool::Destruction);
+                    let req_skill = match spell.mastery {
+                        MasteryTier::Novice => 5,
+                        MasteryTier::Apprentice => 25,
+                        MasteryTier::Journeyman => 50,
+                        MasteryTier::Expert => 75,
+                        MasteryTier::Master => 100,
+                    };
+                    let needed_mp = (spell.cost as f32).max(40.0) + 10.0;
+                    let player_pos = world
+                        .get_resource::<nvf_play::player::Player>()
+                        .map(|p| (p.feet, p.heading));
+                    let mut did_change = false;
+                    let staged = interactions::live(world, |g| {
+                        if let Some(o) = g.player.oblivion.as_mut() {
+                            if !o.known_spells.contains(&spell.form_id) {
+                                o.known_spells.push(spell.form_id);
+                                did_change = true;
+                            }
+                            let sk = dom_school.as_skill();
+                            if o.skill(sk) < req_skill {
+                                o.skills[sk.index()] = req_skill;
+                                did_change = true;
+                            }
+                            let max_mp = o.max_magicka();
+                            if max_mp < needed_mp {
+                                o.magicka_bonus += needed_mp - max_mp;
+                                did_change = true;
+                            }
+                            if o.magicka < needed_mp {
+                                o.magicka = o.max_magicka();
+                                did_change = true;
+                            }
+                            if school == "Restoration" {
+                                let target_hp = (o.max_health * 0.5).max(1.0);
+                                if o.health > target_hp {
+                                    o.health = target_hp;
+                                    did_change = true;
+                                }
+                            }
+                        }
+                        if school == "Destruction" {
+                            let (feet, heading) = player_pos?;
+                            let (s, c) = heading.sin_cos();
+                            let pos = [feet[0] + s * 110., feet[1] + c * 110., feet[2]];
+                            let cell = g.world.peek(player)?.cell?;
+                            let crea = discover_generic_creature(g.world.forms)?;
+                            let actor = g.world.place(crea, Some(cell), pos, [0.; 3], 1).ok()?;
+                            return Some((actor, pos));
+                        }
+                        None
+                    })
+                    .flatten();
+                    if let Some((actor, pos)) = staged {
+                        world.write_message(nvf_play::RefChanged::new(actor.0));
+                        if let Some(mut p) = world.get_resource_mut::<nvf_play::player::Player>() {
+                            let (h, pitch) = nvf_play::dialogue_look::aim(
+                                p.eye(),
+                                [pos[0], pos[1], pos[2] + 32.],
+                            );
+                            p.heading = h;
+                            p.pitch = pitch;
+                        }
+                        did_change = true;
+                    }
+                    provisioned |= did_change;
+                }
+            }
+        }
+        "bribe" | "buy" | "train" | "sell" => {
+            if step_id == "sell" {
+                let candidate = world.get_resource::<nvf_play::sim::SimState>().and_then(|sim| {
+                    let has_sellable = sim
+                        .world
+                        .peek(player)
+                        .and_then(|p| p.inventory.as_ref())
+                        .is_some_and(|inv| {
+                            inv.groups().any(|(k, ex, c)| {
+                                c > 0
+                                    && k != GOLD_001
+                                    && !ex.equipped
+                                    && !sim.forms.is_quest_item(k)
+                                    && sim.forms.item(k).and_then(|i| i.value).unwrap_or(0) > 0
+                            })
+                        });
+                    if has_sellable {
+                        return None;
+                    }
+                    discover_generic_item(sim.forms, *b"MISC", |k| {
+                        k != GOLD_001 && sim.forms.item(k).and_then(|i| i.value).unwrap_or(0) > 0
+                    })
+                    .or_else(|| {
+                        discover_generic_item(sim.forms, *b"WEAP", |k| {
+                            sim.forms.item(k).and_then(|i| i.value).unwrap_or(0) > 0
+                        })
+                    })
+                });
+                if let Some(item) = candidate {
+                    interactions::live(world, |g| {
+                        let _ = g.world.add_item(player, item, 1);
+                    });
+                    provisioned = true;
+                }
+            } else {
+                let gold_now = world
+                    .get_resource::<nvf_play::sim::SimState>()
+                    .and_then(|s| s.world.peek(player))
+                    .and_then(|p| p.inventory.as_ref())
+                    .map_or(0, |inv| inv.count(GOLD_001));
+                if gold_now < 5000 {
+                    interactions::live(world, |g| {
+                        let _ = g.world.add_item(player, GOLD_001, 5000 - gold_now);
+                    });
+                    provisioned = true;
+                }
+            }
+        }
+        "alchemy" | "ingredient_scroll" => {
+            let plan = world
+                .get_resource::<OblivionMenuCache>()
+                .map(|cache| {
+                    let magic = &cache.magic;
+                    let mortar = magic
+                        .apparatus
+                        .iter()
+                        .find(|(_, a)| matches!(a.apparatus_type, ApparatusType::MortarAndPestle))
+                        .map(|(&k, _)| k);
+                    let mut ingredients: Vec<_> = magic
+                        .ingredients
+                        .values()
+                        .filter(|i| !i.name.is_empty() && !i.effects.is_empty())
+                        .collect();
+                    ingredients.sort_by(|a, b| a.name.cmp(&b.name).then(a.form_id.cmp(&b.form_id)));
+                    let mut chosen = Vec::new();
+                    let mut by_sig = BTreeMap::new();
+                    for ing in &ingredients {
+                        if let Some(first) = by_sig.insert(ing.effects[0].effect_sig, ing.form_id) {
+                            chosen.push(first);
+                            chosen.push(ing.form_id);
+                            break;
+                        }
+                    }
+                    let target_count = if step_id == "ingredient_scroll" { 24 } else { 10 };
+                    for ing in &ingredients {
+                        if chosen.len() >= target_count {
+                            break;
+                        }
+                        if !chosen.contains(&ing.form_id) {
+                            chosen.push(ing.form_id);
+                        }
+                    }
+                    (mortar, chosen)
+                });
+            if let Some((mortar, ingrs)) = plan {
+                let mut did_add = false;
+                interactions::live(world, |g| {
+                    if let Some(m) = mortar {
+                        if g.world.item_count(player, m).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, m, 1);
+                            did_add = true;
+                        }
+                    }
+                    for ing in ingrs {
+                        if g.world.item_count(player, ing).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, ing, 1);
+                            did_add = true;
+                        }
+                    }
+                });
+                provisioned |= did_add;
+            }
+        }
+        "effect_scroll" | "spellmake" | "enchant" | "recharge" => {
+            let gold_now = world
+                .get_resource::<nvf_play::sim::SimState>()
+                .and_then(|s| s.world.peek(player))
+                .and_then(|p| p.inventory.as_ref())
+                .map_or(0, |inv| inv.count(GOLD_001));
+            if gold_now < 5000 {
+                interactions::live(world, |g| {
+                    let _ = g.world.add_item(player, GOLD_001, 5000 - gold_now);
+                });
+                provisioned = true;
+            }
+            if step_id != "recharge" {
+                let spell_ids: Vec<FormId> = world
+                    .get_resource::<OblivionMenuCache>()
+                    .map(|cache| {
+                        let magic = &cache.magic;
+                        let target = if step_id == "effect_scroll" { 20 } else { 8 };
+                        let mut seen = std::collections::BTreeSet::new();
+                        let mut out = Vec::new();
+                        let mut keys: Vec<FormId> = magic.spells.keys().copied().collect();
+                        keys.sort_unstable();
+                        for k in keys {
+                            let Some(sp) = magic.spells.get(&k) else { continue };
+                            if sp.effects.iter().any(|e| {
+                                magic.effect_by_sig(e.effect_sig).is_some_and(|m| {
+                                    m.has_flag(MGEF_FLAG_SPELLMAKING)
+                                        && m.has_flag(MGEF_FLAG_ENCHANTING)
+                                }) && seen.insert(e.effect_sig)
+                            }) {
+                                out.push(k);
+                                if out.len() >= target {
+                                    break;
+                                }
+                            }
+                        }
+                        out
+                    })
+                    .unwrap_or_default();
+                if !spell_ids.is_empty() {
+                    let mut learned = false;
+                    interactions::live(world, |g| {
+                        if let Some(o) = g.player.oblivion.as_mut() {
+                            for k in spell_ids {
+                                if !o.known_spells.contains(&k) {
+                                    o.known_spells.push(k);
+                                    learned = true;
+                                }
+                            }
+                        }
+                    });
+                    provisioned |= learned;
+                }
+            }
+            if matches!(step_id, "enchant" | "recharge") {
+                let gem_id = world.get_resource::<OblivionMenuCache>().and_then(|cache| {
+                    cache
+                        .magic
+                        .soul_gems
+                        .iter()
+                        .filter(|(_, g)| g.soul != SoulLevel::None && !g.is_reusable)
+                        .max_by_key(|(&k, g)| (g.soul as u8, std::cmp::Reverse(k.0)))
+                        .map(|(&k, _)| k)
+                });
+                if let Some(gem) = gem_id {
+                    let have = world
+                        .get_resource::<nvf_play::sim::SimState>()
+                        .and_then(|s| s.world.peek(player))
+                        .and_then(|p| p.inventory.as_ref())
+                        .map_or(0, |inv| inv.count(gem));
+                    if have < 2 {
+                        interactions::live(world, |g| {
+                            let _ = g.world.add_item(player, gem, 2 - have);
+                        });
+                        provisioned = true;
+                    }
+                }
+                if step_id == "enchant" {
+                    let target_gear = world
+                        .get_resource::<nvf_play::sim::SimState>()
+                        .and_then(|sim| {
+                            let has_plain = sim
+                                .world
+                                .peek(player)
+                                .and_then(|p| p.inventory.as_ref())
+                                .is_some_and(|inv| {
+                                    inv.groups().any(|(k, _, c)| {
+                                        c > 0
+                                            && matches!(
+                                                sim.forms.sig(k).as_ref(),
+                                                Some(b"WEAP" | b"ARMO")
+                                            )
+                                            && !sim.forms.is_quest_item(k)
+                                            && !is_item_enchanted(k, None, lo)
+                                    })
+                                });
+                            if has_plain {
+                                return None;
+                            }
+                            discover_generic_item(sim.forms, *b"WEAP", |k| {
+                                !is_item_enchanted(k, None, lo)
+                            })
+                            .or_else(|| {
+                                discover_generic_item(sim.forms, *b"ARMO", |k| {
+                                    !is_item_enchanted(k, None, lo)
+                                })
+                            })
+                        });
+                    if let Some(gear) = target_gear {
+                        interactions::live(world, |g| {
+                            let _ = g.world.add_item(player, gear, 1);
+                        });
+                        provisioned = true;
+                    }
+                } else {
+                    // `recharge`: ensure 2 enchanted WEAP instances with depleted charge.
+                    let ench_weapons: Vec<FormId> = world
+                        .get_resource::<nvf_play::sim::SimState>()
+                        .map(|sim| {
+                            let mut ids: Vec<FormId> = sim.forms.bases.keys().copied().collect();
+                            ids.sort_unstable();
+                            ids.into_iter()
+                                .filter(|&k| {
+                                    sim.forms.sig(k) == Some(*b"WEAP")
+                                        && !sim.forms.is_quest_item(k)
+                                        && is_item_enchanted(k, None, lo)
+                                })
+                                .take(2)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if !ench_weapons.is_empty() {
+                        interactions::live(world, |g| {
+                            for w in &ench_weapons {
+                                if g.world.item_count(player, *w).unwrap_or(0) == 0 {
+                                    let _ = g.world.add_item(player, *w, 1);
+                                }
+                            }
+                        });
+                        let rows = if let (Some(sim), Some(cache)) = (
+                            world.get_resource::<nvf_play::sim::SimState>(),
+                            world.get_resource::<OblivionMenuCache>(),
+                        ) {
+                            collect_rechargeable_items(
+                                sim,
+                                world.get_resource::<OblivionMagicRuntime>(),
+                                &cache.magic,
+                                lo,
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        if let Some(mut rt) = world.get_resource_mut::<OblivionMagicRuntime>() {
+                            for row in rows.into_iter().take(2) {
+                                rt.item_instance_charges.insert(
+                                    (row.key.form_id, row.key.instance_key),
+                                    row.max_charge * 0.25,
+                                );
+                            }
+                        }
+                        provisioned = true;
+                    }
+                }
+            }
+        }
+        "repair" | "repair_enchanted" | "repair_expert" => {
+            let want_enchanted = step_id == "repair_enchanted";
+            let target_cond = if step_id == "repair_expert" { 1.0 } else { 0.6 };
+            let hammers_now = world
+                .get_resource::<nvf_play::sim::SimState>()
+                .and_then(|s| s.world.peek(player))
+                .and_then(|p| p.inventory.as_ref())
+                .map_or(0, |inv| inv.count(MISC_REPAIR_HAMMER));
+            let weap = world.get_resource::<nvf_play::sim::SimState>().and_then(|sim| {
+                discover_generic_item(sim.forms, *b"WEAP", |k| {
+                    is_item_enchanted(k, None, lo) == want_enchanted
+                })
+            });
+            interactions::live(world, |g| {
+                if hammers_now < 5 {
+                    let _ = g
+                        .world
+                        .add_item(player, MISC_REPAIR_HAMMER, 5 - hammers_now);
+                    provisioned = true;
+                }
+                if let Some(w) = weap {
+                    if g.world.item_count(player, w).unwrap_or(0) == 0 {
+                        let _ = g.world.add_item(player, w, 1);
+                    }
+                    if let Ok(inv) = g.world.inventory_mut(player) {
+                        let _ = inv.set_condition_one(w, default(), target_cond);
+                    }
+                    provisioned = true;
+                }
+                if let Some(o) = g.player.oblivion.as_mut() {
+                    let idx = OblivionSkill::Armorer.index();
+                    if saved_armorer_skill.is_none() {
+                        *saved_armorer_skill = Some(o.skills[idx]);
+                    }
+                    o.skills[idx] = match step_id {
+                        "repair_expert" => 75,
+                        "repair_enchanted" => 25,
+                        _ => o.skills[idx].max(25),
+                    };
+                    provisioned = true;
+                }
+            });
+        }
+        "lock" => {
+            let picks_now = world
+                .get_resource::<nvf_play::sim::SimState>()
+                .and_then(|s| s.world.peek(player))
+                .and_then(|p| p.inventory.as_ref())
+                .map_or(0, |inv| inv.count(MISC_LOCKPICK));
+            if picks_now < 10 {
+                interactions::live(world, |g| {
+                    let _ = g.world.add_item(player, MISC_LOCKPICK, 10 - picks_now);
+                });
+                provisioned = true;
+            }
+        }
+        "sleep" => {
+            let mut set_ready = false;
+            interactions::live(world, |g| {
+                if let Some(o) = g.player.oblivion.as_mut() {
+                    if o.major_skill_ups_since_level < 10 {
+                        o.major_skill_ups_since_level = 10;
+                        set_ready = true;
+                    }
+                }
+            });
+            provisioned |= set_ready;
+        }
+        "dlc_DLCSpellTomes" => {
+            let mod_idx = world
+                .get_resource::<nvf_play::script::ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .and_then(|rt| dlc_mod_index(rt.game.data, PLUGIN_SPELL_TOMES));
+            if let (Some(idx), Some(lo)) = (mod_idx, lo) {
+                let tome = discover_generic_book(lo, false, 0, Some(idx), true)
+                    .or_else(|| discover_generic_book(lo, false, 0, Some(idx), false));
+                if let Some(book_id) = tome {
+                    interactions::live(world, |g| {
+                        if g.world.item_count(player, book_id).unwrap_or(0) == 0 {
+                            let _ = g.world.add_item(player, book_id, 1);
+                        }
+                    });
+                    provisioned = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    provisioned
+}
+
 /// Exclusive World system stepping the bounded functional probe state machine.
 fn step_probe_world(world: &mut World) {
     if world
@@ -1318,13 +2179,28 @@ fn step_probe_world(world: &mut World) {
                 .map(|l| l.interior.unwrap_or(l.world));
             runner.prepare_paired_door(&step_id, space_id);
             runner.items.restore(world);
+            if let Some(prev_armorer) = runner.saved_armorer_skill.take() {
+                interactions::live(world, |g| {
+                    if let Some(o) = g.player.oblivion.as_mut() {
+                        o.skills[fnv_game::oblivion_rpg::OblivionSkill::Armorer.index()] =
+                            prev_armorer;
+                    }
+                });
+            }
             runner.items = default();
             runner.play = default();
             runner.save_issued = false;
+            runner.fixture_provisioned = false;
+            runner.wait_menu_was_open = false;
             runner.bow_setup_ready = true;
             runner.bow_setup_error = None;
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
+                runner.fixture_provisioned = provision_step_prerequisites(
+                    world,
+                    &step_id,
+                    &mut runner.saved_armorer_skill,
+                );
                 runner
                     .items
                     .prepare(world, &step_id, &mut runner.interventions);
@@ -1355,9 +2231,19 @@ fn step_probe_world(world: &mut World) {
             }
             runner.apex = 0.;
             runner.before = receipts::Sample::read(world);
+            if runner.story_start.is_none()
+                && runner.request.phase == "story"
+                && matches!(step_id.as_str(), "title_load" | "title_new")
+            {
+                // Capture pre-NewGame baseline before DLC startup quests fire so `dlc_*`
+                // steps observe genuine `false -> true` quest startup transitions.
+                runner.story_start = Some(receipts::Sample::read(world));
+            }
             if runner.initial.is_none() && runner.request.phase == "story" && step_id == "mq01_race"
             {
-                runner.story_start = Some(receipts::Sample::read(world));
+                if runner.story_start.is_none() {
+                    runner.story_start = Some(receipts::Sample::read(world));
+                }
                 runner.initial = Some(compute_six_state_digests(world));
             }
             runner.step_fields.clear();
@@ -1425,45 +2311,6 @@ fn step_probe_world(world: &mut World) {
                     interactions::open_stocked_container(world);
                 }
             }
-            if step_id == "journal" {
-                maybe_diagnostic_mutate(
-                    world,
-                    &mut runner.interventions,
-                    &step_id,
-                    "set_active_quest_override",
-                    |world| {
-                        let best_quest = world
-                            .get_resource::<nvf_play::script::ScriptState>()
-                            .and_then(|s| s.rt.as_ref())
-                            .and_then(|rt| {
-                                rt.game.quests.iter().find_map(|(&qid, st)| {
-                                    if !st.running {
-                                        return None;
-                                    }
-                                    let def = rt.game.data.quests.get(&qid)?;
-                                    let has_log = rt
-                                        .game
-                                        .oblivion_scripts
-                                        .quest_updates
-                                        .iter()
-                                        .any(|u| u.quest == qid && !u.log.trim().is_empty())
-                                        || def.objectives.values().any(|o| {
-                                            o.text
-                                                .as_deref()
-                                                .is_some_and(|t| !t.trim().is_empty())
-                                        });
-                                    has_log.then_some(qid)
-                                })
-                            });
-                        if let (Some(qid), Some(mut menu)) = (
-                            best_quest,
-                            world.get_resource_mut::<crate::oblivion_menu::OblivionMenuState>(),
-                        ) {
-                            menu.active_quest = Some(qid);
-                        }
-                    },
-                );
-            }
             if step_id == "save" {
                 close_all_menus(world);
                 runner.save_closed = default();
@@ -1526,6 +2373,16 @@ fn step_probe_world(world: &mut World) {
                 runner.apex = 0.;
             }
             if step_id == "wait" {
+                let open_now = world
+                    .get_resource::<nvf_play::wait::WaitMenu>()
+                    .is_some_and(|m| m.is_open());
+                if open_now {
+                    runner.wait_menu_was_open = true;
+                } else if should_transition_wait_to_observe(runner.wait_menu_was_open, open_now) {
+                    runner.stage = StepStage::Observe;
+                    world.insert_resource(runner);
+                    return;
+                }
                 if runner.ticks == 1 {
                     // OpenWait runs on Drive tick 1 (after Prepare's `coc WeynonPrioryHouse`
                     // has loaded and settled) so it is never refused by prior-cell hostiles.
@@ -1547,10 +2404,47 @@ fn step_probe_world(world: &mut World) {
                     ));
                 }
             }
+            if step_id == "journal" && (4..=12).contains(&runner.ticks) {
+                let best_quest = world
+                    .get_resource::<nvf_play::script::ScriptState>()
+                    .and_then(|s| s.rt.as_ref())
+                    .and_then(|rt| {
+                        rt.game.quests.iter().find_map(|(&qid, st)| {
+                            if !st.running {
+                                return None;
+                            }
+                            let def = rt.game.data.quests.get(&qid)?;
+                            let has_log = rt
+                                .game
+                                .oblivion_scripts
+                                .quest_updates
+                                .iter()
+                                .any(|u| u.quest == qid && !u.log.trim().is_empty())
+                                || def.objectives.values().any(|o| {
+                                    o.text
+                                        .as_deref()
+                                        .is_some_and(|t| !t.trim().is_empty())
+                                });
+                            has_log.then_some(qid)
+                        })
+                    });
+                if let Some(qid) = best_quest {
+                    services::button::<crate::oblivion_menu::journal_map::QuestRowButton>(
+                        world,
+                        |b| b.0 == qid,
+                    );
+                }
+            }
             if step_id == "travel" && runner.ticks == 8 {
                 services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
                     world,
                     |_| true,
+                );
+            }
+            if step_id == "travel" && runner.ticks == 16 {
+                services::button::<crate::oblivion_menu::journal_map::FastTravelPopupButton>(
+                    world,
+                    |b| b.0 == 0,
                 );
             }
             if step_id == "stairs" && runner.ticks == 1 {
@@ -1746,10 +2640,21 @@ fn step_probe_world(world: &mut World) {
                 name if name.starts_with("hotkey") => 12,
                 "fire" => 90,
                 "audio" => 180,
+                "closed"
+                    if !runner.survey.has_active_door()
+                        && !runner.survey.door_subject_invalidated() =>
+                {
+                    60
+                }
                 "closed" => 15,
                 "opened" => 105,
                 "door_collision" => 180,
                 "schedule" => 150,
+                "daily" => 90,
+                "gate" | "sigil" => 90,
+                "return" => 120,
+                "dlc_DLCSpellTomes" => 12,
+                "journal" => 16,
                 "persuade" => 18,
                 "portrait"
                     if world
@@ -1796,7 +2701,16 @@ fn step_probe_world(world: &mut World) {
                     480
                 }
                 "sword" => 8,
-                "draw" | "hidden" | "detected" => 30,
+                "draw" | "hidden" => 30,
+                "detected"
+                    if !world
+                        .get_resource::<crate::oblivion_hud::OblivionHudState>()
+                        .and_then(|h| h.sneak)
+                        .is_some_and(|s| !matches!(s, nvf_play::hud::Sneak::Hidden)) =>
+                {
+                    60
+                }
+                "detected" => 10,
                 "breath" => 60,
                 "goodsprings" if !runner.step_fields.contains_key("activated") => 600,
                 "wall" if !runner.step_fields.contains_key("contact") => 180,
@@ -1804,10 +2718,12 @@ fn step_probe_world(world: &mut World) {
                 "jump" | "npc_bow" | "release" => 90,
                 id if id.starts_with("cast_") => 60,
                 "wait"
-                    if runner.ticks < 10
-                        || world
+                    if !should_transition_wait_to_observe(
+                        runner.wait_menu_was_open,
+                        world
                             .get_resource::<nvf_play::wait::WaitMenu>()
-                            .is_some_and(|m| m.is_open()) =>
+                            .is_some_and(|m| m.is_open()),
+                    ) =>
                 {
                     240
                 }
@@ -1868,6 +2784,11 @@ fn step_probe_world(world: &mut World) {
             }
         }
         StepStage::Observe => {
+            if runner.fixture_provisioned {
+                runner
+                    .step_fields
+                    .insert("fixture_provisioned".into(), json!(true));
+            }
             runner
                 .step_fields
                 .extend(observe_step_state(world, &step_id, runner.baseline_feet));
@@ -1957,6 +2878,20 @@ fn step_probe_world(world: &mut World) {
                         .iter()
                         .filter(|(k, v)| runner.step_fields["state"][**k] != v.as_str())
                         .count();
+                    let unchanged = runner
+                        .step_fields
+                        .get("state")
+                        .and_then(Value::as_object)
+                        .map(|m| unchanged_state_groups(initial, m))
+                        .unwrap_or_default();
+                    if !unchanged.is_empty() {
+                        info!(
+                            "functional probe: save changed_groups={changed}/6 unchanged={unchanged:?}"
+                        );
+                        runner
+                            .step_fields
+                            .insert("unchanged_groups".into(), json!(unchanged));
+                    }
                     runner
                         .step_fields
                         .insert("changed_groups".into(), json!(changed));
@@ -2954,4 +3889,93 @@ fn w7_choose_uphill_heading_picks_steepest_positive_rise_and_rejects_downhill_on
     assert_eq!(choose_uphill_heading(&crest), Some(std::f32::consts::PI));
     let flat_or_down = [(0.0, -4.0), (std::f32::consts::PI, 0.5), (1.57, f32::NAN)];
     assert_eq!(choose_uphill_heading(&flat_or_down), None);
+}
+
+#[test]
+fn w9_generic_item_discovery_uses_signatures_and_handles_absent_records() {
+    use crate::test_fixtures::{base, item};
+    use fnv_sim::forms::{FormStore, ItemKind};
+
+    let mut forms = FormStore::default();
+    // Negative control: empty store returns None without panic or fabricated IDs.
+    assert_eq!(discover_generic_item(&forms, *b"WEAP", |_| true), None);
+    assert_eq!(discover_generic_item(&forms, *b"ARMO", |_| true), None);
+
+    // Add a synthetic quest item (must be skipped) and a normal synthetic weapon.
+    let quest_weap = FormId(0x0088_0001);
+    let normal_weap = FormId(0x0088_0002);
+    let mut qb = base(quest_weap.0, Some("Quest Blade"), item(ItemKind::Weapon));
+    if let fnv_sim::forms::BaseData::Item(ref mut it) = qb.data {
+        it.quest_item = true;
+    }
+    forms.bases.insert(quest_weap, qb);
+    forms.bases.insert(
+        normal_weap,
+        base(normal_weap.0, Some("Synth Iron Edge"), item(ItemKind::Weapon)),
+    );
+    assert_eq!(
+        discover_generic_item(&forms, *b"WEAP", |_| true),
+        Some(normal_weap)
+    );
+    // Absent record type still returns None.
+    assert_eq!(discover_generic_item(&forms, *b"ARMO", |_| true), None);
+}
+
+#[test]
+fn w9_wait_transitions_immediately_to_observe_when_menu_closes() {
+    assert!(!should_transition_wait_to_observe(false, false));
+    assert!(!should_transition_wait_to_observe(false, true));
+    assert!(!should_transition_wait_to_observe(true, true));
+    assert!(should_transition_wait_to_observe(true, false));
+}
+
+#[test]
+fn w9_unchanged_state_groups_reports_exact_unmodified_digests() {
+    let initial = BTreeMap::from([
+        ("ai", "a1".to_string()),
+        ("combat", "c1".to_string()),
+        ("inventory", "i1".to_string()),
+        ("magic", "m1".to_string()),
+        ("quest", "q1".to_string()),
+        ("world", "w1".to_string()),
+    ]);
+    let mut state = Map::new();
+    state.insert("ai".into(), json!("a2"));
+    state.insert("combat".into(), json!("c1"));
+    state.insert("inventory".into(), json!("i2"));
+    state.insert("magic".into(), json!("m2"));
+    state.insert("quest".into(), json!("q2"));
+    state.insert("world".into(), json!("w2"));
+    assert_eq!(unchanged_state_groups(&initial, &state), vec!["combat"]);
+}
+
+#[test]
+fn w9_display_confirm_and_opt_after_capture_preserve_main_menu_open() {
+    let mut world = World::new();
+    let mut main = nvf_play::main_menu::MainMenu::default();
+    main.open = true;
+    world.insert_resource(main);
+    world.insert_resource(crate::oblivion_options::OblivionOptionsState::default());
+    world.insert_resource(nvf_play::pause::Page::Settings { selected: None });
+    let req = ProofRequest {
+        version: 1,
+        run: "w9".into(),
+        phase: "story".into(),
+        steps: vec![ProofStep {
+            id: "display_confirm".into(),
+            action: "display_confirm".into(),
+            after: None,
+        }],
+    };
+    let mut interventions = Vec::new();
+    let next = after_capture(&mut world, &req, 0, &mut interventions);
+    assert_eq!(next, StepStage::Prepare);
+    assert!(
+        world.resource::<nvf_play::main_menu::MainMenu>().open,
+        "display_confirm finishing on title screen must preserve MainMenu.open=true"
+    );
+    assert!(
+        interventions.is_empty(),
+        "preserving MainMenu must not stamp probe_repaired"
+    );
 }

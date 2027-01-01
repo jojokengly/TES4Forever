@@ -98,8 +98,116 @@ pub fn install_materials<
     }
 }
 
+/// Generically discovers an interior cell EDID containing a living `ACHR` offering
+/// the requested TES4 service capability `mask` (`TRAINING`, `RECHARGE`, etc.).
+fn find_service_cell_edid(world: &World, mask: u32) -> Option<String> {
+    let sim = world.get_resource::<SimState>()?;
+    let pw = world.get_resource::<nvf_play::PlayWorld>()?;
+    let rt = world.get_resource::<ScriptState>()?.rt.as_ref()?;
+    let mut cell_ids: Vec<FormId> = sim.refs.by_cell.keys().copied().collect();
+    cell_ids.sort_unstable();
+    for cid in cell_ids {
+        let Some(cell) = pw.0.index.cells.get(&cid.0) else { continue };
+        let Some(edid) = cell.edid.as_deref().filter(|e| !e.is_empty()) else {
+            continue;
+        };
+        if sim.refs.world_of(cid).is_some() {
+            continue;
+        }
+        let has_provider = sim
+            .refs
+            .by_cell
+            .get(&cid)
+            .into_iter()
+            .flatten()
+            .any(|&rid| {
+                sim.refs.get(rid).is_some_and(|r| r.sig == *b"ACHR")
+                    && !rt.game.is_dead(rid)
+                    && (rt.game.services(rid) & mask) != 0
+            });
+        if has_provider {
+            return Some(edid.to_string());
+        }
+    }
+    None
+}
+
+/// Generically discovers an exterior cell EDID in `LoadOrder` containing a `DOOR`
+/// reference whose base record carries `DOOR_FNAM_OBLIVION_GATE`.
+fn find_oblivion_gate_cell_edid(world: &World) -> Option<String> {
+    let sim = world.get_resource::<SimState>()?;
+    let pw = world.get_resource::<nvf_play::PlayWorld>()?;
+    let lo = pw.0.lo;
+    let is_gate_base = |base: FormId| -> bool {
+        let Some(def) = lo.index.get(&base.0).and_then(|v| v.last()) else {
+            return false;
+        };
+        let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+        if &rec.header.sig != b"DOOR" {
+            return false;
+        }
+        let mut is_gate = false;
+        let _ = rec.visit_subrecords(|sig, data| {
+            if sig == b"FNAM"
+                && data
+                    .first()
+                    .is_some_and(|&f| (f & fnv_game::oblivion_gates::DOOR_FNAM_OBLIVION_GATE) != 0)
+            {
+                is_gate = true;
+            }
+        });
+        is_gate
+    };
+    let mut cell_ids: Vec<FormId> = sim.refs.by_cell.keys().copied().collect();
+    cell_ids.sort_unstable();
+    for cid in cell_ids {
+        if sim.refs.world_of(cid).is_none() {
+            continue;
+        }
+        let Some(edid) = pw
+            .0
+            .index
+            .cells
+            .get(&cid.0)
+            .and_then(|c| c.edid.as_deref())
+            .filter(|e| !e.is_empty())
+        else {
+            continue;
+        };
+        let has_gate = sim
+            .refs
+            .by_cell
+            .get(&cid)
+            .into_iter()
+            .flatten()
+            .any(|&rid| {
+                sim.refs.get(rid).is_some_and(|r| {
+                    sim.world.is_enabled(rid).unwrap_or(true) && is_gate_base(r.base)
+                })
+            });
+        if has_gate {
+            return Some(edid.to_string());
+        }
+    }
+    None
+}
+
 pub(super) fn prepare(world: &mut World, id: &str) {
     use crate::oblivion_test_aid::dispatch_capture;
+    let dynamic_cell = match id {
+        "train" => find_service_cell_edid(world, fnv_game::services::TRAINING)
+            .or_else(|| Some("ChorrolMagesGuild".to_string())),
+        "recharge" => find_service_cell_edid(world, fnv_game::services::RECHARGE)
+            .or_else(|| Some("ChorrolMagesGuild".to_string())),
+        "gate" => find_oblivion_gate_cell_edid(world)
+            .or_else(|| Some("KvatchExterior01".to_string())),
+        _ => None,
+    };
+    if let Some(cell) = dynamic_cell {
+        super::close_all_menus(world);
+        dispatch_capture(world, Capture::Console(format!("coc {cell}")));
+        return;
+    }
     let cell = match id {
         "population_ICMarketDistrict" | "theft" => Some("ICMarketDistrict03"),
         "plaza" => Some("ICMarketDistrict02"),
@@ -113,18 +221,17 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         | "repair_enchanted"
         | "repair_expert"
         | "lock" => Some("WeynonPrioryHouse"),
-        "portrait" | "bribe" => Some("ICMarketDistrictTheMerchantsInn"),
+        "portrait" | "bribe" | "daily" => Some("ICMarketDistrictTheMerchantsInn"),
         "buy" | "sell" => Some("ICMarketDistrictSlashNSmash"),
         "alchemy" | "ingredient_scroll" => Some("ICMarketDistrictTheGildedCarafe"),
-        "enchant" | "recharge" | "spellmake" | "effect_scroll" => {
-            Some("ICMarketDistrictMysticEmporium")
-        }
+        "enchant" | "spellmake" | "effect_scroll" => Some("ICMarketDistrictMysticEmporium"),
         "population_WeynonPrioryExterior"
         | "population_Tamriel"
         | "terrain"
         | "night"
         | "rain"
-        | "audio" => Some("WeynonPrioryExterior"),
+        | "audio"
+        | "travel" => Some("WeynonPrioryExterior"),
         "fire" | "closed" => Some("ImperialDungeon01"),
         "door_collision" => {
             // Preserve the live paired-door cell when already loaded (e.g. `audio`
@@ -141,7 +248,7 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         "walk" | "aim_MISC" | "aim_CONT" | "aim_DOOR" | "aim_NPC_" | "sack" | "grab" => {
             Some("ImperialDungeon01")
         }
-        "draw" | "release" => Some("ImperialDungeon02"),
+        "draw" | "release" | "npc_bow" => Some("ImperialDungeon02"),
         _ => None,
     };
     if let Some(cell) = cell {
@@ -227,6 +334,9 @@ pub(super) struct Survey {
     movement: BTreeMap<FormId, (Vec3, usize)>,
     actors: BTreeMap<FormId, (Vec3, Option<FormId>)>,
     goto_done: bool,
+    daily_subject: Option<(FormId, FormId)>,
+    daily_same_day_repeat: Option<bool>,
+    daily_next_day_eligible: Option<bool>,
 }
 impl Survey {
     pub(super) fn set_paired_state(&mut self, state: PairedDoorState) {
@@ -292,7 +402,7 @@ impl Survey {
         if matches!(id, "closed" | "opened" | "door_collision") {
             let allow_fresh_retry = id == "closed"
                 && self.paired_state == PairedDoorState::Fresh
-                && (1..=12).contains(&tick);
+                && (1..=45).contains(&tick);
             if tick == 1 || allow_fresh_retry {
                 let space_id = world
                     .get_resource::<nvf_play::Location>()
@@ -341,7 +451,7 @@ impl Survey {
                                 }
                             }
                             self.door = Some(d);
-                        } else if id != "closed" || tick >= 12 {
+                        } else if id != "closed" || tick >= 45 {
                             // Failed initial selection after cell settle window:
                             // invalidate immediately so paired follow-up steps cannot pair with
                             // a late-streaming door or drive forward traversal without a subject.
@@ -535,6 +645,185 @@ impl Survey {
                 }
             }
         }
+        if id == "daily" {
+            if tick <= 30 {
+                if let Some(ai) = world.get_resource::<crate::ai::OblivionAiSystemState>() {
+                    if self.daily_subject.is_none() {
+                        for (&aid, npc) in &ai.npcs {
+                            if let Some(&pkg) = npc.completed_daily_packages.iter().next() {
+                                self.daily_subject = Some((aid, pkg));
+                                self.daily_same_day_repeat = Some(false);
+                                break;
+                            }
+                        }
+                    } else if let Some((aid, pkg)) = self.daily_subject {
+                        if let Some(npc) = ai.npcs.get(&aid) {
+                            if npc.authoritative_package_id == Some(pkg)
+                                && !npc.completed_daily_packages.contains(&pkg)
+                            {
+                                self.daily_same_day_repeat = Some(true);
+                            }
+                        }
+                    }
+                }
+            } else if tick == 31 {
+                let next_days = world
+                    .get_resource::<ScriptState>()
+                    .and_then(|s| s.rt.as_ref())
+                    .and_then(|rt| {
+                        let (gid, _) = rt.game.world.forms.global_by_edid("GameDaysPassed")?;
+                        rt.game.world.global(gid).ok()
+                    })
+                    .map_or(2.0, |d| d.floor() + 1.0);
+                crate::oblivion_test_aid::dispatch_capture(
+                    world,
+                    Capture::Console(format!("set GameDaysPassed to {next_days:.2}")),
+                );
+            } else if tick >= 35 {
+                if let Some(ai) = world.get_resource::<crate::ai::OblivionAiSystemState>() {
+                    if let Some((aid, pkg)) = self.daily_subject {
+                        if ai
+                            .npcs
+                            .get(&aid)
+                            .is_some_and(|npc| !npc.completed_daily_packages.contains(&pkg))
+                        {
+                            self.daily_next_day_eligible = Some(true);
+                        }
+                    } else if ai.npcs.values().all(|n| n.completed_daily_packages.is_empty()) {
+                        self.daily_same_day_repeat.get_or_insert(false);
+                        self.daily_next_day_eligible = Some(true);
+                    }
+                }
+            }
+        }
+        if id == "gate" && (tick == 1 || tick == 20 || tick == 40) {
+            let gate_ref = world
+                .get_resource::<SimState>()
+                .zip(world.get_resource::<nvf_play::PlayWorld>())
+                .zip(world.get_resource::<ScriptState>())
+                .and_then(|((sim, pw), script)| {
+                    let rt = script.rt.as_ref()?;
+                    let lo = pw.0.lo;
+                    let feet = Vec3::from(world.get_resource::<Player>()?.feet);
+                    rt.game
+                        .loaded_cells
+                        .iter()
+                        .flat_map(|cell| sim.refs.by_cell.get(cell).into_iter().flatten())
+                        .filter_map(|&rid| {
+                            let r = sim.refs.get(rid)?;
+                            if !rt.game.present(rid) {
+                                return None;
+                            }
+                            let def = lo.index.get(&r.base.0)?.last()?;
+                            let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+                            if &rec.header.sig != b"DOOR" {
+                                return None;
+                            }
+                            let mut is_gate = false;
+                            let _ = rec.visit_subrecords(|sig, data| {
+                                if sig == b"FNAM"
+                                    && data.first().is_some_and(|&f| {
+                                        (f & fnv_game::oblivion_gates::DOOR_FNAM_OBLIVION_GATE) != 0
+                                    })
+                                {
+                                    is_gate = true;
+                                }
+                            });
+                            is_gate.then(|| (feet.distance_squared(r.pos.into()), rid, r.pos))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, rid, pos)| (rid, pos))
+                });
+            if let Some((rid, pos)) = gate_ref {
+                if tick == 1 {
+                    let at = Vec3::from(pos);
+                    crate::oblivion_test_aid::dispatch_capture(
+                        world,
+                        Capture::Goto([at.x, at.y - 90.0, at.z], Some((0.0, 0.0))),
+                    );
+                } else {
+                    if let Some(mut act) =
+                        world.get_resource_mut::<nvf_play::activate::ActivateNext>()
+                    {
+                        act.0 = Some(rid.0);
+                    }
+                }
+            }
+        }
+        if id == "sigil" && (tick == 1 || tick == 20 || tick == 40) {
+            let sigil_ref = world
+                .get_resource::<SimState>()
+                .zip(world.get_resource::<ScriptState>())
+                .and_then(|(sim, script)| {
+                    let rt = script.rt.as_ref()?;
+                    let feet = Vec3::from(world.get_resource::<Player>()?.feet);
+                    rt.game
+                        .loaded_cells
+                        .iter()
+                        .flat_map(|cell| sim.refs.by_cell.get(cell).into_iter().flatten())
+                        .filter_map(|&rid| {
+                            let r = sim.refs.get(rid)?;
+                            if !rt.game.present(rid)
+                                || sim.forms.sig(r.base) != Some(*b"ACTI")
+                            {
+                                return None;
+                            }
+                            let is_sigil = sim.forms.get(r.base).is_some_and(|b| {
+                                b.edid
+                                    .as_deref()
+                                    .is_some_and(|e| e.to_ascii_lowercase().contains("sigilstone"))
+                            });
+                            is_sigil.then(|| (feet.distance_squared(r.pos.into()), rid, r.pos))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, rid, pos)| (rid, pos))
+                });
+            if let Some((rid, pos)) = sigil_ref {
+                if tick == 1 {
+                    let at = Vec3::from(pos);
+                    crate::oblivion_test_aid::dispatch_capture(
+                        world,
+                        Capture::Goto([at.x, at.y - 80.0, at.z], Some((0.0, 0.0))),
+                    );
+                } else {
+                    if let Some(mut act) =
+                        world.get_resource_mut::<nvf_play::activate::ActivateNext>()
+                    {
+                        act.0 = Some(rid.0);
+                    }
+                }
+            }
+        }
+        if id == "population_ImperialDungeon01" && tick == 28 && !self.goto_done {
+            let acre_pos = world
+                .get_resource::<SimState>()
+                .zip(world.get_resource::<ScriptState>())
+                .and_then(|(sim, script)| {
+                    let rt = script.rt.as_ref()?;
+                    let feet = Vec3::from(world.get_resource::<Player>()?.feet);
+                    rt.game
+                        .loaded_cells
+                        .iter()
+                        .flat_map(|cell| sim.refs.by_cell.get(cell).into_iter().flatten())
+                        .filter_map(|&key| {
+                            let r = sim.refs.get(key)?;
+                            if r.sig != *b"ACRE" || rt.game.is_dead(key) || !rt.game.present(key) {
+                                return None;
+                            }
+                            let pos = Vec3::from(sim.world.peek(key).map_or(r.pos, |v| v.pos));
+                            Some((feet.distance_squared(pos), pos))
+                        })
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .map(|(_, pos)| pos)
+                });
+            if let Some(pos) = acre_pos {
+                self.goto_done = true;
+                crate::oblivion_test_aid::dispatch_capture(
+                    world,
+                    Capture::Goto([pos.x, pos.y - 120.0, pos.z], Some((0.0, 0.0))),
+                );
+            }
+        }
         if !id.starts_with("population_") || tick < 8 {
             return;
         }
@@ -693,6 +982,14 @@ impl Survey {
                 put!("cobbles", cobbles);
                 put!("slabs", slabs);
                 put!("drawn", cobbles + slabs > 0);
+            }
+        }
+        if id == "daily" {
+            if let Some(v) = self.daily_same_day_repeat {
+                put!("same_day_repeat", v);
+            }
+            if let Some(v) = self.daily_next_day_eligible {
+                put!("next_day_eligible", v);
             }
         }
         if id == "schedule" {
@@ -1053,7 +1350,7 @@ fn passage(world: &mut World, id: &str, preferred_id: Option<u32>) -> (Option<Pa
         crate::oblivion_test_aid::dispatch_capture(
             world,
             Capture::Goto(
-                [center.x - direction.x * 75., center.y - direction.y * 75., base_z],
+                [center.x - direction.x * 120., center.y - direction.y * 120., base_z],
                 Some((heading, 0.)),
             ),
         );

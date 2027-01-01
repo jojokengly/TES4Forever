@@ -145,31 +145,26 @@ impl Actions {
         }
         if matches!(id, "book" | "scroll") {
             if tick == 1 {
-                let mut opened_book = None;
-                maybe_diagnostic_mutate(
-                    world,
-                    interventions,
-                    id,
-                    "stage_world_book_fixture",
-                    |world| {
-                        opened_book = interactions::live(world, |g| {
-                            // Installed reader fixtures shared with live_submenus.
-                            let book = FormId(if id == "book" { 0x243ec } else { 0xaa084 });
-                            let player = FormId::PLAYER_REF;
-                            let before = g.world.item_count(player, book).ok()?;
-                            let reference = if id == "book" {
-                                let p = g.world.peek(player)?;
-                                Some(g.world.place(book, p.cell, p.pos, [0.; 3], 1).ok()?)
-                            } else {
-                                None
-                            };
-                            g.show_book_menu(book, reference, reference.is_some())
-                                .then_some((book, before))
-                        })
-                        .flatten();
-                    },
-                );
-                self.book = opened_book;
+                let want_scroll = id == "scroll";
+                let min_len = if want_scroll { 1 } else { 401 };
+                let generic_book = world
+                    .get_resource::<nvf_play::PlayWorld>()
+                    .and_then(|pw| super::discover_generic_book(pw.0.lo, want_scroll, min_len, None, false));
+                if let Some(book) = generic_book {
+                    self.book = interactions::live(world, |g| {
+                        let player = FormId::PLAYER_REF;
+                        let before = g.world.item_count(player, book).ok()?;
+                        let reference = if !want_scroll {
+                            let p = g.world.peek(player)?;
+                            Some(g.world.place(book, p.cell, p.pos, [0.; 3], 1).ok()?)
+                        } else {
+                            None
+                        };
+                        g.show_book_menu(book, reference, reference.is_some())
+                            .then_some((book, before))
+                    })
+                    .flatten();
+                }
             }
             if let Some(open) = world
                 .get_resource::<ScriptState>()
@@ -217,8 +212,111 @@ impl Actions {
             }
         }
         if id == "detected" && tick == 1 {
-            if let Some((_npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
-                stage_view(world, npc_pos, 54.0, 0);
+            if let Some((npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
+                let heading = world
+                    .get_resource::<crate::ai::OblivionAiSystemState>()
+                    .and_then(|ai| ai.npcs.get(&npc_id))
+                    .map(|n| n.heading)
+                    .or_else(|| {
+                        world
+                            .get_resource::<SimState>()
+                            .and_then(|s| s.refs.get(npc_id))
+                            .map(|r| r.rot[2])
+                    })
+                    .unwrap_or(0.0);
+                let mut placed = false;
+                if let Some(mut phys) = world.get_resource_mut::<nvf_play::phys::PhysState>() {
+                    for off in [0.0_f32, 0.35, -0.35, 0.7, -0.7, 1.2, -1.2] {
+                        let a = heading + off;
+                        let cand = npc_pos + Vec3::new(a.sin() * 64.0, a.cos() * 64.0, 0.0);
+                        let delta = cand - npc_pos;
+                        let dist = delta.length();
+                        if dist > 4.0
+                            && phys
+                                .ray(
+                                    (npc_pos + Vec3::Z * 54.0).into(),
+                                    (delta / dist).into(),
+                                    dist - 8.0,
+                                    fnv_phys::Filter {
+                                        no_actors: true,
+                                        ..default()
+                                    },
+                                )
+                                .is_none()
+                        {
+                            phys.place_player(cand.into(), 64.0, 150.0);
+                            let feet = phys.prev_feet;
+                            if let Some(mut p) = world.get_resource_mut::<Player>() {
+                                p.feet = feet;
+                                let (yaw, pitch) = nvf_play::dialogue_look::aim(
+                                    p.eye(),
+                                    (npc_pos + Vec3::Z * 54.0).into(),
+                                );
+                                p.heading = yaw;
+                                p.pitch = pitch;
+                            }
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
+                if !placed {
+                    stage_view(world, npc_pos, 54.0, 0);
+                }
+            }
+        }
+        if id == "level" {
+            use fnv_game::oblivion_rpg::OblivionAttribute;
+            use nvf_play::levelup::OblivionLevelUpBtn;
+            let open = world
+                .get_resource::<nvf_play::levelup::LevelUpMenu>()
+                .is_some_and(|m| m.open.is_some());
+            if open {
+                match tick {
+                    4 => {
+                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
+                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Strength))
+                        });
+                    }
+                    8 => {
+                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
+                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Endurance))
+                        });
+                    }
+                    12 => {
+                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
+                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Intelligence))
+                        });
+                    }
+                    16 => {
+                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
+                            matches!(b, OblivionLevelUpBtn::Confirm)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if id == "dlc_DLCSpellTomes" && tick == 1 {
+            use fnv_game::oblivion_dlc::{dlc_mod_index, PLUGIN_SPELL_TOMES};
+            let tome_id = world
+                .get_resource::<ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .and_then(|rt| dlc_mod_index(rt.game.data, PLUGIN_SPELL_TOMES))
+                .and_then(|idx| {
+                    let sim = world.get_resource::<SimState>()?;
+                    let inv = sim.world.peek(FormId::PLAYER_REF)?.inventory.as_ref()?;
+                    inv.groups()
+                        .filter(|&(k, _, c)| {
+                            c > 0 && (k.0 >> 24) as u8 == idx && sim.forms.sig(k) == Some(*b"BOOK")
+                        })
+                        .map(|(k, _, _)| k)
+                        .min()
+                });
+            if let Some(book) = tome_id {
+                interactions::live(world, |g| {
+                    g.equip_events(FormId::PLAYER_REF, book, false);
+                });
             }
         }
         if matches!(id, "greeting" | "portrait") && (4..=24).contains(&tick) {

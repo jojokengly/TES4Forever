@@ -113,6 +113,37 @@ pub(super) fn open(world: &mut World, id: &str) {
                     .map(|cid| (cid, rt.game.services(cid)));
                 select_service_actor(id, dlg, loaded)
             }) else {
+                if id == "recharge" {
+                    // Fallback to direct filled soul gem recharge UI when no RECHARGE-flag
+                    // NPC is loaded in the current cell.
+                    let gem = world
+                        .get_resource::<SimState>()
+                        .zip(world.get_resource::<OblivionMenuCache>())
+                        .and_then(|(sim, cache)| {
+                            let inv = sim
+                                .world
+                                .peek(FormId::PLAYER_REF)
+                                .and_then(|p| p.inventory.as_ref())?;
+                            cache
+                                .magic
+                                .soul_gems
+                                .iter()
+                                .filter(|(&k, g)| {
+                                    g.soul != fnv_game::oblivion_magic::SoulLevel::None
+                                        && inv.count(k) > 0
+                                })
+                                .max_by_key(|(&k, g)| (g.soul as u8, std::cmp::Reverse(k.0)))
+                                .map(|(&k, _)| k)
+                        });
+                    if let Some(soul_gem) = gem {
+                        world.write_message(Open::Recharge {
+                            actor: None,
+                            soul_gem: Some(soul_gem),
+                            name: "Recharge".into(),
+                        });
+                        return;
+                    }
+                }
                 warn!("functional probe: no loaded actor offers required service for {id}");
                 return;
             };
@@ -408,7 +439,23 @@ impl Items {
             ),
             "repair" | "repair_expert" | "repair_enchanted" => {
                 items.extend([fnv_game::oblivion_chargen::MISC_REPAIR_HAMMER; 10]);
-                if let Some(k) = gear(*b"WEAP", id == "repair_enchanted") {
+                let want_enchanted = id == "repair_enchanted";
+                let owned_match = sim
+                    .world
+                    .peek(FormId::PLAYER_REF)
+                    .and_then(|p| p.inventory.as_ref())
+                    .and_then(|inv| {
+                        inv.groups()
+                            .filter(|&(k, _, c)| {
+                                c > 0
+                                    && sim.forms.sig(k) == Some(*b"WEAP")
+                                    && !sim.forms.is_quest_item(k)
+                                    && is_item_enchanted(k, None, lo) == want_enchanted
+                            })
+                            .map(|(k, _, _)| k)
+                            .min()
+                    });
+                if let Some(k) = owned_match.or_else(|| gear(*b"WEAP", want_enchanted)) {
                     items.push(k);
                     self.repair = Some((k, if id == "repair_expert" { 1. } else { 0.5 }));
                 }

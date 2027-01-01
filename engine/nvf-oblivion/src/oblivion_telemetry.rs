@@ -912,10 +912,37 @@ pub fn emit_physics_prop_sample_with_floor_penetration(
 
 // ---- D05: AI Combat Strike -----------------------------------------------------
 
+/// Session-scoped counter of AI unarmed melee punches observed by `emit_ai_combat_strike`,
+/// cleared on `reset_telemetry_observers` so consecutive sessions stay isolated.
+static UNARMED_PUNCH_EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Pure helper computing the minimum 3D Euclidean separation between any pair of loaded
+/// actors where at least one actor is in combat (`None` if fewer than 2 actors or none in combat).
+pub fn compute_min_combat_actor_separation(actors: &[([f32; 3], bool)]) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for i in 0..actors.len() {
+        let (pi, ci) = actors[i];
+        for &(pj, cj) in &actors[(i + 1)..] {
+            if !ci && !cj {
+                continue;
+            }
+            let d = ((pi[0] - pj[0]).powi(2) + (pi[1] - pj[1]).powi(2) + (pi[2] - pj[2]).powi(2))
+                .sqrt();
+            if d.is_finite() {
+                best = Some(best.map_or(d, |b| b.min(d)));
+            }
+        }
+    }
+    best
+}
+
 /// Emit D05 `ai_combat_strike` when an AI actor performs a melee strike.
 pub fn emit_ai_combat_strike(attacker_edid: &str, unarmed: bool) {
     if !is_enabled() {
         return;
+    }
+    if unarmed {
+        UNARMED_PUNCH_EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     emit(
         "ai_combat_strike",
@@ -1255,7 +1282,9 @@ pub fn emit_potion_consume_event(
         "by_hotkey": by_hotkey,
         "consumed": consumed,
         "blocked_by_cap": blocked_by_cap,
+        "refused_at_max_4": blocked_by_cap,
         "active_potion_count": active_potion_count,
+        "active_potions_count": active_potion_count,
         "count_delta": count_delta,
         "hp_delta": hp_delta,
         "mp_delta": mp_delta,
@@ -2156,6 +2185,7 @@ pub fn reset_telemetry_observers(world: &mut bevy::prelude::World) {
         .map_or(0, |r| r.seq);
     TELEMETRY_FT_RESET_SEQ.store(retained_ft_seq, std::sync::atomic::Ordering::Release);
     TELEMETRY_SESSION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    UNARMED_PUNCH_EVENTS.store(0, std::sync::atomic::Ordering::Release);
     if let Ok(mut q) = DRAINED_BLOCKED_BLOWS.lock() {
         q.clear();
     }
@@ -2826,11 +2856,19 @@ fn observe_actors_and_ecology(
             candidates.truncate(64);
 
             let mut actors = Vec::with_capacity(candidates.len());
+            let mut sep_inputs: Vec<([f32; 3], bool)> = Vec::with_capacity(candidates.len());
+            let mut any_sit_eat = false;
             for (_, fid) in candidates {
                 let Some(st) = sim.world.peek(fid) else { continue };
                 let edid = actor_edid_from_load_order(pw.0.lo, st.base.0);
-                let in_combat = rt.game.awareness.get(fid).is_some_and(|a| a.combat_target().is_some())
-                    || ai_state.as_deref().is_some_and(|ai| ai.combatants.contains(&fid));
+                let npc_ai = ai_state.as_deref().and_then(|ai| ai.npcs.get(&fid));
+                let in_combat = rt
+                    .game
+                    .awareness
+                    .get(fid)
+                    .is_some_and(|a| a.combat_target().is_some())
+                    || ai_state.as_deref().is_some_and(|ai| ai.combatants.contains(&fid))
+                    || npc_ai.is_some_and(|n| n.combat_target_player || n.combat_route_active);
                 let eq_weap = sim
                     .world
                     .equipment(fid)
@@ -2844,11 +2882,13 @@ fn observe_actors_and_ecology(
                 let weapon_kind = eq_weap
                     .and_then(|w| crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w))
                     .map_or("Unarmed".to_string(), |(k, ..)| format!("{k:?}"));
-                let pkg_type = ai_state
-                    .as_deref()
-                    .and_then(|ai| ai.npcs.get(&fid))
+                let pkg_type = npc_ai
                     .and_then(|npc| npc.current_package)
                     .map_or_else(|| "None".to_string(), |p| format!("{p:?}"));
+                if matches!(pkg_type.as_str(), "Eat" | "Sit" | "SitEat") {
+                    any_sit_eat = true;
+                }
+                sep_inputs.push((st.pos, in_combat));
                 actors.push(serde_json::json!({
                     "ref_id": format!("{:08X}", fid.0),
                     "edid": edid,
@@ -2866,7 +2906,9 @@ fn observe_actors_and_ecology(
                 if !qst.running && !qst.completed && qst.stages_done.is_empty() {
                     continue;
                 }
-                let stage = qst.stages_done.iter().next_back().copied().unwrap_or(0);
+                let stage = qst
+                    .stage()
+                    .max(qst.stages_done.iter().next_back().copied().unwrap_or(0));
                 let qedid = quest_edid_from_load_order(pw.0.lo, qid.0);
                 let key = if qedid.is_empty() { format!("{:08X}", qid.0) } else { qedid };
                 quest_stages.insert(key, serde_json::json!(stage));
@@ -2878,7 +2920,8 @@ fn observe_actors_and_ecology(
             if let Some(ai) = ai_state.as_deref() {
                 for &door_ref in ai.shop_hours.keys() {
                     if let Some(st) = sim.world.peek(door_ref) {
-                        let in_scope = cur_interior.is_none_or(|ic| st.cell == Some(fnv_sim::FormId(ic)));
+                        let in_scope =
+                            cur_interior.is_none_or(|ic| st.cell == Some(fnv_sim::FormId(ic)));
                         if in_scope {
                             shop_doors_total += 1;
                             let locked = st.lock.as_ref().is_some_and(|l| l.locked);
@@ -2886,21 +2929,38 @@ fn observe_actors_and_ecology(
                                 shop_doors_open += 1;
                             }
                         }
+                    } else if cur_interior.is_none() {
+                        if let Some(r) = sim.refs.get(door_ref) {
+                            let d2 = (r.pos[0] - p_feet[0]).powi(2) + (r.pos[1] - p_feet[1]).powi(2);
+                            if d2 <= 8192.0 * 8192.0 {
+                                shop_doors_total += 1;
+                                let locked = sim.world.lock_of(door_ref).is_some_and(|l| l.locked);
+                                if !locked {
+                                    shop_doors_open += 1;
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            emit(
-                "ai_actor_snapshot",
-                serde_json::json!({
-                    "game_hour": game_hour,
-                    "cell_edid": cell_edid,
-                    "actors": actors,
-                    "quest_stages": quest_stages,
-                    "shop_doors_open": shop_doors_open,
-                    "shop_doors_total": shop_doors_total,
-                }),
-            );
+            let mut snap_payload = serde_json::json!({
+                "game_hour": game_hour,
+                "cell_edid": cell_edid,
+                "actors": actors,
+                "quest_stages": quest_stages,
+                "shop_doors_open": shop_doors_open,
+                "shop_doors_total": shop_doors_total,
+                "sit_eat_active": any_sit_eat,
+            });
+            if let Some(min_sep) = compute_min_combat_actor_separation(&sep_inputs) {
+                snap_payload["min_combat_actor_separation_units"] = serde_json::json!(min_sep);
+            }
+            let unarmed_punches = UNARMED_PUNCH_EVENTS.load(std::sync::atomic::Ordering::Relaxed);
+            if unarmed_punches > 0 || sep_inputs.iter().any(|(_, c)| *c) {
+                snap_payload["unarmed_punch_events"] = serde_json::json!(unarmed_punches);
+            }
+            emit("ai_actor_snapshot", snap_payload);
         }
     }
 
@@ -7261,5 +7321,54 @@ mod tests {
         assert_eq!(blocked_blow_reduction_fraction(f32::NAN, 1.0), None);
         assert!((blocked_blow_reduction_fraction(20.0, 5.0).unwrap() - 0.75).abs() < 1e-5);
         assert!((blocked_blow_reduction_fraction(20.0, 20.0).unwrap() - 0.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn w9_compute_min_combat_actor_separation_and_d09_potion_cap_aliases() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Negative controls: < 2 actors or no combat actors -> None.
+        assert_eq!(compute_min_combat_actor_separation(&[]), None);
+        assert_eq!(
+            compute_min_combat_actor_separation(&[([0.0, 0.0, 0.0], true)]),
+            None
+        );
+        assert_eq!(
+            compute_min_combat_actor_separation(&[
+                ([0.0, 0.0, 0.0], false),
+                ([50.0, 0.0, 0.0], false),
+            ]),
+            None
+        );
+        // Positive control: picks minimum distance involving at least one combat actor.
+        let sep = compute_min_combat_actor_separation(&[
+            ([0.0, 0.0, 0.0], false),
+            ([10.0, 0.0, 0.0], false),
+            ([100.0, 0.0, 0.0], true),
+            ([160.0, 0.0, 0.0], true),
+        ])
+        .expect("combat pair exists");
+        assert!((sep - 60.0).abs() < 1e-4, "expected 60.0, got {sep}");
+
+        // D09 potion_consume_event emits both canonical and alias keys cleanly.
+        let dir = std::env::temp_dir().join(format!("tes4_w9_d09_pot_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("telemetry.jsonl");
+        init(Some(&log_path));
+        UNARMED_PUNCH_EVENTS.store(0, std::sync::atomic::Ordering::Release);
+        emit_ai_combat_strike("SynthAssailant", true);
+        emit_ai_combat_strike("SynthAssailant", false);
+        assert_eq!(
+            UNARMED_PUNCH_EVENTS.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        emit_potion_consume_event("SynthPot", false, false, true, 4, 0, 0.0, 0.0, 0.0, Some(false));
+        disable();
+        let raw = std::fs::read_to_string(&log_path).unwrap();
+        assert!(raw.contains("\"active_potions_count\":4"));
+        assert!(raw.contains("\"refused_at_max_4\":true"));
+        assert!(raw.contains("\"unarmed\":true"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
