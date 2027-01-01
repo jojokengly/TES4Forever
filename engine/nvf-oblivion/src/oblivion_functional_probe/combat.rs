@@ -6,6 +6,59 @@ use crate::oblivion_magic::{
 };
 use fnv_game::oblivion_magic::{MagicSchool, OblivionMagicData, SpellDef};
 
+/// Pre-cast / post-cast active player effect entry used to verify that a cast spell
+/// genuinely added or refreshed its own effect rather than matching an unrelated
+/// pre-existing active effect.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ActiveEffectSnap {
+    pub(super) id: u64,
+    pub(super) source: FormId,
+    pub(super) effect_sig: [u8; 4],
+    pub(super) remaining_secs: f32,
+}
+
+fn snapshot_active_effects(rt: &OblivionMagicRuntime) -> Vec<ActiveEffectSnap> {
+    rt.state
+        .active_effects
+        .iter()
+        .map(|ef| ActiveEffectSnap {
+            id: ef.id,
+            source: ef.source,
+            effect_sig: ef.effect_sig,
+            remaining_secs: ef.remaining_secs,
+        })
+        .collect()
+}
+
+/// Returns `true` iff `after` contains an active effect originating from `cast_spell_id`
+/// (with `remaining_secs > 0.0` and matching `expected_effect_sig` when specified) that
+/// was newly added (new `id` / not present in `before`) OR had its `remaining_secs`
+/// strictly refreshed relative to `before`. Unrelated or unrefreshed pre-existing effects
+/// never qualify.
+pub(super) fn has_newly_applied_or_refreshed_spell_effect(
+    cast_spell_id: FormId,
+    expected_effect_sig: Option<[u8; 4]>,
+    before: &[ActiveEffectSnap],
+    after: &[ActiveEffectSnap],
+) -> bool {
+    after.iter().any(|ef| {
+        if ef.source != cast_spell_id || ef.remaining_secs <= 0.0 {
+            return false;
+        }
+        if let Some(sig) = expected_effect_sig {
+            if ef.effect_sig != sig {
+                return false;
+            }
+        }
+        match before.iter().find(|prev| {
+            prev.id == ef.id && prev.source == ef.source && prev.effect_sig == ef.effect_sig
+        }) {
+            None => true,
+            Some(prev) => ef.remaining_secs > prev.remaining_secs,
+        }
+    })
+}
+
 /// Collects all spells known to the player across all three authoritative sources
 /// (`known_spells`, `extra[PLAYER_REF].spells`, and `data.actors[PLAYER_BASE].spells`),
 /// matching `oblivion_magic_render::collect_player_known_spells`.
@@ -818,6 +871,9 @@ pub(super) fn results(
             if let Some(mp) = cur_mp {
                 r.pre_cast_mp = Some(r.pre_cast_mp.map_or(mp, |prev| prev.max(mp)));
             }
+            if let Some(rt) = magic_rt.as_deref() {
+                r.before_active_effects = Some(snapshot_active_effects(rt));
+            }
         }
         for e in casts.read().filter(|e| e.caster == FormId::PLAYER_REF) {
             r.step_fields
@@ -850,12 +906,18 @@ pub(super) fn results(
             }
             let effect_applied = (e.outcome.effective_magnitude > 0. && e.outcome.kind.is_some())
                 || (e.target == FormId::PLAYER_REF
-                    && magic_rt.as_deref().is_some_and(|rt| {
-                        rt.state
-                            .active_effects
-                            .iter()
-                            .any(|ef| ef.remaining_secs > 0.0)
-                    }));
+                    && r.before_active_effects
+                        .as_deref()
+                        .zip(magic_rt.as_deref())
+                        .is_some_and(|(before, rt)| {
+                            let after = snapshot_active_effects(rt);
+                            has_newly_applied_or_refreshed_spell_effect(
+                                e.spell_id,
+                                Some(e.effect_sig),
+                                before,
+                                &after,
+                            )
+                        }));
             let already_altered = r
                 .step_fields
                 .get("altered")
@@ -1727,4 +1789,98 @@ fn w10_bow_setup_selects_carried_ammo_without_world_equip() {
         assert_eq!(combat.ammo.as_ref().map(|a| a.count), Some(10));
     })
     .expect("live TES4 runtime");
+}
+
+#[cfg(test)]
+#[test]
+fn w10_r2_alteration_rejects_preexisting_unrelated_effect_and_accepts_newly_applied_spell_effect() {
+    let target_spell = FormId(0x000A_97A7);
+    let unrelated_spell = FormId(0x000A_1111);
+    let other_alt_spell = FormId(0x000A_2222);
+
+    let preexisting = vec![
+        ActiveEffectSnap {
+            id: 1,
+            source: unrelated_spell,
+            effect_sig: *b"REHE",
+            remaining_secs: 30.0,
+        },
+        ActiveEffectSnap {
+            id: 2,
+            source: other_alt_spell,
+            effect_sig: *b"SHLD",
+            remaining_secs: 25.0,
+        },
+    ];
+
+    // Negative control 1: pre-existing unrelated effect (remaining > 0) + no new effect
+    // from target_spell MUST return false.
+    assert!(
+        !has_newly_applied_or_refreshed_spell_effect(
+            target_spell,
+            Some(*b"SHLD"),
+            &preexisting,
+            &preexisting,
+        ),
+        "pre-existing unrelated effect must never satisfy altered=true"
+    );
+
+    // Negative control 2: pre-existing Alteration effect from a different spell (even with
+    // matching SHLD sig) or an unrefreshed same-spell effect ticking down MUST return false.
+    let same_spell_before = vec![ActiveEffectSnap {
+        id: 7,
+        source: target_spell,
+        effect_sig: *b"SHLD",
+        remaining_secs: 20.0,
+    }];
+    let same_spell_ticked_down = vec![ActiveEffectSnap {
+        id: 7,
+        source: target_spell,
+        effect_sig: *b"SHLD",
+        remaining_secs: 19.5,
+    }];
+    assert!(
+        !has_newly_applied_or_refreshed_spell_effect(
+            target_spell,
+            Some(*b"SHLD"),
+            &same_spell_before,
+            &same_spell_ticked_down,
+        ),
+        "unrefreshed pre-existing effect ticking down must not satisfy altered=true"
+    );
+
+    // Positive control A: newly applied active effect matching target_spell + SHLD -> true.
+    let mut after_new = preexisting.clone();
+    after_new.push(ActiveEffectSnap {
+        id: 3,
+        source: target_spell,
+        effect_sig: *b"SHLD",
+        remaining_secs: 30.0,
+    });
+    assert!(
+        has_newly_applied_or_refreshed_spell_effect(
+            target_spell,
+            Some(*b"SHLD"),
+            &preexisting,
+            &after_new,
+        ),
+        "newly applied effect from cast Alteration spell must return true"
+    );
+
+    // Positive control B: refreshing remaining_secs on existing target_spell effect -> true.
+    let same_spell_refreshed = vec![ActiveEffectSnap {
+        id: 7,
+        source: target_spell,
+        effect_sig: *b"SHLD",
+        remaining_secs: 30.0,
+    }];
+    assert!(
+        has_newly_applied_or_refreshed_spell_effect(
+            target_spell,
+            Some(*b"SHLD"),
+            &same_spell_before,
+            &same_spell_refreshed,
+        ),
+        "refreshed duration on cast Alteration spell effect must return true"
+    );
 }

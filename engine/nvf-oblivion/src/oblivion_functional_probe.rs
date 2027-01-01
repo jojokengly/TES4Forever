@@ -183,6 +183,9 @@ struct ProbeRunner {
     sword_setup_error: Option<String>,
     pre_cast_mp: Option<f64>,
     observed_magicka_spent: Option<f64>,
+    before_active_effects: Option<Vec<combat::ActiveEffectSnap>>,
+    selected_travel_dest: Option<receipts::SelectedTravelDestination>,
+    travel_baseline_seq: u64,
     screenshot_wait_frames: u16,
     pending_receipt: Arc<Mutex<Option<CapturedPngReceipt>>>,
 }
@@ -227,6 +230,9 @@ impl ProbeRunner {
             sword_setup_error: None,
             pre_cast_mp: None,
             observed_magicka_spent: None,
+            before_active_effects: None,
+            selected_travel_dest: None,
+            travel_baseline_seq: 0,
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
@@ -2642,6 +2648,12 @@ fn step_probe_world(world: &mut World) {
             runner.sword_setup_error = None;
             runner.pre_cast_mp = None;
             runner.observed_magicka_spent = None;
+            runner.before_active_effects = None;
+            runner.selected_travel_dest = None;
+            runner.travel_baseline_seq = world
+                .get_resource::<nvf_play::pipboy::data::travel::Pending>()
+                .and_then(|p| p.last_completed())
+                .map_or(0, |r| r.seq);
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
                 let prov = provision_step_prerequisites(
@@ -2920,12 +2932,13 @@ fn step_probe_world(world: &mut World) {
                 let player_feet = world
                     .get_resource::<nvf_play::player::Player>()
                     .map(|p| Vec3::from(p.feet));
-                let distant_pin = world
+                let chosen_pin = world
                     .get_resource::<nvf_play::sim::SimState>()
                     .zip(player_feet)
                     .and_then(|(sim, feet)| {
                         pin_forms
-                            .into_iter()
+                            .iter()
+                            .copied()
                             .filter_map(|fid| {
                                 let r = sim.refs.get(FormId(fid))?;
                                 let dist = feet.distance(Vec3::from(r.pos));
@@ -2933,20 +2946,35 @@ fn step_probe_world(world: &mut World) {
                             })
                             .max_by(|a, b| a.0.total_cmp(&b.0))
                             .map(|(_, fid)| fid)
-                    });
-                let clicked = if let Some(target_fid) = distant_pin {
-                    services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
-                        world,
-                        |p| p.form == Some(target_fid),
-                    )
-                } else {
-                    false
-                };
-                if !clicked {
-                    services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
-                        world,
-                        |_| true,
-                    );
+                    })
+                    .or_else(|| pin_forms.first().copied());
+                if let Some(target_fid) = chosen_pin {
+                    let clicked = services::button::<
+                        crate::oblivion_menu::journal_map::FastTravelPinButton,
+                    >(world, |p| p.form == Some(target_fid));
+                    if clicked {
+                        runner.selected_travel_dest = world
+                            .get_resource::<nvf_play::sim::SimState>()
+                            .and_then(|sim| {
+                                let marker = sim.refs.get(FormId(target_fid))?;
+                                let arrival = marker
+                                    .linked
+                                    .and_then(|lid| sim.refs.get(lid))
+                                    .unwrap_or(marker);
+                                let dest_cell = arrival.cell.map(|c| c.0);
+                                let dest_world = arrival
+                                    .cell
+                                    .and_then(|c| sim.refs.world_of(c))
+                                    .map(|w| w.0);
+                                Some(receipts::SelectedTravelDestination {
+                                    marker_ref: FormId(target_fid),
+                                    dest_cell,
+                                    dest_world,
+                                    dest_feet: arrival.pos,
+                                    baseline_seq: runner.travel_baseline_seq,
+                                })
+                            });
+                    }
                 }
             }
             if step_id == "travel" && runner.ticks == 16 {
@@ -3327,6 +3355,16 @@ fn step_probe_world(world: &mut World) {
             runner
                 .before
                 .deltas(&now, &step_id, &mut runner.step_fields);
+            if step_id == "travel" {
+                let completed = world
+                    .get_resource::<nvf_play::pipboy::data::travel::Pending>()
+                    .and_then(|p| p.last_completed());
+                let arrived = receipts::travel_arrival_confirmed(
+                    runner.selected_travel_dest.as_ref(),
+                    completed,
+                );
+                runner.step_fields.insert("arrived".into(), json!(arrived));
+            }
             if step_id.starts_with("cast_") {
                 if let Some(delta) = receipts::effective_cast_magicka_delta(
                     runner.observed_magicka_spent,

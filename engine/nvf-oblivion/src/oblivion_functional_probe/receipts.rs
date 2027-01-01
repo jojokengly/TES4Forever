@@ -49,6 +49,46 @@ fn monotonic_calendar_hours(c: fnv_sim::clock::Calendar) -> f64 {
     days as f64 * 24.0 + f64::from(c.hour)
 }
 
+/// Captured destination identity and baseline completion sequence for the `travel` step.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SelectedTravelDestination {
+    pub(super) marker_ref: FormId,
+    pub(super) dest_cell: Option<u32>,
+    pub(super) dest_world: Option<u32>,
+    pub(super) dest_feet: [f32; 3],
+    pub(super) baseline_seq: u64,
+}
+
+/// Returns `true` iff a NEW `FastTravelArrivalRecord` completed strictly after
+/// `selected.baseline_seq` AND its destination matches `selected` (matching worldspace,
+/// cell, and arrival coordinates within 256u — never substituting raw player displacement).
+pub(super) fn travel_arrival_confirmed(
+    selected: Option<&SelectedTravelDestination>,
+    completed: Option<&nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
+) -> bool {
+    let (Some(sel), Some(rec)) = (selected, completed) else {
+        return false;
+    };
+    if rec.seq <= sel.baseline_seq {
+        return false;
+    }
+    if let (Some(want_world), Some(got_world)) = (sel.dest_world, rec.dest_world) {
+        if want_world != got_world {
+            return false;
+        }
+    }
+    if let (Some(want_cell), Some(got_cell)) = (sel.dest_cell, rec.dest_cell) {
+        if want_cell != got_cell {
+            return false;
+        }
+    } else if sel.dest_cell.is_some() != rec.dest_cell.is_some() {
+        return false;
+    }
+    let dx = rec.dest_feet[0] - sel.dest_feet[0];
+    let dy = rec.dest_feet[1] - sel.dest_feet[1];
+    dx.hypot(dy) <= 256.0
+}
+
 /// Computes the observed `magicka_delta` for `cast_*` steps: when the cast-tick observer
 /// recorded a genuine magicka spend (`observed_magicka_spent > 0.0`) before passive
 /// Willpower regeneration refilled magicka, preserve `-observed_magicka_spent`; otherwise
@@ -228,12 +268,6 @@ impl Sample {
                         .into(),
                         json!(((b - a) * 1000.).round() / 1000.),
                     );
-                }
-                if id == "travel" {
-                    if let Some((a, b)) = self.feet.zip(now.feet) {
-                        let moved = Vec3::from(b).distance(Vec3::from(a));
-                        out.insert("arrived".into(), json!(moved > 500.0));
-                    }
                 }
             }
             "npc_bow" => {
@@ -1230,4 +1264,92 @@ fn w10_magicka_delta_captures_cast_cost_before_regen() {
     assert_eq!(uncast, Some(0.0));
     let zero_spend = effective_cast_magicka_delta(Some(0.0), Some(100.0), Some(100.0));
     assert_eq!(zero_spend, Some(0.0));
+}
+
+#[cfg(test)]
+#[test]
+fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_movement_or_wrong_dest() {
+    use nvf_play::pipboy::data::travel::FastTravelArrivalRecord;
+
+    let selected = SelectedTravelDestination {
+        marker_ref: FormId(0x0010_0050),
+        dest_cell: Some(0x0000_9901),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        baseline_seq: 4,
+    };
+
+    // Negative control 1: unrelated 2000u player movement with NO new fast-travel completion
+    // (None or stale seq <= baseline_seq) MUST return false (and Sample::deltas must NOT
+    // synthesize `arrived` from displacement!).
+    assert!(
+        !travel_arrival_confirmed(Some(&selected), None),
+        "missing fast-travel completion must never report arrived=true"
+    );
+    let stale_completion = FastTravelArrivalRecord {
+        seq: 4,
+        dest_cell: Some(0x0000_9901),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        observed_hours_advanced: Some(1.0),
+    };
+    assert!(
+        !travel_arrival_confirmed(Some(&selected), Some(&stale_completion)),
+        "stale completion seq <= baseline_seq must return false"
+    );
+    let before = Sample {
+        feet: Some([0.0, 0.0, 0.0]),
+        hours: Some(10.0),
+        ..default()
+    };
+    let after = Sample {
+        feet: Some([2000.0, 0.0, 0.0]),
+        hours: Some(10.0),
+        ..default()
+    };
+    let mut delta_out = Map::new();
+    before.deltas(&after, "travel", &mut delta_out);
+    assert!(
+        !delta_out.contains_key("arrived"),
+        "Sample::deltas must never infer travel arrival from raw displacement"
+    );
+
+    // Negative control 2: new completion to a WRONG destination (different cell or far pos)
+    // MUST return false.
+    let wrong_cell = FastTravelArrivalRecord {
+        seq: 5,
+        dest_cell: Some(0x0000_9999),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        observed_hours_advanced: Some(2.0),
+    };
+    assert!(
+        !travel_arrival_confirmed(Some(&selected), Some(&wrong_cell)),
+        "completion to a wrong destination cell must return false"
+    );
+    let wrong_coords = FastTravelArrivalRecord {
+        seq: 5,
+        dest_cell: Some(0x0000_9901),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [1200.0, 0.0, 10.0],
+        observed_hours_advanced: Some(2.0),
+    };
+    assert!(
+        !travel_arrival_confirmed(Some(&selected), Some(&wrong_coords)),
+        "completion far from selected destination coordinates must return false"
+    );
+
+    // Positive control: nearby valid destination only 150.0u away (< 500u!) WITH a confirmed
+    // new completion matching selected destination MUST return true.
+    let valid_nearby = FastTravelArrivalRecord {
+        seq: 5,
+        dest_cell: Some(0x0000_9901),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        observed_hours_advanced: Some(0.25),
+    };
+    assert!(
+        travel_arrival_confirmed(Some(&selected), Some(&valid_nearby)),
+        "nearby (<500u) destination with matching new fast-travel completion must return true"
+    );
 }
