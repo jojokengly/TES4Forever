@@ -142,6 +142,8 @@ enum StepStage {
 }
 
 /// Active functional probe driver resource (only inserted when `NVF_PLAY_TEST_FUNCTIONS` is set).
+const MAX_FIXTURE_RESTORE_RETRIES: u16 = 60;
+
 #[derive(Resource)]
 struct ProbeRunner {
     request: ProofRequest,
@@ -173,8 +175,12 @@ struct ProbeRunner {
     prepared_book: Option<(FormId, Option<FormId>, i32)>,
     wait_menu_was_open: bool,
     fixture_restore: FixtureRestoreSnapshot,
+    restore_retry_frames: u16,
+    restore_failed_fatal: Option<&'static str>,
     bow_setup_ready: bool,
     bow_setup_error: Option<String>,
+    sword_setup_ready: bool,
+    sword_setup_error: Option<String>,
     screenshot_wait_frames: u16,
     pending_receipt: Arc<Mutex<Option<CapturedPngReceipt>>>,
 }
@@ -211,8 +217,12 @@ impl ProbeRunner {
             prepared_book: None,
             wait_menu_was_open: false,
             fixture_restore: FixtureRestoreSnapshot::default(),
+            restore_retry_frames: 0,
+            restore_failed_fatal: None,
             bow_setup_ready: true,
             bow_setup_error: None,
+            sword_setup_ready: true,
+            sword_setup_error: None,
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
@@ -2493,6 +2503,30 @@ fn step_probe_world(world: &mut World) {
     let step_id = runner.request.steps[runner.cursor].id.clone();
     match runner.stage {
         StepStage::Prepare => {
+            if !runner.fixture_restore.is_empty() {
+                match restore_fixture_overrides(world, &mut runner.fixture_restore) {
+                    Ok(_) => {
+                        runner.restore_retry_frames = 0;
+                    }
+                    Err(reason) => {
+                        runner.restore_retry_frames =
+                            runner.restore_retry_frames.saturating_add(1);
+                        warn!(
+                            "functional probe: blocking start of '{step_id}' until fixture restore succeeds (attempt {}/{MAX_FIXTURE_RESTORE_RETRIES}: {reason})",
+                            runner.restore_retry_frames
+                        );
+                        if runner.restore_retry_frames >= MAX_FIXTURE_RESTORE_RETRIES {
+                            error!(
+                                "functional probe: aborting run at '{step_id}' — fixture restore failed after {MAX_FIXTURE_RESTORE_RETRIES} frames ({reason})"
+                            );
+                            runner.restore_failed_fatal = Some(reason);
+                            runner.cursor = runner.request.steps.len();
+                        }
+                        world.insert_resource(runner);
+                        return;
+                    }
+                }
+            }
             runner.baseline_feet = world
                 .get_resource::<nvf_play::player::Player>()
                 .map(|p| p.feet);
@@ -2504,9 +2538,6 @@ fn step_probe_world(world: &mut World) {
                 .map(|l| l.interior.unwrap_or(l.world));
             runner.prepare_paired_door(&step_id, space_id);
             runner.items.restore(world);
-            if let Err(reason) = restore_fixture_overrides(world, &mut runner.fixture_restore) {
-                warn!("functional probe: deferred fixture restore before {step_id} ({reason})");
-            }
             runner.items = default();
             runner.play = default();
             runner.save_issued = false;
@@ -2516,6 +2547,8 @@ fn step_probe_world(world: &mut World) {
             runner.wait_menu_was_open = false;
             runner.bow_setup_ready = true;
             runner.bow_setup_error = None;
+            runner.sword_setup_ready = true;
+            runner.sword_setup_error = None;
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
                 let prov = provision_step_prerequisites(
@@ -2531,16 +2564,30 @@ fn step_probe_world(world: &mut World) {
                     .prepare(world, &step_id, &mut runner.interventions);
                 services::open(world, &step_id);
                 if let Some(err) = combat::prepare(world, &step_id, &mut runner.interventions) {
-                    runner.bow_setup_ready = false;
-                    runner.bow_setup_error = Some(err.clone());
-                    runner
-                        .step_fields
-                        .insert("bow_setup_ready".into(), json!(false));
-                    runner.step_fields.insert("error".into(), json!(err));
+                    if matches!(step_id.as_str(), "sword" | "melee") {
+                        runner.sword_setup_ready = false;
+                        runner.sword_setup_error = Some(err.clone());
+                        runner
+                            .step_fields
+                            .insert("sword_setup_ready".into(), json!(false));
+                        runner.step_fields.insert("sword".into(), json!(false));
+                        runner.step_fields.insert("error".into(), json!(err));
+                    } else {
+                        runner.bow_setup_ready = false;
+                        runner.bow_setup_error = Some(err.clone());
+                        runner
+                            .step_fields
+                            .insert("bow_setup_ready".into(), json!(false));
+                        runner.step_fields.insert("error".into(), json!(err));
+                    }
                 } else if matches!(step_id.as_str(), "draw" | "release") {
                     runner
                         .step_fields
                         .insert("bow_setup_ready".into(), json!(true));
+                } else if matches!(step_id.as_str(), "sword" | "melee") {
+                    runner
+                        .step_fields
+                        .insert("sword_setup_ready".into(), json!(true));
                 }
             }
             if step_id.starts_with("opt_") || step_id == "display_confirm" {
@@ -3101,7 +3148,18 @@ fn step_probe_world(world: &mut World) {
                     );
                 }
             }
-            if runner.interaction.drive(
+            if step_id == "melee" && !runner.sword_setup_ready {
+                runner
+                    .step_fields
+                    .insert("sword_setup_ready".into(), json!(false));
+                runner.step_fields.insert("sword".into(), json!(false));
+                runner.step_fields.insert("hit".into(), json!(false));
+                runner.step_fields.insert("hp_delta".into(), json!(0.0));
+                if let Some(err) = runner.sword_setup_error.clone() {
+                    runner.step_fields.insert("error".into(), json!(err));
+                }
+                runner.stage = StepStage::Observe;
+            } else if runner.interaction.drive(
                 world,
                 &step_id,
                 &mut runner.step_fields,
@@ -3113,6 +3171,19 @@ fn step_probe_world(world: &mut World) {
             }
         }
         StepStage::Observe => {
+            if matches!(step_id.as_str(), "sword" | "melee") && !runner.sword_setup_ready {
+                runner
+                    .step_fields
+                    .insert("sword_setup_ready".into(), json!(false));
+                runner.step_fields.insert("sword".into(), json!(false));
+                if step_id == "melee" {
+                    runner.step_fields.insert("hit".into(), json!(false));
+                    runner.step_fields.insert("hp_delta".into(), json!(0.0));
+                }
+                if let Some(err) = runner.sword_setup_error.clone() {
+                    runner.step_fields.insert("error".into(), json!(err));
+                }
+            }
             if runner.fixture_provisioned {
                 runner
                     .step_fields
@@ -4695,4 +4766,149 @@ fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_ret
     .expect("live TES4 runtime to verify restored fields");
     // Subsequent call on empty snapshot is a clean no-op Ok(false).
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(false));
+}
+
+#[test]
+fn w9_r4_failed_restore_blocks_next_prepare_until_runtime_returns_and_bounds_persistent_failure() {
+    use crate::test_fixtures::base;
+    use fnv_game::oblivion_rpg::{OblivionCharacterState, OblivionSkill};
+    use fnv_sim::forms::{ActorBase, BaseData};
+
+    let make_world = || {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.bases.insert(
+            FormId::PLAYER_BASE,
+            base(
+                FormId::PLAYER_BASE.0,
+                Some("Hero"),
+                BaseData::Actor(ActorBase {
+                    entries: Vec::new(),
+                    attributes: None,
+                }),
+            ),
+        );
+        let forms: &'static fnv_sim::forms::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::refs::RefTable =
+            Box::leak(Box::new(fnv_sim::refs::RefTable::default()));
+        let mut world = World::new();
+        world.init_resource::<nvf_play::console::ConsoleAid>();
+        world.insert_resource(nvf_play::sim::SimState {
+            forms,
+            refs,
+            world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+        });
+        world
+    };
+
+    // (1) Two-step runner: Step 0 (`repair_expert`) ended with pending Armorer restore (15 -> 75),
+    //     cursor is at Step 1 (`walk`) in Prepare, and ScriptState is temporarily missing.
+    //     Prepare must NOT advance to Drive or start Step 1 until ScriptState returns and restores 15.
+    let mut world = make_world();
+    let mut runner = ProbeRunner::new(ProofRequest {
+        version: 1,
+        run: "w9_r4".into(),
+        phase: "story".into(),
+        steps: vec![
+            ProofStep {
+                id: "repair_expert".into(),
+                action: "repair_expert".into(),
+                after: None,
+            },
+            ProofStep {
+                id: "walk".into(),
+                action: "walk".into(),
+                after: None,
+            },
+        ],
+    });
+    runner.cursor = 1;
+    runner.stage = StepStage::Prepare;
+    runner.fixture_restore.record_skill(OblivionSkill::Armorer, 15);
+    world.insert_resource(runner);
+
+    for attempt in 1..=3u16 {
+        step_probe_world(&mut world);
+        let r = world.resource::<ProbeRunner>();
+        assert_eq!(r.cursor, 1, "blocked Prepare must stay on step 1");
+        assert_eq!(
+            r.stage,
+            StepStage::Prepare,
+            "failed restore must prevent step 1 from leaving Prepare"
+        );
+        assert_eq!(r.restore_retry_frames, attempt);
+        assert!(!r.fixture_restore.is_empty());
+        assert!(r.restore_failed_fatal.is_none());
+    }
+
+    // Re-insert live TES4 ScriptState with polluted Armorer=75: next tick restores 15 and only then starts step 1.
+    let mut ss = minimal_tes4_script_state();
+    {
+        let mut ch = OblivionCharacterState::default();
+        ch.skills[OblivionSkill::Armorer.index()] = 75;
+        ss.rt.as_mut().expect("live TES4 runtime").game.player.oblivion = Some(ch);
+    }
+    world.insert_resource(ss);
+    step_probe_world(&mut world);
+    {
+        let r = world.resource::<ProbeRunner>();
+        assert!(r.fixture_restore.is_empty(), "snapshot must clear once restored");
+        assert_eq!(r.restore_retry_frames, 0);
+        assert!(r.restore_failed_fatal.is_none());
+        assert_ne!(
+            r.stage,
+            StepStage::Prepare,
+            "step 1 must proceed out of Prepare only after restore succeeds"
+        );
+    }
+    interactions::live(&mut world, |g| {
+        assert_eq!(
+            g.player.oblivion.as_ref().unwrap().skill(OblivionSkill::Armorer),
+            15,
+            "Armorer must be restored to 15 before step 1 begins"
+        );
+    })
+    .expect("live TES4 runtime after restore");
+
+    // (2) Persistent failure across MAX_FIXTURE_RESTORE_RETRIES frames terminates unsuccessfully
+    //     without ever advancing step 1 into Drive.
+    let mut bad_world = make_world();
+    let mut bad_runner = ProbeRunner::new(ProofRequest {
+        version: 1,
+        run: "w9_r4_bound".into(),
+        phase: "story".into(),
+        steps: vec![
+            ProofStep {
+                id: "repair_expert".into(),
+                action: "repair_expert".into(),
+                after: None,
+            },
+            ProofStep {
+                id: "walk".into(),
+                action: "walk".into(),
+                after: None,
+            },
+        ],
+    });
+    bad_runner.cursor = 1;
+    bad_runner.stage = StepStage::Prepare;
+    bad_runner.fixture_restore.record_skill(OblivionSkill::Armorer, 15);
+    bad_world.insert_resource(bad_runner);
+    for _ in 0..MAX_FIXTURE_RESTORE_RETRIES {
+        step_probe_world(&mut bad_world);
+    }
+    let r = bad_world.resource::<ProbeRunner>();
+    assert!(
+        r.restore_failed_fatal.is_some(),
+        "persistent restore failure must terminate with explicit fatal error"
+    );
+    assert_eq!(
+        r.cursor,
+        r.request.steps.len(),
+        "fatal restore failure must end the probe without running step 1"
+    );
+    assert_eq!(
+        r.stage,
+        StepStage::Prepare,
+        "step 1 must never enter Drive under persistent restore failure"
+    );
 }

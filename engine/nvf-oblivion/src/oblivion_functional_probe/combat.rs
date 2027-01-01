@@ -82,6 +82,84 @@ fn select_owned_blade_1h(
         .map(|&(k, _)| (k, false))
 }
 
+/// Unequips any non-`Blade1H` weapons, equips and verifies a usable `Blade1H` via the real
+/// `fnv_sim::World` equip/unequip consumers, and fails closed if any equip/unequip fails or
+/// no usable `Blade1H` is actually equipped afterward (preventing broken blades or lingering
+/// bows/axes/2H blades from reaching `sword` or `melee` execution).
+pub(super) fn equip_and_verify_blade_1h(
+    world: &mut fnv_sim::World,
+    is_blade_1h: impl Fn(FormId) -> bool,
+) -> Result<FormId, String> {
+    let player = FormId::PLAYER_REF;
+    let read_owned = |w: &fnv_sim::World| -> Vec<(FormId, bool)> {
+        w.peek(player)
+            .and_then(|r| r.inventory.as_ref())
+            .map(|inv| {
+                inv.groups()
+                    .filter(|(_, _, c)| *c > 0)
+                    .map(|(k, ex, _)| (k, ex.equipped))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let owned = read_owned(world);
+    let mut errors: Vec<String> = Vec::new();
+    for &(k, eq) in &owned {
+        if eq && world.forms.sig(k) == Some(*b"WEAP") && !is_blade_1h(k) {
+            if let Err(err) = world.unequip(player, k) {
+                errors.push(format!("unequip {:08X}: {err:?}", k.0));
+            }
+        }
+    }
+    let already_equipped = select_owned_blade_1h(&owned, &is_blade_1h)
+        .filter(|(_, eq)| *eq)
+        .map(|(k, _)| k);
+    if already_equipped.is_none() {
+        let candidates: Vec<FormId> = owned
+            .iter()
+            .filter(|(k, eq)| !*eq && is_blade_1h(*k))
+            .map(|(k, _)| *k)
+            .collect();
+        for blade in candidates {
+            match world.equip(player, blade) {
+                Ok(_) => break,
+                Err(err) => errors.push(format!("equip {:08X}: {err:?}", blade.0)),
+            }
+        }
+    }
+    let verified = read_owned(world);
+    let lingering_non_blade = verified
+        .iter()
+        .find(|(k, eq)| *eq && world.forms.sig(*k) == Some(*b"WEAP") && !is_blade_1h(*k))
+        .map(|(k, _)| *k);
+    let equipped_blade = verified
+        .iter()
+        .find(|(k, eq)| *eq && is_blade_1h(*k))
+        .map(|(k, _)| *k);
+    if let Some(non_blade) = lingering_non_blade {
+        return Err(format!(
+            "sword setup failed: non-Blade1H weapon {:08X} remained equipped ({})",
+            non_blade.0,
+            if errors.is_empty() {
+                "unequip did not take effect".to_string()
+            } else {
+                errors.join("; ")
+            }
+        ));
+    }
+    match equipped_blade {
+        Some(blade) => Ok(blade),
+        None => Err(format!(
+            "sword setup failed: unavailable_prerequisite: no usable Blade1H equipped{}",
+            if errors.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", errors.join("; "))
+            }
+        )),
+    }
+}
+
 /// Ensures the player can honestly execute the requested school cast through the
 /// real `live_cast_and_summon_hotkeys` -> `cast_oblivion_spell` pipeline:
 /// - closes any open menus so `PlayState::Playing` and `world_unheld` are true;
@@ -120,15 +198,24 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 });
             },
         );
-        // In default zero-bypass mode, strictly select and equip a qualifying 1H blade
+        // In default zero-bypass mode, strictly select, equip, and verify a usable 1H blade
         // (`OblivionWeaponKind::Blade1H`) and shield the player ALREADY owns in inventory
-        // via the real `GameWorld::equip` consumer — never retaining or equipping a bow,
-        // axe, or 2H blade as a sword.
+        // via the real `GameWorld::equip` / `unequip` consumers — failing closed if a broken
+        // blade is rejected or a non-Blade1H weapon cannot be unequipped.
         let lo = world
             .get_resource::<nvf_play::PlayWorld>()
             .map(|pw| pw.0.lo);
-        super::interactions::live(world, |g| {
+        let sword_setup_result: Result<FormId, String> = super::interactions::live(world, |g| {
             let player = FormId::PLAYER_REF;
+            let is_blade_1h = |k: FormId| {
+                lo.is_some_and(|lo| {
+                    matches!(
+                        crate::oblivion_combat::decode_tes4_weapon(lo, k),
+                        Some((fnv_combat::oblivion::OblivionWeaponKind::Blade1H, ..))
+                    )
+                })
+            };
+            let blade = equip_and_verify_blade_1h(&mut g.world, is_blade_1h)?;
             let owned: Vec<(FormId, bool)> = g
                 .world
                 .peek(player)
@@ -140,27 +227,6 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                         .collect()
                 })
                 .unwrap_or_default();
-            let is_blade_1h = |k: FormId| {
-                lo.is_some_and(|lo| {
-                    matches!(
-                        crate::oblivion_combat::decode_tes4_weapon(lo, k),
-                        Some((fnv_combat::oblivion::OblivionWeaponKind::Blade1H, ..))
-                    )
-                })
-            };
-            match select_owned_blade_1h(&owned, is_blade_1h) {
-                Some((blade, false)) => {
-                    let _ = g.world.equip(player, blade);
-                }
-                Some((_, true)) => {}
-                None => {
-                    for &(k, eq) in &owned {
-                        if eq && g.world.forms.sig(k) == Some(*b"WEAP") {
-                            let _ = g.world.unequip(player, k);
-                        }
-                    }
-                }
-            }
             let is_shield = |k: FormId| {
                 g.world.forms.item(k).is_some_and(|item| {
                     item.kind == fnv_sim::forms::ItemKind::Armor
@@ -170,15 +236,27 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             let has_equipped_shield = owned.iter().any(|(k, eq)| *eq && is_shield(*k));
             if !has_equipped_shield {
                 if let Some((shield, _)) = owned.iter().find(|(k, _)| is_shield(*k)) {
-                    let _ = g.world.equip(player, *shield);
+                    if let Err(err) = g.world.equip(player, *shield) {
+                        warn!("functional probe: {id} shield equip {:08X} failed: {err:?}", shield.0);
+                    }
                 }
             }
-        });
-        if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
-            ctrl.pov = nvf_play::control::Pov::First;
-            ctrl.weapon_out = true;
+            Ok(blade)
+        })
+        .unwrap_or_else(|| Err("sword setup failed: simulation world unavailable".to_string()));
+        match sword_setup_result {
+            Ok(_) => {
+                if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+                    ctrl.pov = nvf_play::control::Pov::First;
+                    ctrl.weapon_out = true;
+                }
+                return None;
+            }
+            Err(err) => {
+                warn!("functional probe: {id} {err}");
+                return Some(err);
+            }
         }
-        return None;
     }
     if matches!(id, "draw" | "release") {
         super::close_all_menus(world);
@@ -1121,4 +1199,122 @@ fn w9_r3_sword_selection_picks_blade1h_over_bow_and_blade2h_and_replaces_equippe
     // (4) Negative control: inventory with only bow + Blade2H returns None.
     let no_1h = [(bow, true), (blade_2h, false)];
     assert_eq!(select_owned_blade_1h(&no_1h, is_blade_1h), None);
+}
+
+#[cfg(test)]
+#[test]
+fn w9_r4_equip_and_verify_blade_1h_rejects_broken_blade_and_unequips_non_blade_and_blocks_melee() {
+    use crate::test_fixtures::{base, item};
+    use fnv_sim::forms::{ActorBase, BaseData, FormStore, ItemKind};
+    use fnv_sim::{SimConfig, World as SimWorld};
+
+    let axe = FormId(0x0088_A001);
+    let broken_blade = FormId(0x0088_A002);
+    let healthy_blade = FormId(0x0088_A003);
+    let mut forms = FormStore::default();
+    forms.bases.insert(
+        FormId::PLAYER_BASE,
+        base(
+            FormId::PLAYER_BASE.0,
+            Some("Hero"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        ),
+    );
+    for (id, name) in [
+        (axe, "Synth Battle Axe"),
+        (broken_blade, "Synth Broken Blade"),
+        (healthy_blade, "Synth Sound Blade"),
+    ] {
+        let mut b = base(id.0, Some(name), item(ItemKind::Weapon));
+        b.sig = *b"WEAP";
+        forms.bases.insert(id, b);
+        forms.sigs.insert(id, *b"WEAP");
+    }
+    let forms: &'static FormStore = Box::leak(Box::new(forms));
+    let refs: &'static fnv_sim::refs::RefTable =
+        Box::leak(Box::new(fnv_sim::refs::RefTable::default()));
+    let mut sim_world = SimWorld::new(forms, refs, SimConfig::default());
+    sim_world
+        .add_item(FormId::PLAYER_REF, axe, 1)
+        .expect("add axe");
+    sim_world
+        .equip(FormId::PLAYER_REF, axe)
+        .expect("equip non-blade axe");
+    sim_world
+        .add_item(FormId::PLAYER_REF, broken_blade, 1)
+        .expect("add broken blade");
+    assert!(
+        sim_world
+            .inventory_mut(FormId::PLAYER_REF)
+            .expect("player inv")
+            .set_condition_one(broken_blade, default(), 0.0),
+        "break blade condition to 0.0"
+    );
+
+    let is_blade_1h = |k: FormId| k == broken_blade || k == healthy_blade;
+
+    // (1) Previously equipped axe + only a broken Blade1H:
+    //     must unequip the axe, catch SimError::Broken on broken_blade, verify no weapon equipped,
+    //     and return Err (blocking `sword` / `melee` from running on the wrong weapon).
+    let err = equip_and_verify_blade_1h(&mut sim_world, is_blade_1h)
+        .expect_err("broken Blade1H must fail sword/melee setup");
+    assert!(
+        err.contains("unavailable_prerequisite") && err.contains("Broken"),
+        "expected unavailable_prerequisite + Broken diagnostic, got: {err}"
+    );
+    let inv = sim_world
+        .peek(FormId::PLAYER_REF)
+        .and_then(|r| r.inventory.as_ref())
+        .expect("player inv");
+    assert!(
+        !inv.is_equipped(axe),
+        "previously equipped non-Blade1H axe must be unequipped even when Blade1H fails"
+    );
+    assert!(!inv.is_equipped(broken_blade));
+
+    // (2) Re-equip axe and also carry a healthy Blade1H:
+    //     must unequip axe, skip rejected broken blade, equip & verify healthy Blade1H.
+    sim_world
+        .equip(FormId::PLAYER_REF, axe)
+        .expect("re-equip axe");
+    sim_world
+        .add_item(FormId::PLAYER_REF, healthy_blade, 1)
+        .expect("add healthy blade");
+    let chosen = equip_and_verify_blade_1h(&mut sim_world, is_blade_1h)
+        .expect("healthy Blade1H must succeed after skipping broken blade");
+    assert_eq!(chosen, healthy_blade);
+    let inv2 = sim_world
+        .peek(FormId::PLAYER_REF)
+        .and_then(|r| r.inventory.as_ref())
+        .expect("player inv");
+    assert!(inv2.is_equipped(healthy_blade));
+    assert!(!inv2.is_equipped(axe));
+
+    // (3) Consumer-level `melee` gate: when `sword_setup_ready` is false, Drive skips melee
+    //     execution immediately into Observe with sword=false and hit=false (never credits wrong weapon).
+    let mut world = World::new();
+    let mut runner = ProbeRunner::new(ProofRequest {
+        version: 1,
+        run: "w9_r4_melee".into(),
+        phase: "story".into(),
+        steps: vec![ProofStep {
+            id: "melee".into(),
+            action: "melee".into(),
+            after: None,
+        }],
+    });
+    runner.stage = StepStage::Drive;
+    runner.sword_setup_ready = false;
+    runner.sword_setup_error = Some(err.clone());
+    world.insert_resource(runner);
+    super::step_probe_world(&mut world);
+    let r = world.resource::<ProbeRunner>();
+    assert_eq!(r.stage, StepStage::Observe);
+    assert_eq!(r.step_fields.get("sword_setup_ready"), Some(&json!(false)));
+    assert_eq!(r.step_fields.get("sword"), Some(&json!(false)));
+    assert_eq!(r.step_fields.get("hit"), Some(&json!(false)));
+    assert_eq!(r.step_fields.get("error"), Some(&json!(err)));
 }

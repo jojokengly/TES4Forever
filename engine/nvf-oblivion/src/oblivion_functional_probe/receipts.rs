@@ -338,7 +338,7 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
     }
     if let Some(c) = world
         .get_resource::<crate::oblivion_combat::OblivionCombatState>()
-        .filter(|_| matches!(id, "draw" | "sword" | "release"))
+        .filter(|_| matches!(id, "draw" | "sword" | "melee" | "release"))
     {
         use fnv_combat::oblivion::{
             bow_draw_tension, OblivionWeaponKind as Kind, BOW_FULL_DRAW_SECS,
