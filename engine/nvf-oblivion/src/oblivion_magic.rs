@@ -3173,20 +3173,12 @@ pub fn snapshot_oblivion_magic_state_with_actors(
     let mut custom_enchantments: Vec<EnchantmentDef> =
         runtime.custom_enchantments.values().cloned().collect();
     custom_enchantments.sort_by_key(|e| e.form_id.0);
-    let mut soul_gems = runtime.soul_gems.clone();
-    soul_gems.sort_by_key(|g| {
-        (
-            g.form_id.0,
-            g.capacity as u8,
-            g.soul as u8,
-            g.is_black,
-            g.is_reusable,
-        )
-    });
-    let mut pending_reanimates = actor_effects
+    // Preserve exact positional order of `soul_gems` (indexed positionally by soul-gem
+    // operations) and FIFO order of `pending_reanimates` across save/reload round-trips.
+    let soul_gems = runtime.soul_gems.clone();
+    let pending_reanimates = actor_effects
         .map(|a| a.pending_reanimates.clone())
         .unwrap_or_default();
-    pending_reanimates.sort_by_key(|&(fid, lvl)| (fid.0, lvl));
     let mut charm_casters: Vec<(u32, u32)> = actor_effects
         .into_iter()
         .flat_map(|ae| ae.charm_casters.iter())
@@ -3263,10 +3255,6 @@ pub fn snapshot_oblivion_magic_state_with_actors(
             eff.remaining_secs = 0.0;
         }
     }
-    state.active_effects.sort_by_key(|e| (e.id, e.source.0, e.effect_sig));
-    state
-        .apparel_enchant_effects
-        .sort_by_key(|e| (e.id, e.source.0, e.effect_sig));
     if let Some(s) = state.active_summon.as_mut() {
         if !s.remaining_secs.is_finite() {
             s.remaining_secs = 0.0;
@@ -6877,12 +6865,12 @@ pub(crate) mod tests {
         rt_b.custom_potions.insert(FormId(0xFD40_0001), mk_potion(0xFD40_0001, "Tonic A"));
         rt_b.custom_enchantments.insert(FormId(0xFD80_0002), mk_ench(0xFD80_0002));
         rt_b.custom_enchantments.insert(FormId(0xFD80_0001), mk_ench(0xFD80_0001));
-        rt_b.soul_gems = vec![gem_b, gem_a];
+        rt_b.soul_gems = vec![gem_a, gem_b];
         ae_b.soul_trapped.insert(FormId(0x302), 20.0);
         ae_b.soul_trapped.insert(FormId(0x301), 10.0);
         ae_b.paralyzed.insert(FormId(0x304), 8.0);
         ae_b.paralyzed.insert(FormId(0x303), 5.0);
-        ae_b.pending_reanimates = vec![(FormId(0x402), 10), (FormId(0x401), 5)];
+        ae_b.pending_reanimates = vec![(FormId(0x401), 5), (FormId(0x402), 10)];
         ae_b.charm_casters.insert(FormId(0x502), FormId(0x14));
         ae_b.charm_casters.insert(FormId(0x501), FormId(0x14));
 
@@ -6985,5 +6973,69 @@ pub(crate) mod tests {
                 "invalid MGEF projectile_speed {bad} must fall back to 1.0x ({base})"
             );
         }
+    }
+
+    #[test]
+    fn w10_r2_magic_snapshot_preserves_soul_gem_and_reanimate_order_on_round_trip() {
+        let gem_a = InventorySoulGem {
+            form_id: FormId(0x0001_5B8E),
+            capacity: SoulLevel::Lesser,
+            soul: SoulLevel::Petty,
+            is_black: false,
+            is_reusable: false,
+        };
+        let gem_b = InventorySoulGem {
+            form_id: FormId(0x0003_82E0),
+            capacity: SoulLevel::Grand,
+            soul: SoulLevel::Grand,
+            is_black: false,
+            is_reusable: false,
+        };
+        let reanim_a = (FormId(0x0004_0001), 5u32);
+        let reanim_b = (FormId(0x0004_0002), 10u32);
+
+        // Populate soul_gems and pending_reanimates deliberately out of FormId order,
+        // while inserting HashMap-backed actor effects in opposite orders across two runtimes.
+        let mut rt_1 = OblivionMagicRuntime::default();
+        let mut ae_1 = OblivionMagicActorEffects::default();
+        rt_1.soul_gems = vec![gem_b, gem_a];
+        ae_1.pending_reanimates = vec![reanim_b, reanim_a];
+        ae_1.soul_trapped.insert(FormId(0x301), 10.0);
+        ae_1.soul_trapped.insert(FormId(0x302), 20.0);
+
+        let mut rt_2 = OblivionMagicRuntime::default();
+        let mut ae_2 = OblivionMagicActorEffects::default();
+        rt_2.soul_gems = vec![gem_b, gem_a];
+        ae_2.pending_reanimates = vec![reanim_b, reanim_a];
+        ae_2.soul_trapped.insert(FormId(0x302), 20.0);
+        ae_2.soul_trapped.insert(FormId(0x301), 10.0);
+
+        let snap_1 = snapshot_oblivion_magic_state_with_actors(&rt_1, Some(&ae_1));
+        let snap_2 = snapshot_oblivion_magic_state_with_actors(&rt_2, Some(&ae_2));
+        let json_1 = serde_json::to_string(&snap_1).expect("serialize snap_1");
+        let json_2 = serde_json::to_string(&snap_2).expect("serialize snap_2");
+        assert_eq!(
+            fnv_util::sha256::hex(json_1.as_bytes()),
+            fnv_util::sha256::hex(json_2.as_bytes()),
+            "reversed HashMap insertion order must still produce identical digest"
+        );
+
+        let decoded: OblivionMagicRuntimeSnapshot =
+            serde_json::from_str(&json_1).expect("deserialize snapshot");
+        let mut restored_rt = OblivionMagicRuntime::default();
+        let mut restored_ae = OblivionMagicActorEffects::default();
+        hydrate_oblivion_magic_state(&mut restored_rt, &decoded);
+        hydrate_oblivion_magic_actor_effects(&mut restored_ae, &decoded);
+
+        assert_eq!(
+            restored_rt.soul_gems,
+            vec![gem_b, gem_a],
+            "positional soul_gems[0] order must survive snapshot -> JSON -> restore"
+        );
+        assert_eq!(
+            restored_ae.pending_reanimates,
+            vec![reanim_b, reanim_a],
+            "FIFO pending_reanimates[0] order must survive snapshot -> JSON -> restore"
+        );
     }
 }

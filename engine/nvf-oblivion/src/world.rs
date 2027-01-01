@@ -1890,6 +1890,13 @@ pub struct ResolvedLeveledSpawn {
     pub resolved: Vec<(FormId, u16)>,
 }
 
+/// Hard maximum recursion depth for nested TES4 `LVLC`/`LVLI`/`LVSP` leveled lists.
+pub const MAX_LEVELED_LIST_DEPTH: u32 = 16;
+/// Hard total node-expansion step budget per top-level leveled-list resolution.
+pub const MAX_LEVELED_LIST_STEPS: usize = 256;
+/// Hard total resolved output entry budget per top-level leveled-list resolution.
+pub const MAX_LEVELED_LIST_OUTPUTS: usize = 256;
+
 /// Live `LVLC`/`LVLI`/`LVSP` registry and 73-hour cell respawn tracker.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct OblivionLeveledWorldState {
@@ -1898,14 +1905,145 @@ pub struct OblivionLeveledWorldState {
     pub respawn_tracker: CellRespawnTracker,
     pub active_cell_id: Option<u32>,
     pub cell_spawns: BTreeMap<u32, Vec<ResolvedLeveledSpawn>>,
-    /// Placed reference FormIDs whose winning base is an `LVLC` leveled creature list.
+    /// Placed reference FormIDs whose authoritative `LVLC` roll produced a concrete creature.
     pub lvlc_spawn_refs: BTreeSet<FormId>,
+    /// Authoritative cached `LVLC -> Option<FormId>` decisions keyed by `(cell_id, ref_id)`.
+    /// Caches both `Some(concrete_form)` and `None` (`chance_none` / empty) so
+    /// `sync_oblivion_cell_leveled_spawns` and `residents.rs` always agree regardless of order.
+    pub authoritative_lvlc: BTreeMap<(u32, FormId), Option<FormId>>,
 }
 
 impl OblivionLeveledWorldState {
-    /// Returns `true` when `ref_id` was resolved from a TES4 `LVLC` leveled creature list.
+    /// Returns `true` when `ref_id` was authoritatively resolved from a TES4 `LVLC` list.
     pub fn is_lvlc_spawn_ref(&self, ref_id: FormId) -> bool {
         self.lvlc_spawn_refs.contains(&ref_id)
+    }
+
+    /// Lazily decodes all winning `LVLC`/`LVLI`/`LVSP` records from `lo` into `self.lists`.
+    pub fn ensure_lists_loaded(&mut self, lo: &fnv_esm::LoadOrder<'_>) {
+        if self.lists_loaded {
+            return;
+        }
+        for (pi, recs) in lo.records.iter().enumerate() {
+            for &rec in recs {
+                if matches!(&rec.header.sig, b"LVLC" | b"LVLI" | b"LVSP") {
+                    if let Some(def) = fnv_oblivion::living_world::decode_leveled_list_with_plugin_index(
+                        rec,
+                        Some(lo),
+                        Some(pi),
+                    ) {
+                        self.lists.insert(def.form_id, def);
+                    }
+                }
+            }
+        }
+        self.lists_loaded = true;
+    }
+
+    /// Authoritative, cached `LVLC` resolution against already-loaded `self.lists`.
+    ///
+    /// Computes the deterministic roll once per `(cell_id, ref_id)` using
+    /// [`resolve_leveled_list_recursive`], caches `Some(concrete_form)` or `None`
+    /// (`chance_none` / no eligible entry), and keeps `lvlc_spawn_refs` in lockstep.
+    pub fn resolve_or_get_authoritative_lvlc_from_lists(
+        &mut self,
+        cell_id: u32,
+        ref_id: FormId,
+        list_id: FormId,
+        player_level: u16,
+    ) -> Option<FormId> {
+        let key = (cell_id, ref_id);
+        if let Some(&cached) = self.authoritative_lvlc.get(&key) {
+            return cached;
+        }
+        let resolved = self
+            .lists
+            .get(&list_id)
+            .filter(|def| def.kind == LeveledListKind::Creature)
+            .and_then(|def| {
+                let seed = u64::from(ref_id.0) ^ (u64::from(cell_id) << 32);
+                resolve_leveled_list_recursive(&self.lists, def, player_level, seed)
+                    .into_iter()
+                    .map(|(fid, _)| fid)
+                    .next()
+            });
+        self.authoritative_lvlc.insert(key, resolved);
+        if resolved.is_some() {
+            self.lvlc_spawn_refs.insert(ref_id);
+        } else {
+            self.lvlc_spawn_refs.remove(&ref_id);
+        }
+        resolved
+    }
+
+    /// Authoritative, cached `LVLC -> CREA/NPC_` resolution backed by `LoadOrder`.
+    ///
+    /// Shared by both `oblivion_world::sync_oblivion_cell_leveled_spawns` and
+    /// `residents::add_with_lvlc` so both consumers observe the exact same roll
+    /// (including `chance_none -> None`) until 73-hour cell respawn invalidates the cell.
+    pub fn resolve_or_get_authoritative_lvlc(
+        &mut self,
+        lo: &fnv_esm::LoadOrder<'_>,
+        cell_id: u32,
+        ref_id: FormId,
+        list_id: FormId,
+        player_level: u16,
+    ) -> Option<FormId> {
+        self.ensure_lists_loaded(lo);
+        let key = (cell_id, ref_id);
+        if let Some(&cached) = self.authoritative_lvlc.get(&key) {
+            return cached;
+        }
+        let resolved = self
+            .lists
+            .get(&list_id)
+            .filter(|def| def.kind == LeveledListKind::Creature)
+            .and_then(|def| {
+                let seed = u64::from(ref_id.0) ^ (u64::from(cell_id) << 32);
+                resolve_leveled_list_recursive(&self.lists, def, player_level, seed)
+                    .into_iter()
+                    .map(|(fid, _)| fid)
+                    .find(|fid| {
+                        lo.winner(fid.0).is_some_and(|(_, rec)| {
+                            rec.header.flags & fnv_esm::raw::record_flags::DELETED == 0
+                                && matches!(&rec.header.sig, b"CREA" | b"NPC_")
+                        })
+                    })
+            });
+        self.authoritative_lvlc.insert(key, resolved);
+        if resolved.is_some() {
+            self.lvlc_spawn_refs.insert(ref_id);
+        } else {
+            self.lvlc_spawn_refs.remove(&ref_id);
+        }
+        resolved
+    }
+
+    /// Invalidates cached spawns, authoritative `LVLC` decisions, and `lvlc_spawn_refs`
+    /// when a cell undergoes 73-hour respawn.
+    pub fn invalidate_cell_respawn(
+        &mut self,
+        cell_id: u32,
+        cell_refs: Option<&std::collections::BTreeSet<u32>>,
+    ) {
+        self.cell_spawns.remove(&cell_id);
+        let mut removed_refs = Vec::new();
+        self.authoritative_lvlc.retain(|&(c, ref_id), _| {
+            if c == cell_id {
+                removed_refs.push(ref_id);
+                false
+            } else {
+                true
+            }
+        });
+        for r in removed_refs {
+            self.lvlc_spawn_refs.remove(&r);
+        }
+        if let Some(refs) = cell_refs {
+            for &r in refs {
+                self.lvlc_spawn_refs.remove(&FormId(r));
+            }
+        }
     }
 }
 
@@ -1913,35 +2051,63 @@ impl OblivionLeveledWorldState {
 /// while strictly enforcing `LVLO.level <= player_level.max(1)` and respecting `LVLF`
 /// flags (`CALC_ALL_LEVELS`, `USE_ALL`, `CALC_EACH_ITEM`) and `chance_none` at every depth.
 ///
-/// Guards against cyclic plugin definitions (max depth 16) and returns an empty `Vec`
-/// when no entry satisfies `entry.level <= player_level` (never fabricating creatures).
+/// Enforces hard recursion depth ([`MAX_LEVELED_LIST_DEPTH`]), total expansion step
+/// ([`MAX_LEVELED_LIST_STEPS`]), and total output ([`MAX_LEVELED_LIST_OUTPUTS`]) budgets,
+/// varies the deterministic child seed across repeated count iterations, guards against
+/// cyclic plugin definitions, and returns an empty `Vec` when no entry satisfies
+/// `entry.level <= player_level` (never fabricating creatures).
 pub fn resolve_leveled_list_recursive(
     lists: &BTreeMap<FormId, LeveledListDef>,
     def: &LeveledListDef,
     player_level: u16,
     seed: u64,
 ) -> Vec<(FormId, u16)> {
-    const MAX_DEPTH: u32 = 16;
     fn recurse(
         lists: &BTreeMap<FormId, LeveledListDef>,
         def: &LeveledListDef,
         player_level: u16,
         seed: u64,
         depth: u32,
+        remaining_steps: &mut usize,
         visited: &mut BTreeSet<FormId>,
         out: &mut Vec<(FormId, u16)>,
     ) {
-        if depth >= MAX_DEPTH || !visited.insert(def.form_id) {
+        if depth >= MAX_LEVELED_LIST_DEPTH || out.len() >= MAX_LEVELED_LIST_OUTPUTS {
+            return;
+        }
+        let Some(next_steps) = remaining_steps.checked_sub(1) else {
+            return;
+        };
+        *remaining_steps = next_steps;
+        if !visited.insert(def.form_id) {
             return;
         }
         let picks = fnv_oblivion::living_world::resolve_leveled_list(def, player_level, seed);
         for (idx, (fid, count)) in picks.into_iter().enumerate() {
+            if *remaining_steps == 0 || out.len() >= MAX_LEVELED_LIST_OUTPUTS {
+                break;
+            }
             if let Some(nested) = lists.get(&fid) {
                 let child_seed = seed
                     ^ ((u64::from(depth) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
                     ^ (idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                for _ in 0..count.max(1) {
-                    recurse(lists, nested, player_level, child_seed, depth + 1, visited, out);
+                for iter_idx in 0..count.max(1) {
+                    if *remaining_steps == 0 || out.len() >= MAX_LEVELED_LIST_OUTPUTS {
+                        break;
+                    }
+                    let iter_seed = child_seed
+                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        .wrapping_add(u64::from(iter_idx));
+                    recurse(
+                        lists,
+                        nested,
+                        player_level,
+                        iter_seed,
+                        depth + 1,
+                        remaining_steps,
+                        visited,
+                        out,
+                    );
                 }
             } else {
                 out.push((fid, count.max(1)));
@@ -1951,9 +2117,19 @@ pub fn resolve_leveled_list_recursive(
     }
 
     let clamped_level = player_level.max(1);
+    let mut remaining_steps = MAX_LEVELED_LIST_STEPS;
     let mut visited = BTreeSet::new();
     let mut out = Vec::new();
-    recurse(lists, def, clamped_level, seed, 0, &mut visited, &mut out);
+    recurse(
+        lists,
+        def,
+        clamped_level,
+        seed,
+        0,
+        &mut remaining_steps,
+        &mut visited,
+        &mut out,
+    );
     out
 }
 
@@ -2152,6 +2328,7 @@ pub fn hydrate_oblivion_world_caches(
     leveled.active_cell_id = snap.active_cell_id;
     leveled.cell_spawns.clear();
     leveled.lvlc_spawn_refs.clear();
+    leveled.authoritative_lvlc.clear();
 
     interactables.flora_nodes = snap.flora_nodes.clone();
     interactables.harvested_refs = snap.harvested_refs.clone();
@@ -2181,6 +2358,7 @@ pub fn reset_oblivion_world_caches(
     leveled.active_cell_id = None;
     leveled.cell_spawns.clear();
     leveled.lvlc_spawn_refs.clear();
+    leveled.authoritative_lvlc.clear();
     *interactables = OblivionInteractablesState::default();
     *stealth = OblivionStealthState::default();
 }
@@ -4493,5 +4671,139 @@ mod w10_lvlc_tests {
             resolve_leveled_list_recursive(&lists, &nested_def, 1, 42).is_empty(),
             "LVLC with all entries above player_level must return empty"
         );
+    }
+
+    #[test]
+    fn w10_r2_authoritative_lvlc_cache_matches_across_consumers_and_respawn() {
+        use fnv_oblivion::living_world::{LeveledEntry, LeveledListFlags};
+
+        let crea_a = FormId(0x0001_1001);
+        let crea_b = FormId(0x0001_1002);
+        let crea_nested = FormId(0x0001_1003);
+        let list_multi = FormId(0x0002_1001);
+        let list_chance_none = FormId(0x0002_1002);
+        let list_nested_leaf = FormId(0x0002_1003);
+        let list_nested_root = FormId(0x0002_1004);
+        let cell_id = 0x0003_0001u32;
+        let ref_multi = FormId(0x0004_0001);
+        let ref_none = FormId(0x0004_0002);
+        let ref_nested = FormId(0x0004_0003);
+
+        let mut state = OblivionLeveledWorldState::default();
+        state.lists_loaded = true;
+        state.lists.insert(
+            list_multi,
+            LeveledListDef {
+                form_id: list_multi,
+                kind: LeveledListKind::Creature,
+                chance_none: 0,
+                flags: LeveledListFlags::CALC_ALL_LEVELS,
+                entries: vec![
+                    LeveledEntry { level: 1, form_id: crea_a, count: 1 },
+                    LeveledEntry { level: 1, form_id: crea_b, count: 1 },
+                ],
+            },
+        );
+        state.lists.insert(
+            list_chance_none,
+            LeveledListDef {
+                form_id: list_chance_none,
+                kind: LeveledListKind::Creature,
+                chance_none: 100,
+                flags: 0,
+                entries: vec![LeveledEntry { level: 1, form_id: crea_a, count: 1 }],
+            },
+        );
+        state.lists.insert(
+            list_nested_leaf,
+            LeveledListDef {
+                form_id: list_nested_leaf,
+                kind: LeveledListKind::Creature,
+                chance_none: 0,
+                flags: 0,
+                entries: vec![LeveledEntry { level: 1, form_id: crea_nested, count: 1 }],
+            },
+        );
+        state.lists.insert(
+            list_nested_root,
+            LeveledListDef {
+                form_id: list_nested_root,
+                kind: LeveledListKind::Creature,
+                chance_none: 0,
+                flags: 0,
+                entries: vec![LeveledEntry { level: 1, form_id: list_nested_leaf, count: 1 }],
+            },
+        );
+
+        // (a) Multiple eligible entries: both consumers receive the exact same concrete FormId.
+        let pick_consumer_1 =
+            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_multi, list_multi, 1);
+        let pick_consumer_2 =
+            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_multi, list_multi, 1);
+        assert!(pick_consumer_1 == Some(crea_a) || pick_consumer_1 == Some(crea_b));
+        assert_eq!(pick_consumer_1, pick_consumer_2);
+        assert!(state.is_lvlc_spawn_ref(ref_multi));
+
+        // (b) chance_none = 100%: authoritative None cached; neither consumer materializes and lvlc_spawn_refs stays empty for it.
+        assert_eq!(
+            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_none, list_chance_none, 1),
+            None
+        );
+        assert_eq!(state.authoritative_lvlc.get(&(cell_id, ref_none)), Some(&None));
+        assert!(!state.is_lvlc_spawn_ref(ref_none));
+
+        // (c) Nested LVLC -> LVLC -> CREA resolves authoritatively and caches concrete leaf.
+        assert_eq!(
+            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_nested, list_nested_root, 1),
+            Some(crea_nested)
+        );
+        assert!(state.is_lvlc_spawn_ref(ref_nested));
+
+        // (d) 73h cell respawn invalidates authoritative cache and lvlc_spawn_refs cleanly.
+        let cell_refs: std::collections::BTreeSet<u32> =
+            [ref_multi.0, ref_none.0, ref_nested.0].into_iter().collect();
+        state.invalidate_cell_respawn(cell_id, Some(&cell_refs));
+        assert!(state.authoritative_lvlc.is_empty());
+        assert!(!state.is_lvlc_spawn_ref(ref_multi));
+        assert!(!state.is_lvlc_spawn_ref(ref_nested));
+    }
+
+    #[test]
+    fn w10_r2_nested_high_count_leveled_list_is_bounded() {
+        use fnv_oblivion::living_world::LeveledEntry;
+
+        let leaf_crea = FormId(0x0001_9999);
+        let l4 = FormId(0x0002_9004);
+        let l3 = FormId(0x0002_9003);
+        let l2 = FormId(0x0002_9002);
+        let l1 = FormId(0x0002_9001);
+
+        let mk_chain = |id: FormId, target: FormId| LeveledListDef {
+            form_id: id,
+            kind: LeveledListKind::Creature,
+            chance_none: 0,
+            flags: 0,
+            entries: vec![LeveledEntry {
+                level: 1,
+                form_id: target,
+                count: 100,
+            }],
+        };
+
+        // 4-level acyclic chain with count=100 at every level (naive 100^4 = 100,000,000 expansions).
+        let mut lists = BTreeMap::new();
+        lists.insert(l4, mk_chain(l4, leaf_crea));
+        lists.insert(l3, mk_chain(l3, l4));
+        lists.insert(l2, mk_chain(l2, l3));
+        let root = mk_chain(l1, l2);
+        lists.insert(l1, root.clone());
+
+        let outputs = resolve_leveled_list_recursive(&lists, &root, 1, 0xDEAD_BEEF);
+        assert!(
+            !outputs.is_empty() && outputs.len() <= MAX_LEVELED_LIST_OUTPUTS,
+            "bounded recursive expansion must terminate promptly with <= {MAX_LEVELED_LIST_OUTPUTS} outputs, got {}",
+            outputs.len()
+        );
+        assert!(outputs.iter().all(|&(fid, _)| fid == leaf_crea));
     }
 }

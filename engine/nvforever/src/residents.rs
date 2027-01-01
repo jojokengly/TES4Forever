@@ -3179,6 +3179,7 @@ impl Core {
         name: Option<&str>,
         force_creature: bool,
         player_level: u16,
+        oblivion_leveled: Option<&mut nvf_oblivion::world::OblivionLeveledWorldState>,
     ) {
         if self.known.contains(&id.0) {
             return;
@@ -3189,12 +3190,27 @@ impl Core {
         if nvf_assets::data::oblivion_game()
             && world.lo.winner(placed.base.0).is_some_and(|(_, rec)| &rec.header.sig == b"LVLC")
         {
-            let Some(resolved) = nvf_oblivion::oblivion_telemetry::resolve_oblivion_lvlc_to_crea(
-                world.lo,
-                placed.base,
-                id,
-                player_level,
-            ) else {
+            let cell_id = placed.cell.map_or(world.world, |c| c.0);
+            let resolved = match oblivion_leveled {
+                Some(leveled) => leveled.resolve_or_get_authoritative_lvlc(
+                    world.lo,
+                    cell_id,
+                    id,
+                    placed.base,
+                    player_level,
+                ),
+                None => {
+                    let mut fallback = nvf_oblivion::world::OblivionLeveledWorldState::default();
+                    fallback.resolve_or_get_authoritative_lvlc(
+                        world.lo,
+                        cell_id,
+                        id,
+                        placed.base,
+                        player_level,
+                    )
+                }
+            };
+            let Some(resolved) = resolved else {
                 // Empty / 100% chance_none roll: remember ref ID so cell transitions never re-roll.
                 self.known.insert(id.0);
                 return;
@@ -3351,7 +3367,14 @@ impl Core {
     /// The actors of exterior cells, given by worldspace and grid square, that are not the
     /// cells the host draws (`take_cells`): the cell's own references and the worldspace's
     /// persistent ones standing in that square, as for the host's own cells.
-    fn take_far_cells(&mut self, world: &WorldData, refs: &RefTable, now: Vec<(u32, (i32, i32))>, player_level: u16) {
+    fn take_far_cells(
+        &mut self,
+        world: &WorldData,
+        refs: &RefTable,
+        now: Vec<(u32, (i32, i32))>,
+        player_level: u16,
+        mut oblivion_leveled: Option<&mut nvf_oblivion::world::OblivionLeveledWorldState>,
+    ) {
         let now: HashSet<(u32, (i32, i32))> = now.into_iter().collect();
         let new: Vec<(u32, (i32, i32))> = now.difference(&self.far_seen).copied().collect();
         self.far_seen = now;
@@ -3373,7 +3396,15 @@ impl Core {
             for r in cell.into_iter().flat_map(|c| c.refs.iter().copied()).chain(mine) {
                 let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(r));
                 if is_actor(refs, FormId(r)) || lvlc {
-                    self.add_with_lvlc(world, refs, FormId(r), None, lvlc, player_level);
+                    self.add_with_lvlc(
+                        world,
+                        refs,
+                        FormId(r),
+                        None,
+                        lvlc,
+                        player_level,
+                        oblivion_leveled.as_deref_mut(),
+                    );
                 }
             }
         }
@@ -3387,10 +3418,18 @@ impl Core {
     /// current place's.
     #[cfg(test)]
     fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable) {
-        self.take_cells_at_level(world, streamer, staged, refs, 1);
+        self.take_cells_at_level(world, streamer, staged, refs, 1, None);
     }
 
-    fn take_cells_at_level(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable, player_level: u16) {
+    fn take_cells_at_level(
+        &mut self,
+        world: &WorldData,
+        streamer: &Streamer,
+        staged: Option<&Streamer>,
+        refs: &RefTable,
+        player_level: u16,
+        mut oblivion_leveled: Option<&mut nvf_oblivion::world::OblivionLeveledWorldState>,
+    ) {
         let mut now: HashSet<CellKey> = HashSet::new();
         for s in std::iter::once(streamer).chain(staged) {
             match s.interior {
@@ -3417,7 +3456,7 @@ impl Core {
                 Space::World(w) => far.extend(area.cells.iter().map(|g| (w, *g))),
             }
         }
-        self.take_far_cells(world, refs, far, player_level);
+        self.take_far_cells(world, refs, far, player_level, oblivion_leveled.as_deref_mut());
         let t0 = std::time::Instant::now();
         let new = newly_loaded(&mut self.cells_seen, &mut self.cells_seen_world, world.world, now);
         let (cells, before) = (new.len(), self.list.len());
@@ -3431,7 +3470,15 @@ impl Core {
             for r in cell.into_iter().flat_map(|c| c.refs.iter()).chain(persistent.into_iter().flatten()) {
                 let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
                 if is_actor(refs, FormId(*r)) || lvlc {
-                    self.add_with_lvlc(world, refs, FormId(*r), None, lvlc, player_level);
+                    self.add_with_lvlc(
+                        world,
+                        refs,
+                        FormId(*r),
+                        None,
+                        lvlc,
+                        player_level,
+                        oblivion_leveled.as_deref_mut(),
+                    );
                 } else if let Some(tp) = refs.get(FormId(*r)).and_then(|d| d.teleport.as_ref()) {
                     if let Some(c) = refs.teleport_cell(tp) {
                         match refs.world_of(c) {
@@ -3467,7 +3514,15 @@ impl Core {
                 let had = self.list.len();
                 for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r)) || is_oblivion_lvlc_ref(refs, world.lo, FormId(**r))) {
                     let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
-                    self.add_with_lvlc(world, refs, FormId(*r), None, lvlc, player_level);
+                    self.add_with_lvlc(
+                        world,
+                        refs,
+                        FormId(*r),
+                        None,
+                        lvlc,
+                        player_level,
+                        oblivion_leveled.as_deref_mut(),
+                    );
                 }
                 if self.list.len() > had {
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
@@ -6043,6 +6098,7 @@ type ResidentStreaming<'w> = (
     ResMut<'w, crate::readahead::ReadAhead>,
     Res<'w, crate::stream_pace::StreamPace>,
     Option<Res<'w, nvf_play::door_handoff::ChildWorldHandoff>>,
+    Option<ResMut<'w, nvf_oblivion::world::OblivionLeveledWorldState>>,
 );
 
 type DriveTime<'w> = (
@@ -6073,7 +6129,7 @@ pub fn drive(
     mut nav: ResMut<NavState>,
     world: Res<WorldData>,
     streamer: Res<Streamer>,
-    (actor_world, mut ahead, pace, handoff): ResidentStreaming,
+    (actor_world, mut ahead, pace, handoff, mut oblivion_leveled): ResidentStreaming,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     (root, staged_root, staged_streamer, staged_render, mut arrivals): Roots,
@@ -6217,7 +6273,14 @@ pub fn drive(
                     .oblivion
                     .as_ref()
                     .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
-                res.core.take_cells_at_level(&world, &streamer, staged, game.world.placed, player_level);
+                res.core.take_cells_at_level(
+                    &world,
+                    &streamer,
+                    staged,
+                    game.world.placed,
+                    player_level,
+                    oblivion_leveled.as_deref_mut(),
+                );
             }
             res.core.materialize_oblivion_lvlc_bases(game);
             res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
@@ -6250,7 +6313,14 @@ pub fn drive(
                     .oblivion
                     .as_ref()
                     .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
-                res.core.take_cells_at_level(&world, &streamer, staged, sim.refs, player_level);
+                res.core.take_cells_at_level(
+                    &world,
+                    &streamer,
+                    staged,
+                    sim.refs,
+                    player_level,
+                    oblivion_leveled.as_deref_mut(),
+                );
             }
             let remote = res.remote.as_ref();
             let (core, ai_seconds) = (&mut res.core, &mut res.ai_seconds);
