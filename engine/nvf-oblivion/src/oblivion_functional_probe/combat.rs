@@ -1685,9 +1685,11 @@ fn w10_bow_setup_selects_carried_ammo_without_world_equip() {
     let mut bow_form = base(bow.0, Some("SynthBow"), item(ItemKind::Weapon));
     bow_form.sig = *b"WEAP";
     forms.bases.insert(bow, bow_form);
+    forms.sigs.insert(bow, *b"WEAP");
     let mut ammo_form = base(ammo.0, Some("SynthArrow"), item(ItemKind::Ammo));
     ammo_form.sig = *b"AMMO";
     forms.bases.insert(ammo, ammo_form);
+    forms.sigs.insert(ammo, *b"AMMO");
     let forms: &'static FormStore = Box::leak(Box::new(forms));
     let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
 

@@ -71,8 +71,8 @@ pub fn vertical_fov_from_4_3_horizontal_deg(hfov_4_3_deg: f32) -> f32 {
 }
 
 /// Real vertical FOV (degrees) of the first-person Oblivion arms camera
-/// (`2 * atan(tan(55° / 2) * 3/4) ≈ 42.608°`, `tan(21.304°) ≈ 0.390`).
-pub const TORCH_1P_FRUSTUM_FOV_Y_DEG: f32 = 42.608;
+/// (`2 * atan(tan(55° / 2) * 3/4) ≈ 42.6539°`, `tan(21.327°) ≈ 0.3904`).
+pub const TORCH_1P_FRUSTUM_FOV_Y_DEG: f32 = 42.653862;
 
 /// Standard 16:9 viewport aspect ratio for 1P torch framing checks.
 pub const TORCH_1P_ASPECT: f32 = 16.0 / 9.0;
