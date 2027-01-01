@@ -2132,6 +2132,46 @@ pub fn read_ess_for_load(
     convert_loaded_ess(path, &ess, data, world, current)
 }
 
+fn deserialize_present_body_field<'de, D>(d: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+struct RawBodyGameKind {
+    #[serde(default, deserialize_with = "deserialize_present_body_field")]
+    game_kind: Option<serde_json::Value>,
+}
+
+fn body_omits_game_kind(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<RawBodyGameKind>(bytes).is_ok_and(|probe| probe.game_kind.is_none())
+}
+
+fn infer_legacy_oblivion_body_kind(
+    path: &std::path::Path,
+    header: &SaveHeader,
+    body_omitted_game_kind: bool,
+    body: &mut SaveBody,
+) {
+    let has_fnv_master = header
+        .plugins
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(fnv_install::GameKind::FalloutNV.master_esm()));
+    if header.game_kind.is_oblivion()
+        && body_omitted_game_kind
+        && body.game_kind.is_fnv()
+        && !has_fnv_master
+    {
+        body.game_kind = fnv_save::SaveGameKind::Oblivion;
+        eprintln!(
+            "load: {}: legacy Oblivion save body omitted game_kind; inferring Oblivion from header",
+            path.display()
+        );
+    }
+}
+
 /// Read a save for `--load`: its header (to start the world at its place) and its body,
 /// refused here when the runtime could not restore it ([`check_body`]), before anything
 /// starts from it. A save made with another load order is remapped by plugin name (design §4.1): every
@@ -2174,15 +2214,17 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
         check_body(&body).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(body)
     };
+    let body_omitted_game_kind = body_omits_game_kind(&f.body);
     if remap.is_identity() {
         if let fnv_save::PluginCheck::Appended { added } = fnv_save::check_plugins(&f.header.plugins, current) {
             eprintln!("load: plugins added since the save, after its own: {}", added.join(", "));
         }
-        let body = null_floats::from_slice_with(
+        let mut body = null_floats::from_slice_with(
             &mut f.body,
             &mut repaired,
             fnv_game::snapshot_serde::deserialize_save_body,
         ).map_err(with_path)?;
+        infer_legacy_oblivion_body_kind(path, &f.header, body_omitted_game_kind, &mut body);
         said(&repaired);
         extender_gaps_said(path, &body.game.extender_gaps());
         return Ok((f.header, checked(body)?, None));
@@ -2220,8 +2262,18 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
     // sections were decoded/captured directly from `&f.body` above.
     let (runtime_forms_v1, codemod_world_v1, codemod_vehicles_v1) = split.decode_optional_sections();
     let code_mods = split.codemods;
-    let mut fields = serde_json::Map::with_capacity(3);
+    // Keep `engine.extra` out of the generic recursive FormID walk so SaveHook payloads
+    // are remapped exactly once by their owning `SaveHook::remap` closure in `apply_engine`.
+    let saved_extra = split
+        .engine
+        .as_object_mut()
+        .and_then(|o| o.remove("extra"));
+    let mut fields = serde_json::Map::with_capacity(4);
     fields.insert("format".into(), serde_json::Value::String(split.format));
+    fields.insert(
+        "game_kind".into(),
+        serde_json::to_value(split.game_kind).map_err(|e| format!("{}: {e}", path.display()))?,
+    );
     fields.insert("game".into(), game);
     fields.insert("engine".into(), split.engine);
     let mut raw = serde_json::Value::Object(fields);
@@ -2234,6 +2286,13 @@ pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<
         &mut repaired,
         fnv_game::snapshot_serde::deserialize_remapped_body,
     ).map_err(with_path)?;
+    if let Some(mut extra_val) = saved_extra {
+        body.engine.extra = null_floats::from_value_with(&mut extra_val, &mut repaired, |value| {
+            serde_path_to_error::deserialize(value)
+        })
+        .map_err(with_path)?;
+    }
+    infer_legacy_oblivion_body_kind(path, &f.header, body_omitted_game_kind, &mut body);
     // Effect IDs are not FormIDs. Put the decoded claims back before drop_gone
     // so it can reject invalid or affected groups against the full effect list.
     body.game.aid_ingestions_v1 = aid_ingestions;
@@ -2958,6 +3017,263 @@ mod tests {
         // The old default body (FNV) under an Oblivion header is still refused.
         let header = SaveHeader::new(SaveKind::Manual).with_game_kind(K::Oblivion);
         assert!(check_save_game_kind(path, &header, K::Fnv, K::Oblivion).is_err());
+    }
+
+    #[test]
+    fn oblivion_save_preserves_game_kind_across_mod_removal_and_reorder() {
+        use fnv_save::SaveGameKind as K;
+        let st = ScriptState::over_no_plugins();
+        let saved_plugins = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 10 },
+            PluginEntry { name: "RemovedMod.esp".into(), size: 20 },
+            PluginEntry { name: "ShiftedMod.esp".into(), size: 30 },
+        ];
+        let mut engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+        engine.active_quest = Some(0x0200_1111);
+        let body = new_save_body(st.rt.as_ref().unwrap().game.snapshot(), engine, K::Oblivion);
+        let mut hdr = SaveHeader::new(SaveKind::Manual).with_game_kind(K::Oblivion);
+        hdr.plugins = saved_plugins;
+        let dir = std::env::temp_dir().join(format!("nvf-obl-remap-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("save.nvfsave");
+        fnv_save::write(&path, &hdr, &[], &fnv_game::snapshot_serde::save_body_to_vec(&body).unwrap(), false).unwrap();
+
+        // Removing a mid-list plugin preserves `body.game_kind == Oblivion` and shifts higher indices.
+        let removed_plugins = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 10 },
+            PluginEntry { name: "ShiftedMod.esp".into(), size: 30 },
+        ];
+        let (loaded_hdr, loaded_body, order) = read_for_load(&path, &removed_plugins).unwrap();
+        let order = order.expect("removed plugin triggers remap");
+        assert_eq!(order.missing, vec!["RemovedMod.esp".to_string()]);
+        assert_eq!(loaded_hdr.game_kind, K::Oblivion);
+        assert_eq!(loaded_body.game_kind, K::Oblivion);
+        assert_eq!(loaded_body.engine.active_quest, Some(0x0100_1111));
+        assert!(check_save_game_kind(&path, &loaded_hdr, loaded_body.game_kind, K::Oblivion).is_ok());
+        assert!(check_save_game_kind(&path, &loaded_hdr, loaded_body.game_kind, K::Fnv).is_err());
+
+        // Reordering plugins also preserves `body.game_kind == Oblivion`.
+        let reordered_plugins = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 10 },
+            PluginEntry { name: "ShiftedMod.esp".into(), size: 30 },
+            PluginEntry { name: "RemovedMod.esp".into(), size: 20 },
+        ];
+        let (loaded_hdr, loaded_body, order) = read_for_load(&path, &reordered_plugins).unwrap();
+        assert!(order.is_some());
+        assert_eq!(loaded_body.game_kind, K::Oblivion);
+        assert_eq!(loaded_body.engine.active_quest, Some(0x0100_1111));
+        assert!(check_save_game_kind(&path, &loaded_hdr, loaded_body.game_kind, K::Oblivion).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p0_05_read_for_load_plus_apply_engine_remaps_hook_payloads_exactly_once() {
+        use fnv_save::SaveGameKind as K;
+        #[derive(Resource, Default)]
+        struct HookCapture(Option<serde_json::Value>);
+
+        fn remap_hex_form(s: &str, r: &fnv_save::PluginRemap) -> Option<String> {
+            let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+            let id = u32::from_str_radix(hex, 16).ok()?;
+            r.map(id).map(|m| format!("0x{m:08X}"))
+        }
+
+        const TEST_HOOK: SaveHook = SaveHook {
+            key: "test_hook_payload_v1",
+            save: |_| None,
+            load: |world, v| {
+                world.resource_mut::<HookCapture>().0 = Some(v.clone());
+            },
+            remap: Some(|v, r| {
+                if let Some(obj) = v.as_object_mut() {
+                    if let Some(list) = obj.get_mut("refs").and_then(serde_json::Value::as_array_mut) {
+                        let mapped: Vec<serde_json::Value> = list
+                            .iter()
+                            .filter_map(|item| item.as_str().and_then(|s| remap_hex_form(s, r)).map(serde_json::Value::String))
+                            .collect();
+                        *list = mapped;
+                    }
+                    if let Some(map) = obj.get_mut("by_id").and_then(serde_json::Value::as_object_mut) {
+                        *map = std::mem::take(map)
+                            .into_iter()
+                            .filter_map(|(k, val)| Some((remap_hex_form(&k, r)?, val)))
+                            .collect();
+                    }
+                }
+            }),
+        };
+
+        let st = ScriptState::over_no_plugins();
+        let saved_plugins = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 1 },
+            PluginEntry { name: "Alpha.esp".into(), size: 2 },
+            PluginEntry { name: "Beta.esp".into(), size: 3 },
+        ];
+        let mut engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+        engine.extra.insert(
+            "test_hook_payload_v1".into(),
+            serde_json::json!({
+                "refs": ["0x01001234", "0x02005678"],
+                "by_id": { "0x01001234": 10, "0x02005678": 20 }
+            }),
+        );
+        let body = new_save_body(st.rt.as_ref().unwrap().game.snapshot(), engine, K::Oblivion);
+        let mut hdr = SaveHeader::new(SaveKind::Manual).with_game_kind(K::Oblivion);
+        hdr.plugins = saved_plugins;
+        let dir = std::env::temp_dir().join(format!("nvf-p0-05-single-remap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("swap.nvfsave");
+        fnv_save::write(&path, &hdr, &[], &fnv_game::snapshot_serde::save_body_to_vec(&body).unwrap(), false).unwrap();
+
+        // 1. Swapping Alpha (01) <-> Beta (02): single remap produces 02 / 01 (double remap would revert to 01 / 02).
+        let swapped = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 1 },
+            PluginEntry { name: "Beta.esp".into(), size: 3 },
+            PluginEntry { name: "Alpha.esp".into(), size: 2 },
+        ];
+        let (_, loaded, order) = read_for_load(&path, &swapped).unwrap();
+        assert!(order.is_some());
+        let mut world = World::new();
+        world.insert_resource(ScriptState::over_no_plugins());
+        world.init_resource::<SaveHooks>();
+        world.init_resource::<SaveLog>();
+        world.init_resource::<HookCapture>();
+        world.resource_mut::<SaveHooks>().0.push(TEST_HOOK);
+        world.insert_resource(PendingEngine(loaded.engine, path.clone(), order));
+        apply_engine(&mut world);
+        assert_eq!(
+            world.resource::<HookCapture>().0,
+            Some(serde_json::json!({
+                "refs": ["0x02001234", "0x01005678"],
+                "by_id": { "0x02001234": 10, "0x01005678": 20 }
+            }))
+        );
+
+        // 2. Removing Alpha (01): Alpha drops, Beta shifts 02 -> 01 once (double remap would drop Beta too).
+        let alpha_removed = vec![
+            PluginEntry { name: "CustomWorld.esm".into(), size: 1 },
+            PluginEntry { name: "Beta.esp".into(), size: 3 },
+        ];
+        let (_, loaded, order) = read_for_load(&path, &alpha_removed).unwrap();
+        let mut world = World::new();
+        world.insert_resource(ScriptState::over_no_plugins());
+        world.init_resource::<SaveHooks>();
+        world.init_resource::<SaveLog>();
+        world.init_resource::<HookCapture>();
+        world.resource_mut::<SaveHooks>().0.push(TEST_HOOK);
+        world.insert_resource(PendingEngine(loaded.engine, path.clone(), order));
+        apply_engine(&mut world);
+        assert_eq!(
+            world.resource::<HookCapture>().0,
+            Some(serde_json::json!({
+                "refs": ["0x01005678"],
+                "by_id": { "0x01005678": 20 }
+            }))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_oblivion_saves_auto_detect_when_omitted_but_refuse_explicit_mismatch() {
+        use fnv_save::SaveGameKind as K;
+        let st = ScriptState::over_no_plugins();
+        let base_body = SaveBody::new(
+            st.rt.as_ref().unwrap().game.snapshot(),
+            EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() },
+        );
+        let dir = std::env::temp_dir().join(format!("nvf-legacy-obl-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_raw = |name: &str, hdr: &serde_json::Value, body: &serde_json::Value| -> PathBuf {
+            let p = dir.join(name);
+            let head_bytes = serde_json::to_vec(hdr).unwrap();
+            let body_bytes = serde_json::to_vec(body).unwrap();
+            let mut out = Vec::new();
+            out.extend_from_slice(b"NVFSAVE\0");
+            out.extend_from_slice(&1u32.to_le_bytes());
+            for blk in [head_bytes.as_slice(), &[][..], body_bytes.as_slice()] {
+                out.extend_from_slice(&(blk.len() as u32).to_le_bytes());
+                out.extend_from_slice(blk);
+            }
+            std::fs::write(&p, out).unwrap();
+            p
+        };
+
+        // 1. Full legacy Oblivion save: header + body both omit `game_kind`, plugins start with `Oblivion.esm`.
+        let mut hdr_legacy = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        hdr_legacy["plugins"] = serde_json::json!([
+            {"name": "Oblivion.esm", "size": 10},
+            {"name": "Removed.esp", "size": 20},
+            {"name": "Kept.esp", "size": 30}
+        ]);
+        let body_omitted = serde_json::to_value(&base_body).unwrap();
+        assert!(hdr_legacy.get("game_kind").is_none());
+        assert!(body_omitted.get("game_kind").is_none());
+        let p_legacy = write_raw("legacy_full.nvfsave", &hdr_legacy, &body_omitted);
+
+        let same_plugins = vec![
+            PluginEntry { name: "Oblivion.esm".into(), size: 10 },
+            PluginEntry { name: "Removed.esp".into(), size: 20 },
+            PluginEntry { name: "Kept.esp".into(), size: 30 },
+        ];
+        let (h, b, o) = read_for_load(&p_legacy, &same_plugins).unwrap();
+        assert!(o.is_none());
+        assert_eq!(h.game_kind, K::Oblivion);
+        assert_eq!(b.game_kind, K::Oblivion);
+        assert!(check_save_game_kind(&p_legacy, &h, b.game_kind, K::Oblivion).is_ok());
+        assert!(check_save_game_kind(&p_legacy, &h, b.game_kind, K::Fnv).is_err());
+
+        let reduced_plugins = vec![
+            PluginEntry { name: "Oblivion.esm".into(), size: 10 },
+            PluginEntry { name: "Kept.esp".into(), size: 30 },
+        ];
+        let (h, b, o) = read_for_load(&p_legacy, &reduced_plugins).unwrap();
+        assert!(o.is_some());
+        assert_eq!(h.game_kind, K::Oblivion);
+        assert_eq!(b.game_kind, K::Oblivion);
+        assert!(check_save_game_kind(&p_legacy, &h, b.game_kind, K::Oblivion).is_ok());
+
+        // 2. Partial legacy Oblivion save: header=`oblivion` (custom master), body omits `game_kind`.
+        let mut hdr_obl_custom = serde_json::to_value(SaveHeader::new(SaveKind::Manual).with_game_kind(K::Oblivion)).unwrap();
+        hdr_obl_custom["plugins"] = serde_json::json!([{"name": "CustomMaster.esm", "size": 10}]);
+        let p_partial = write_raw("legacy_partial.nvfsave", &hdr_obl_custom, &body_omitted);
+        let (h, b, _) = read_for_load(&p_partial, &[PluginEntry { name: "CustomMaster.esm".into(), size: 10 }]).unwrap();
+        assert_eq!(h.game_kind, K::Oblivion);
+        assert_eq!(b.game_kind, K::Oblivion);
+        assert!(check_save_game_kind(&p_partial, &h, b.game_kind, K::Oblivion).is_ok());
+
+        // 3. Negative control: explicit `"game_kind": "fnv"` in body under Oblivion header MUST still be refused.
+        let mut body_explicit_fnv = body_omitted.clone();
+        body_explicit_fnv["game_kind"] = serde_json::json!("fnv");
+        let p_mismatch = write_raw("explicit_mismatch.nvfsave", &hdr_obl_custom, &body_explicit_fnv);
+        let (h, b, _) = read_for_load(&p_mismatch, &[PluginEntry { name: "CustomMaster.esm".into(), size: 10 }]).unwrap();
+        assert_eq!(h.game_kind, K::Oblivion);
+        assert_eq!(b.game_kind, K::Fnv);
+        assert!(check_save_game_kind(&p_mismatch, &h, b.game_kind, K::Oblivion).is_err());
+
+        // 4. Negative control: FNV save (and hybrid TTW save) omitting `game_kind` stay FNV and are refused in Oblivion.
+        let mut hdr_fnv = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        hdr_fnv["plugins"] = serde_json::json!([
+            {"name": "FalloutNV.esm", "size": 10},
+            {"name": "Oblivion.esm", "size": 20}
+        ]);
+        let p_fnv = write_raw("fnv_hybrid.nvfsave", &hdr_fnv, &body_omitted);
+        let (h, b, _) = read_for_load(
+            &p_fnv,
+            &[
+                PluginEntry { name: "FalloutNV.esm".into(), size: 10 },
+                PluginEntry { name: "Oblivion.esm".into(), size: 20 },
+            ],
+        ).unwrap();
+        assert_eq!(h.game_kind, K::Fnv);
+        assert_eq!(b.game_kind, K::Fnv);
+        assert!(check_save_game_kind(&p_fnv, &h, b.game_kind, K::Oblivion).is_err());
+        assert!(check_save_game_kind(&p_fnv, &h, b.game_kind, K::Fnv).is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

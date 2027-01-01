@@ -1419,6 +1419,34 @@ fn check_size(path: &Path, section: &'static str, len: u64, limit: u64) -> Resul
     Ok(())
 }
 
+fn deserialize_present_value<'de, D>(d: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde::Deserialize::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct RawHeaderGameKind {
+    #[serde(default, deserialize_with = "deserialize_present_value")]
+    game_kind: Option<serde_json::Value>,
+}
+
+/// Returns true when a legacy save's plugin list unambiguously identifies an Oblivion
+/// load order (`Oblivion.esm` present and `FalloutNV.esm` absent, matching the title
+/// precedence in `fnv_install::GameKind`).
+pub fn plugins_indicate_legacy_oblivion(plugins: &[PluginEntry]) -> bool {
+    let has_fnv = plugins
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(fnv_install::GameKind::FalloutNV.master_esm()));
+    if has_fnv {
+        return false;
+    }
+    plugins
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(fnv_install::GameKind::Oblivion.master_esm()))
+}
+
 fn read_container(path: &Path, mut input: impl Read, len: u64, with_body: bool) -> Result<SaveFile, SaveError> {
     check_size(path, "save file", len, MAX_SAVE_BYTES)?;
     let io = |e: std::io::Error| match e.kind() {
@@ -1454,10 +1482,18 @@ fn read_container(path: &Path, mut input: impl Read, len: u64, with_body: bool) 
         }
         Ok(bytes)
     };
-    let header = block("save header", MAX_HEADER_BYTES)?;
+    let header_bytes = block("save header", MAX_HEADER_BYTES)?;
     let shot = block("save thumbnail", MAX_THUMBNAIL_BYTES)?;
-    let header = serde_json::from_slice(&header)
+    let mut header: SaveHeader = serde_json::from_slice(&header_bytes)
         .map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
+    let header_omitted_game_kind = serde_json::from_slice::<RawHeaderGameKind>(&header_bytes)
+        .is_ok_and(|probe| probe.game_kind.is_none());
+    if header_omitted_game_kind
+        && header.game_kind.is_fnv()
+        && plugins_indicate_legacy_oblivion(&header.plugins)
+    {
+        header.game_kind = SaveGameKind::Oblivion;
+    }
     let body = if with_body { block("save body", MAX_SAVE_BYTES)? } else { Vec::new() };
     Ok(SaveFile { header, shot, body })
 }
@@ -3014,6 +3050,78 @@ mod tests {
         let err = write(&ess_path, &obl_hdr, b"", b"{}", false).unwrap_err();
         assert!(matches!(err, SaveError::RefusedOverwriteEss(_)), "{err:?}");
         assert_eq!(fs::read(&ess_path).unwrap(), b"TES4SAVEGAME");
+
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn legacy_pre_game_kind_oblivion_header_auto_detects_safely() {
+        let d = dir("legacy-oblivion-header");
+        fs::create_dir_all(&d).unwrap();
+        let write_raw_header = |name: &str, header_json: serde_json::Value| -> PathBuf {
+            let p = path_of(&d, name).unwrap();
+            let head = serde_json::to_vec(&header_json).unwrap();
+            let mut out = Vec::new();
+            out.extend_from_slice(MAGIC);
+            out.extend_from_slice(&CONTAINER_VERSION.to_le_bytes());
+            put(&mut out, &head);
+            put(&mut out, b"");
+            put(&mut out, b"{}");
+            fs::write(&p, out).unwrap();
+            p
+        };
+
+        // 1. Legacy Oblivion save: header omits `game_kind`, plugins include `Oblivion.esm`.
+        let mut legacy_obl = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        legacy_obl["plugins"] = serde_json::json!([
+            {"name": "Oblivion.esm", "size": 100},
+            {"name": "CustomMod.esp", "size": 50}
+        ]);
+        assert!(legacy_obl.get("game_kind").is_none());
+        let p_legacy = write_raw_header("legacy_obl", legacy_obl);
+        assert_eq!(read_header(&p_legacy).unwrap().header.game_kind, SaveGameKind::Oblivion);
+
+        // 2. Explicit `"game_kind": "fnv"` is never overridden even with `Oblivion.esm` listed.
+        let mut explicit_fnv = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        explicit_fnv["game_kind"] = serde_json::json!("fnv");
+        explicit_fnv["plugins"] = serde_json::json!([{"name": "Oblivion.esm", "size": 100}]);
+        let p_explicit_fnv = write_raw_header("explicit_fnv", explicit_fnv);
+        assert_eq!(read_header(&p_explicit_fnv).unwrap().header.game_kind, SaveGameKind::Fnv);
+
+        // 3. Hybrid / TTW (`FalloutNV.esm` + `Oblivion.esm`) stays FNV.
+        let mut hybrid = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        hybrid["plugins"] = serde_json::json!([
+            {"name": "FalloutNV.esm", "size": 200},
+            {"name": "Oblivion.esm", "size": 100}
+        ]);
+        let p_hybrid = write_raw_header("hybrid_fnv", hybrid);
+        assert_eq!(read_header(&p_hybrid).unwrap().header.game_kind, SaveGameKind::Fnv);
+
+        // 4. Ordinary FNV save stays FNV.
+        let mut normal_fnv = serde_json::to_value(SaveHeader::new(SaveKind::Manual)).unwrap();
+        normal_fnv["plugins"] = serde_json::json!([{"name": "FalloutNV.esm", "size": 200}]);
+        let p_fnv = write_raw_header("normal_fnv", normal_fnv);
+        assert_eq!(read_header(&p_fnv).unwrap().header.game_kind, SaveGameKind::Fnv);
+
+        // `list_for_game` lists the legacy Oblivion save only under Oblivion, never FNV.
+        let obl_listed: Vec<PathBuf> = list_for_game(&d, SaveGameKind::Oblivion)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        let fnv_listed: Vec<PathBuf> = list_for_game(&d, SaveGameKind::Fnv)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
+        assert_eq!(obl_listed, vec![p_legacy.clone()]);
+        assert!(!fnv_listed.contains(&p_legacy));
+        assert!(fnv_listed.contains(&p_explicit_fnv));
+        assert!(fnv_listed.contains(&p_hybrid));
+        assert!(fnv_listed.contains(&p_fnv));
+
+        // FNV cannot overwrite the detected legacy Oblivion save.
+        let err = check_destination_game(&p_legacy, SaveGameKind::Fnv).unwrap_err();
+        assert!(matches!(err, SaveError::WrongGameKind(_, SaveGameKind::Oblivion, SaveGameKind::Fnv)));
+        assert!(check_destination_game(&p_legacy, SaveGameKind::Oblivion).is_ok());
 
         let _ = fs::remove_dir_all(&d);
     }
