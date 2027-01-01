@@ -3171,19 +3171,6 @@ fn step_probe_world(world: &mut World) {
             }
         }
         StepStage::Observe => {
-            if matches!(step_id.as_str(), "sword" | "melee") && !runner.sword_setup_ready {
-                runner
-                    .step_fields
-                    .insert("sword_setup_ready".into(), json!(false));
-                runner.step_fields.insert("sword".into(), json!(false));
-                if step_id == "melee" {
-                    runner.step_fields.insert("hit".into(), json!(false));
-                    runner.step_fields.insert("hp_delta".into(), json!(0.0));
-                }
-                if let Some(err) = runner.sword_setup_error.clone() {
-                    runner.step_fields.insert("error".into(), json!(err));
-                }
-            }
             if runner.fixture_provisioned {
                 runner
                     .step_fields
@@ -3301,6 +3288,21 @@ fn step_probe_world(world: &mut World) {
                     runner
                         .step_fields
                         .insert("changed_groups".into(), json!(changed));
+                }
+            }
+            // Enforce failed sword/melee setup overrides AFTER every receipt observer
+            // so a stale OblivionCombatState weapon cannot overwrite `sword=false`.
+            if matches!(step_id.as_str(), "sword" | "melee") && !runner.sword_setup_ready {
+                runner
+                    .step_fields
+                    .insert("sword_setup_ready".into(), json!(false));
+                runner.step_fields.insert("sword".into(), json!(false));
+                if step_id == "melee" {
+                    runner.step_fields.insert("hit".into(), json!(false));
+                    runner.step_fields.insert("hp_delta".into(), json!(0.0));
+                }
+                if let Some(err) = runner.sword_setup_error.clone() {
+                    runner.step_fields.insert("error".into(), json!(err));
                 }
             }
             let file_name = format!("{step_id}.png");
