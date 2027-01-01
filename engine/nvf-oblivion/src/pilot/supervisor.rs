@@ -45,6 +45,25 @@ pub fn parse_cli_navigation_policy(raw: &str) -> Result<PilotNavigationPolicy, S
     }
 }
 
+/// Resolve the effective TES4-only navigation policy. Non-TES4 (FNV / sibling) games
+/// always evaluate to `None` so `--pilot-navigation-policy` never alters sibling-game pilots.
+pub fn effective_tes4_navigation_policy(
+    is_oblivion: bool,
+    requested: Option<PilotNavigationPolicy>,
+) -> Option<PilotNavigationPolicy> {
+    if is_oblivion { requested } else { None }
+}
+
+/// Opening-hours locked-door wait recovery is gated strictly to TES4 runs with an active
+/// navigation policy; omitted-policy (`None`) and sibling-game runs preserve the original
+/// door-blacklist fallback unchanged.
+pub fn opening_hours_wait_allowed(
+    is_oblivion: bool,
+    policy: Option<PilotNavigationPolicy>,
+) -> bool {
+    is_oblivion && policy.is_some()
+}
+
 /// Configurable pilot assistance defaults measured in game units.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AssistanceConfig {
@@ -3433,5 +3452,49 @@ mod tests {
         for p in [assisted_sidecar, prepared_sidecar, clean_sidecar, log_path] {
             let _ = std::fs::remove_file(p);
         }
+    }
+
+    #[test]
+    fn effective_tes4_navigation_policy_ignores_policy_for_sibling_games() {
+        for req in [
+            None,
+            Some(PilotNavigationPolicy::Assisted),
+            Some(PilotNavigationPolicy::Strict),
+        ] {
+            assert_eq!(
+                effective_tes4_navigation_policy(false, req),
+                None,
+                "sibling-game pilots must ignore navigation policy {req:?}"
+            );
+            assert_eq!(
+                effective_tes4_navigation_policy(true, req),
+                req,
+                "TES4 pilots must preserve requested policy {req:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn opening_hours_wait_requires_oblivion_and_active_policy() {
+        assert!(
+            !opening_hours_wait_allowed(true, None),
+            "omitted-policy TES4 run must retain legacy door-blacklist fallback"
+        );
+        assert!(!opening_hours_wait_allowed(
+            false,
+            Some(PilotNavigationPolicy::Assisted)
+        ));
+        assert!(!opening_hours_wait_allowed(
+            false,
+            Some(PilotNavigationPolicy::Strict)
+        ));
+        assert!(opening_hours_wait_allowed(
+            true,
+            Some(PilotNavigationPolicy::Assisted)
+        ));
+        assert!(opening_hours_wait_allowed(
+            true,
+            Some(PilotNavigationPolicy::Strict)
+        ));
     }
 }

@@ -553,15 +553,19 @@ impl Plugin for PilotPlugin {
                 for c in &chains {
                     info!("pilot: chain {}: {} steps{}", c.name, c.actions.len(), if c.expect.is_empty() { "" } else { ", compared with a headless trace" });
                 }
+                let effective_policy = nvf_oblivion::pilot::effective_tes4_navigation_policy(
+                    nvf_assets::data::oblivion_game(),
+                    self.navigation_policy,
+                );
                 let mut god = self.god;
-                if self.navigation_policy.is_some() && god {
-                    warn!("pilot: god mode prohibited under navigation policy {:?}; forcing god=false", self.navigation_policy);
+                if effective_policy.is_some() && god {
+                    warn!("pilot: god mode prohibited under navigation policy {:?}; forcing god=false", effective_policy);
                     god = false;
                 }
                 if god {
                     nvf_play::combat::set_god_mode(true);
                     info!("pilot: god mode on: the player takes no damage and its magazine stays full (--pilot-no-god for a run without)");
-                } else if self.navigation_policy.is_some() {
+                } else if effective_policy.is_some() {
                     nvf_play::combat::set_god_mode(false);
                 }
                 if self.campaign {
@@ -574,15 +578,15 @@ impl Plugin for PilotPlugin {
                     self.fail_fast, std::env::var_os("NVF_PILOT_FAIL_FAST").as_deref(),
                     nvf_assets::data::oblivion_game(), count, self.campaign, self.follow, pilot.batch,
                 );
-                let effective_strict_target = self.strict_target || self.navigation_policy.is_some();
+                let effective_strict_target = self.strict_target || effective_policy.is_some();
                 let resolved_log = resolve_intervention_log(
-                    self.navigation_policy,
+                    effective_policy,
                     self.intervention_log.as_deref(),
                     self.out.as_deref(),
                 );
                 let parent_save_digest = match resolve_parent_save_digest(
                     self.parent_save.as_deref(),
-                    self.navigation_policy.is_some(),
+                    effective_policy.is_some(),
                 ) {
                     Ok(d) => d,
                     Err(why) => {
@@ -599,14 +603,14 @@ impl Plugin for PilotPlugin {
                 pilot.save_load = self.save_load;
                 pilot.strict_target = effective_strict_target;
                 pilot.supervisor = nvf_oblivion::pilot::MovementSupervisor::new(
-                    self.navigation_policy,
+                    effective_policy,
                     nvf_oblivion::pilot::AssistanceConfig::default(),
                     resolved_log.clone(),
                 );
                 pilot.supervisor.enable_rev2(nvf_assets::data::oblivion_game());
                 let ancestry = pilot.current_ancestry_key();
                 pilot.supervisor.set_ancestry_key(ancestry.clone());
-                if self.navigation_policy.is_some() {
+                if effective_policy.is_some() {
                     if let Some(parent_path) = self.parent_save.as_deref() {
                         pilot
                             .supervisor
@@ -614,7 +618,7 @@ impl Plugin for PilotPlugin {
                     }
                 }
                 pilot.budget_checkpoint = budget_checkpoint_path(resolved_log.as_deref());
-                if self.navigation_policy == Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted)
+                if effective_policy == Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted)
                     && self.from.is_some()
                 {
                     let load_res = match &pilot.budget_checkpoint {
@@ -646,7 +650,7 @@ impl Plugin for PilotPlugin {
                     turbo: self.turbo,
                 };
                 pilot.effective_settings = record_effective_settings(
-                    self.navigation_policy,
+                    effective_policy,
                     effective_strict_target,
                     god,
                     &startup,
@@ -4956,7 +4960,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     w.pending_transit_door = None;
                     return Walked::Going;
                 }
-                if tes4
+                if nvf_oblivion::pilot::opening_hours_wait_allowed(tes4, p.supervisor.policy())
                     && matches!(here.space, Space::World(_))
                     && !w.opening_wait_doors.contains(&d.door)
                     && p.defend.is_none()

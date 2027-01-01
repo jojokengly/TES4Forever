@@ -2918,7 +2918,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             known: args.pilot_known.clone(),
             save_load: args.pilot_save_load,
             strict_target: args.pilot_strict_target,
-            navigation_policy: args.pilot_navigation_policy,
+            navigation_policy: nvf_oblivion::pilot::effective_tes4_navigation_policy(
+                is_oblivion,
+                args.pilot_navigation_policy,
+            ),
             intervention_log: args.pilot_intervention_log.clone(),
             fast_travel: args.pilot_fast_travel,
             speed: pilot_speed,
