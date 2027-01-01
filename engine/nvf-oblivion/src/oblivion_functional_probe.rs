@@ -1802,6 +1802,24 @@ fn step_probe_world(world: &mut World) {
                 world.insert_resource(runner);
                 return;
             }
+            if step_id == "portrait" {
+                let choices_ready = world
+                    .get_resource::<nvf_play::script::ScriptState>()
+                    .and_then(|s| s.rt.as_ref())
+                    .and_then(|rt| rt.game.dialogue.as_ref())
+                    .is_some_and(|d| !d.choices.is_empty());
+                runner
+                    .step_fields
+                    .insert("choices_ready".into(), json!(choices_ready));
+                if !choices_ready {
+                    let msg = format!(
+                        "portrait dialogue choices unavailable after {} ticks",
+                        runner.ticks
+                    );
+                    warn!("functional probe: {msg}");
+                    runner.step_fields.insert("error".into(), json!(msg));
+                }
+            }
             if step_id == "goodsprings" {
                 let inserted = runner
                     .step_fields

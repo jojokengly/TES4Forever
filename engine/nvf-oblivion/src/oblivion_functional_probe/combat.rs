@@ -209,23 +209,25 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             },
         );
         // In default zero-bypass mode, equip any bow and ammo the player ALREADY owns in
-        // inventory (never injecting or granting items) via the real `GameWorld::equip` consumer.
+        // inventory (never injecting or granting items) via the real `GameWorld::equip` consumer,
+        // and verify both bow + ammo are actually equipped before drawing.
         let lo = world
             .get_resource::<nvf_play::PlayWorld>()
             .map(|pw| pw.0.lo);
-        super::interactions::live(world, |g| {
+        let bow_and_ammo_ready = super::interactions::live(world, |g| {
             let player = FormId::PLAYER_REF;
-            let owned: Vec<(FormId, bool)> = g
-                .world
-                .peek(player)
-                .and_then(|r| r.inventory.as_ref())
-                .map(|inv| {
-                    inv.groups()
-                        .filter(|(_, _, c)| *c > 0)
-                        .map(|(k, ex, _)| (k, ex.equipped))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let read_owned = |world: &fnv_sim::World| -> Vec<(FormId, bool)> {
+                world
+                    .peek(player)
+                    .and_then(|r| r.inventory.as_ref())
+                    .map(|inv| {
+                        inv.groups()
+                            .filter(|(_, _, c)| *c > 0)
+                            .map(|(k, ex, _)| (k, ex.equipped))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
             let is_bow = |k: FormId| {
                 lo.is_some_and(|lo| {
                     matches!(
@@ -234,9 +236,13 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                     )
                 })
             };
+            let owned = read_owned(&g.world);
             if !owned.iter().any(|(k, eq)| *eq && is_bow(*k)) {
                 if let Some((bow, _)) = owned.iter().find(|(k, _)| is_bow(*k)) {
-                    let _ = g.world.equip(player, *bow);
+                    if let Err(err) = g.world.equip(player, *bow) {
+                        warn!("functional probe: {id} failed to equip bow {:08X}: {err:?}", bow.0);
+                        return false;
+                    }
                 }
             }
             if !owned
@@ -247,13 +253,30 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                     .iter()
                     .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"AMMO"))
                 {
-                    let _ = g.world.equip(player, *ammo);
+                    if let Err(err) = g.world.equip(player, *ammo) {
+                        warn!("functional probe: {id} failed to equip ammo {:08X}: {err:?}", ammo.0);
+                        return false;
+                    }
                 }
             }
-        });
-        if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
-            ctrl.pov = nvf_play::control::Pov::First;
-            ctrl.weapon_out = true;
+            let verified = read_owned(&g.world);
+            let bow_equipped = verified.iter().any(|(k, eq)| *eq && is_bow(*k));
+            let ammo_equipped = verified
+                .iter()
+                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"AMMO"));
+            if !bow_equipped || !ammo_equipped {
+                warn!(
+                    "functional probe: {id} bow setup verification failed (bow_equipped={bow_equipped}, ammo_equipped={ammo_equipped})"
+                );
+            }
+            bow_equipped && ammo_equipped
+        })
+        .unwrap_or(false);
+        if bow_and_ammo_ready {
+            if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+                ctrl.pov = nvf_play::control::Pov::First;
+                ctrl.weapon_out = true;
+            }
         }
         return;
     }

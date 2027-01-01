@@ -2400,6 +2400,9 @@ pub(crate) fn fight(
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).
     let blocked_blows: Vec<BlockedBlow> = std::mem::take(&mut combat.blocked_blows);
+    if nvf_assets::data::oblivion_game() {
+        nvf_oblivion::oblivion_telemetry::record_drained_blocked_blows(&blocked_blows);
+    }
     // Who is crouched to fire: their eyes are lower (§14.2).
     let crouched_now: std::collections::HashSet<u32> = rt.game.awareness.crouching.iter().map(|a| a.0).collect();
     let mut guarding: HashMap<FormId, [f32; 2]> = HashMap::new();

@@ -2080,11 +2080,55 @@ pub fn emit_block_event(
     );
 }
 
+/// Monotonic session generation incremented whenever a save/load/new-game session reset occurs.
+static TELEMETRY_SESSION_EPOCH: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// Returns the current telemetry session epoch.
+fn current_telemetry_session_epoch() -> u64 {
+    TELEMETRY_SESSION_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Durable cross-system queue capturing [`nvf_play::combat::BlockedBlow`] entries at the exact
+/// `std::mem::take(&mut combat.blocked_blows)` drain boundary in `npc_combat.rs`, ensuring
+/// consecutive equal-length batches are never lost regardless of ECS system ordering.
+static DRAINED_BLOCKED_BLOWS: Mutex<Vec<nvf_play::combat::BlockedBlow>> = Mutex::new(Vec::new());
+
+/// Records drained [`nvf_play::combat::BlockedBlow`] entries immediately at the drain boundary.
+/// No-op when telemetry is disabled or `blows` is empty.
+pub fn record_drained_blocked_blows(blows: &[nvf_play::combat::BlockedBlow]) {
+    if !is_enabled() || blows.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = DRAINED_BLOCKED_BLOWS.lock() {
+        q.extend_from_slice(blows);
+    }
+}
+
+fn take_drained_blocked_blows() -> Vec<nvf_play::combat::BlockedBlow> {
+    DRAINED_BLOCKED_BLOWS
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
+/// Save/load/new-game session reset hook registered via [`nvf_play::save::add_reset_hook`]:
+/// advances the session epoch and clears cross-session telemetry queues so all observers
+/// re-baseline cleanly without emitting spurious transitions or suppressing real events.
+pub fn reset_telemetry_observers(_world: &mut bevy::prelude::World) {
+    TELEMETRY_SESSION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    if let Ok(mut q) = DRAINED_BLOCKED_BLOWS.lock() {
+        q.clear();
+    }
+    clear_resisted_arrest_guards();
+}
+
 /// Register the zero-overhead read-only Oblivion telemetry observer systems and voice PCM tap.
 pub fn install(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
     nvf_play::voice::set_voice_pcm_tap(Some(on_voice_pcm_decoded_for_speaker));
     nvf_play::sfx::set_sound_path_tap(Some(finalize_potion_consume_sfx_for_path));
+    nvf_play::save::add_reset_hook(app, reset_telemetry_observers);
     app.add_systems(
         Update,
         (
@@ -2122,10 +2166,11 @@ const EXTERIOR_ECOLOGY_CENSUS_RADIUS_UNITS: f32 = 10_240.0;
 
 /// Cumulative per-worldspace exterior ecology route census: retains unique observed
 /// `CREA`/`LVLC` reference FormIDs across multi-cell exterior routes in the active
-/// worldspace, resetting cleanly whenever the player enters an interior or changes
-/// exterior worldspace.
+/// worldspace, resetting cleanly whenever the player enters an interior, changes
+/// exterior worldspace, or starts a new session.
 #[derive(Default)]
 struct ExteriorEcologyRouteCensus {
+    session_epoch: u64,
     world: Option<fnv_sim::FormId>,
     observed: HashMap<fnv_sim::FormId, (String, f32)>,
 }
@@ -2140,6 +2185,20 @@ impl ExteriorEcologyRouteCensus {
         if self.world != Some(current_world) {
             self.world = Some(current_world);
             self.observed.clear();
+        }
+    }
+
+    /// Synchronizes session epoch and active exterior worldspace on every frame (before any
+    /// sampling throttle) so rapid `WorldA -> WorldB -> WorldA`, interior round-trips, or
+    /// same-world session restarts immediately reset prior route observations.
+    fn sync_frame(&mut self, session_epoch: u64, current_world: Option<fnv_sim::FormId>) {
+        if self.session_epoch != session_epoch {
+            self.session_epoch = session_epoch;
+            self.reset();
+        }
+        match current_world {
+            Some(w) => self.begin_world(w),
+            None => self.reset(),
         }
     }
 
@@ -2803,18 +2862,17 @@ fn observe_actors_and_ecology(
         }
     }
 
-    // D10: 2.0s exterior LVLC / ACRE cumulative route ecology census.
+    // D10: Per-frame exterior worldspace & session transition tracking (before the 2.0s
+    // census throttle) so rapid `WorldA -> WorldB -> WorldA` or session restarts reset cleanly.
+    let session_epoch = current_telemetry_session_epoch();
     let current_world = location
         .as_deref()
         .filter(|l| l.interior.is_none())
         .map(|l| fnv_sim::FormId(l.world));
-    if current_world.is_none() {
-        eco_census.reset();
-    }
+    eco_census.sync_frame(session_epoch, current_world);
     if *eco_accum >= 2.0 {
         *eco_accum = 0.0;
         if let Some(current_world) = current_world {
-            eco_census.begin_world(current_world);
             if let (Some(sim), Some(rt), Some(p), Some(pw)) = (
                 sim.as_deref(),
                 script.as_deref().and_then(|s| s.rt.as_ref()),
@@ -3109,7 +3167,7 @@ struct PendingTeleportObservation {
 
 #[derive(Default)]
 struct BlockObserverLocal {
-    last_blocked_len: usize,
+    session_epoch: u64,
 }
 
 /// Pure helper computing damage reduction fraction from a confirmed [`nvf_play::combat::BlockedBlow`].
@@ -3121,25 +3179,20 @@ fn blocked_blow_reduction_fraction(damage: f32, dealt: f32) -> Option<f32> {
     Some(((damage - dealt) / damage).clamp(0.0, 1.0))
 }
 
-/// Processes newly recorded [`nvf_play::combat::BlockedBlow`] entries for `PLAYER_REF`
+/// Processes drained [`nvf_play::combat::BlockedBlow`] entries for `PLAYER_REF`
 /// and emits `block_event` strictly for confirmed player blocks.
-fn process_blocked_blows(
+fn process_drained_blocked_blows(
     blows: &[nvf_play::combat::BlockedBlow],
-    last_blocked_len: &mut usize,
     frame_forced: &[nvf_play::combat::ForcedHitReaction],
     ai_state: Option<&crate::ai::OblivionAiSystemState>,
 ) {
-    let cur_len = blows.len();
-    if cur_len < *last_blocked_len {
-        *last_blocked_len = 0;
-    }
-    if cur_len == *last_blocked_len {
+    if blows.is_empty() {
         return;
     }
     let defender_staggers = frame_forced
         .iter()
         .any(|f| f.form_id == fnv_sim::FormId::PLAYER_REF.0 && f.by == "stagger");
-    for blow in &blows[*last_blocked_len..cur_len] {
+    for blow in blows {
         if blow.blocker != fnv_sim::FormId::PLAYER_REF {
             continue;
         }
@@ -3157,74 +3210,56 @@ fn process_blocked_blows(
             .is_some_and(|npc| npc.recoil_timer > 0.0);
         emit_block_event(true, reduction, attacker_recoils, defender_staggers);
     }
-    *last_blocked_len = cur_len;
 }
 
-/// D07: Read-only ECS observer for confirmed player shield/weapon block & attacker recoil events.
+/// D07: Read-only ECS observer for confirmed player shield/weapon block & attacker recoil events,
+/// consuming the durable queue captured at `npc_combat.rs`'s `std::mem::take` drain boundary.
 fn observe_block_telemetry(
-    combat: Option<bevy::prelude::Res<nvf_play::combat::Combat>>,
     ai_state: Option<bevy::prelude::Res<crate::ai::OblivionAiSystemState>>,
     mut forced: bevy::prelude::MessageReader<nvf_play::combat::ForcedHitReaction>,
     mut local: bevy::prelude::Local<BlockObserverLocal>,
 ) {
+    let session_epoch = current_telemetry_session_epoch();
+    if local.session_epoch != session_epoch {
+        local.session_epoch = session_epoch;
+    }
     let frame_forced: Vec<nvf_play::combat::ForcedHitReaction> = forced.read().copied().collect();
-    let Some(combat) = combat.as_deref() else {
-        return;
-    };
-    process_blocked_blows(
-        &combat.blocked_blows,
-        &mut local.last_blocked_len,
-        &frame_forced,
-        ai_state.as_deref(),
-    );
+    let drained = take_drained_blocked_blows();
+    process_drained_blocked_blows(&drained, &frame_forced, ai_state.as_deref());
 }
 
 #[derive(Default)]
 struct InventoryObserverLocal {
+    session_epoch: u64,
     initialized: bool,
     counts: HashMap<u32, i32>,
     equipped: std::collections::HashSet<u32>,
     known_drops: std::collections::HashSet<u32>,
 }
 
-/// D09: Read-only ECS observer for real player `equip`, `unequip`, and `drop` transitions
-/// directly against authoritative `SimState::world` player inventory & `player_drop` world refs.
-/// Seeds silently on the first observed inventory frame so initial equipment never fabricates events.
-fn observe_inventory_actions(
-    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
-    mut local: bevy::prelude::Local<InventoryObserverLocal>,
+/// Pure step function for `observe_inventory_actions`, resetting cleanly on session epoch
+/// changes so consecutive sessions with reused FormIDs never emit spurious transitions
+/// or suppress real inventory actions.
+fn step_inventory_observer(
+    local: &mut InventoryObserverLocal,
+    session_epoch: u64,
+    cur_counts: HashMap<u32, i32>,
+    cur_equipped: std::collections::HashSet<u32>,
+    player_drops: &[(u32, u32)],
 ) {
-    let Some(sim) = sim.as_deref() else {
-        return;
-    };
-    let Some(inv) = sim
-        .world
-        .peek(fnv_sim::FormId::PLAYER_REF)
-        .and_then(|r| r.inventory.as_ref())
-    else {
-        return;
-    };
-
-    let mut cur_counts: HashMap<u32, i32> = HashMap::new();
-    let mut cur_equipped: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    for (item_id, ex, count) in inv.groups() {
-        if count <= 0 {
-            continue;
-        }
-        *cur_counts.entry(item_id.0).or_insert(0) += count;
-        if ex.equipped {
-            cur_equipped.insert(item_id.0);
-        }
+    if local.session_epoch != session_epoch {
+        *local = InventoryObserverLocal {
+            session_epoch,
+            ..Default::default()
+        };
     }
 
     if !local.initialized {
         local.initialized = true;
         local.counts = cur_counts;
         local.equipped = cur_equipped;
-        for (ref_id, st) in sim.world.non_actor_created() {
-            if st.player_drop {
-                local.known_drops.insert(ref_id.0);
-            }
+        for &(ref_id, _) in player_drops {
+            local.known_drops.insert(ref_id);
         }
         return;
     }
@@ -3246,10 +3281,10 @@ fn observe_inventory_actions(
     }
 
     let mut new_drops: Vec<(u32, u32)> = Vec::new();
-    for (ref_id, st) in sim.world.non_actor_created() {
-        if st.player_drop && !local.known_drops.contains(&ref_id.0) {
-            local.known_drops.insert(ref_id.0);
-            new_drops.push((ref_id.0, st.base.0));
+    for &(ref_id, base_id) in player_drops {
+        if !local.known_drops.contains(&ref_id) {
+            local.known_drops.insert(ref_id);
+            new_drops.push((ref_id, base_id));
         }
     }
     new_drops.sort_unstable();
@@ -3273,12 +3308,140 @@ fn observe_inventory_actions(
     local.equipped = cur_equipped;
 }
 
+/// D09: Read-only ECS observer for real player `equip`, `unequip`, and `drop` transitions
+/// directly against authoritative `SimState::world` player inventory & `player_drop` world refs.
+/// Seeds silently on the first observed inventory frame of each session so initial equipment
+/// never fabricates events.
+fn observe_inventory_actions(
+    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
+    mut local: bevy::prelude::Local<InventoryObserverLocal>,
+) {
+    let session_epoch = current_telemetry_session_epoch();
+    let Some(sim) = sim.as_deref() else {
+        *local = InventoryObserverLocal {
+            session_epoch,
+            ..Default::default()
+        };
+        return;
+    };
+    let Some(inv) = sim
+        .world
+        .peek(fnv_sim::FormId::PLAYER_REF)
+        .and_then(|r| r.inventory.as_ref())
+    else {
+        return;
+    };
+
+    let mut cur_counts: HashMap<u32, i32> = HashMap::new();
+    let mut cur_equipped: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    for (item_id, ex, count) in inv.groups() {
+        if count <= 0 {
+            continue;
+        }
+        *cur_counts.entry(item_id.0).or_insert(0) += count;
+        if ex.equipped {
+            cur_equipped.insert(item_id.0);
+        }
+    }
+
+    let player_drops: Vec<(u32, u32)> = sim
+        .world
+        .non_actor_created()
+        .filter(|(_, st)| st.player_drop)
+        .map(|(ref_id, st)| (ref_id.0, st.base.0))
+        .collect();
+
+    step_inventory_observer(&mut local, session_epoch, cur_counts, cur_equipped, &player_drops);
+}
+
+/// Maximum real-time window (seconds) to confirm a dispatched fast-travel arrival before
+/// expiring it so later unrelated visits within horizontal tolerance cannot falsely confirm.
+const FAST_TRAVEL_CONFIRM_TIMEOUT_SECS: f64 = 15.0;
+
+#[derive(Clone)]
+struct PendingFastTravelObservation {
+    rec: nvf_play::pipboy::data::travel::FastTravelArrivalRecord,
+    started_at: f64,
+    session_epoch: u64,
+}
+
+#[derive(Debug, PartialEq)]
+enum FastTravelConfirmation {
+    Pending,
+    ExpiredOrInvalidated,
+    Confirmed { hours: Option<f32> },
+}
+
+/// Pure evaluator for pending fast-travel confirmation: invalidates on session change,
+/// cancellation (`active_record_present == false`), replacement by a newer `seq`, or
+/// expiry past [`FAST_TRAVEL_CONFIRM_TIMEOUT_SECS`].
+#[allow(clippy::too_many_arguments)]
+fn evaluate_pending_fast_travel(
+    pending: &mut Option<PendingFastTravelObservation>,
+    last_ft_seq: &mut u64,
+    latest_record: Option<&nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
+    now: f64,
+    session_epoch: u64,
+    cur_interior: Option<u32>,
+    cur_world: Option<u32>,
+    cur_feet: Option<[f32; 3]>,
+) -> FastTravelConfirmation {
+    match latest_record {
+        Some(rec) => {
+            if rec.seq != *last_ft_seq {
+                *last_ft_seq = rec.seq;
+                *pending = Some(PendingFastTravelObservation {
+                    rec: rec.clone(),
+                    started_at: now,
+                    session_epoch,
+                });
+            }
+        }
+        None => {
+            // Cancelled or cleared in `travel::Pending`.
+            if pending.take().is_some() {
+                return FastTravelConfirmation::ExpiredOrInvalidated;
+            }
+            return FastTravelConfirmation::Pending;
+        }
+    }
+
+    let Some(active) = pending.as_ref() else {
+        return FastTravelConfirmation::Pending;
+    };
+    if active.session_epoch != session_epoch
+        || now < active.started_at
+        || (now - active.started_at) > FAST_TRAVEL_CONFIRM_TIMEOUT_SECS
+    {
+        *pending = None;
+        return FastTravelConfirmation::ExpiredOrInvalidated;
+    }
+
+    let cell_matches = match (active.rec.dest_cell, active.rec.dest_world, cur_interior, cur_world) {
+        (Some(c), None, Some(ic), _) => ic == c,
+        (_, Some(w), None, Some(cw)) => cw == w,
+        _ => false,
+    };
+    let pos_matches = cur_feet.is_some_and(|feet| {
+        let d2 = (feet[0] - active.rec.dest_feet[0]).powi(2)
+            + (feet[1] - active.rec.dest_feet[1]).powi(2);
+        d2 <= 1024.0 * 1024.0
+    });
+    if cell_matches && pos_matches {
+        let hours = active.rec.observed_hours_advanced;
+        *pending = None;
+        FastTravelConfirmation::Confirmed { hours }
+    } else {
+        FastTravelConfirmation::Pending
+    }
+}
+
 #[derive(Default)]
 struct CrimeTravelLocal {
+    session_epoch: u64,
     last_bounty: Option<i32>,
-    last_alarm_active: bool,
-    last_guard_alerted: bool,
-    witness_emitted: bool,
+    last_alarm: Option<(u32, f32)>,
+    guard_detect_emitted: bool,
     guard_arrive_emitted: bool,
     last_arrest_open: bool,
     last_resisted_guard_state: HashMap<u32, (bool, bool)>,
@@ -3286,7 +3449,7 @@ struct CrimeTravelLocal {
     last_teleport_seq: u64,
     pending_teleport: Option<PendingTeleportObservation>,
     last_ft_seq: u64,
-    pending_ft_arrival: Option<nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
+    pending_ft_arrival: Option<PendingFastTravelObservation>,
     last_lodged_prompt: Option<u32>,
     known_lodged_arrows: HashMap<u32, fnv_sim::FormId>,
 }
@@ -3310,30 +3473,19 @@ fn observe_crime_and_travel(
     mut local: bevy::prelude::Local<CrimeTravelLocal>,
 ) {
     let now = time.elapsed_secs_f64();
+    let session_epoch = current_telemetry_session_epoch();
+    if local.session_epoch != session_epoch {
+        *local = CrimeTravelLocal {
+            session_epoch,
+            ..Default::default()
+        };
+    }
 
-    // D06: Observe live bounty changes, witness/alarm transitions, guard detection, guard arrival,
-    // real guard combat/weapon-drawn state strictly for guards that actually underwent Resist Arrest,
-    // and GuardArrest dialogue opening.
+    // D06: Observe live bounty changes, confirmed witnessed crime alarms (never script-only
+    // bounty edits), player-directed guard detection & arrival (never unrelated guards fighting
+    // monsters), repeated crime episodes while bounty > 0, and GuardArrest dialogue opening.
     if let Some(ai) = ai_state.as_deref() {
         let bounty = ai.player_bounty;
-        let alarm_active = ai.pending_crime_alarm.is_some();
-        let alerted_guard = ai
-            .pending_guard_arrests
-            .first()
-            .copied()
-            .or_else(|| {
-                ai.npcs
-                    .iter()
-                    .find(|(_, n)| n.is_guard && n.provoked)
-                    .map(|(id, _)| *id)
-            });
-        let any_guard_alerted = alerted_guard.is_some();
-        let any_guard_combat = ai.npcs.iter().any(|(id, n)| n.is_guard && ai.combatants.contains(id));
-        let any_guard_weapon_drawn = ai
-            .npcs
-            .iter()
-            .any(|(id, n)| n.is_guard && actor_weapon_drawn(*id));
-
         let arrest_open = submenu.as_deref().is_some_and(|ov| {
             matches!(
                 ov.active,
@@ -3347,15 +3499,47 @@ fn observe_crime_and_travel(
             _ => None,
         });
 
-        let bounty_increased = local.last_bounty.is_some_and(|prev| bounty > prev);
-        let alarm_started = alarm_active && !local.last_alarm_active;
-        if (bounty_increased || alarm_started) && local.crime_start_t.is_none() {
+        // Strictly correlate to a guard pursuing/arresting/targeting the player,
+        // never an unrelated guard fighting monsters or NPCs.
+        let responsible_guard = ai
+            .pending_guard_arrests
+            .first()
+            .copied()
+            .or(arrest_guard)
+            .or_else(|| {
+                ai.npcs
+                    .iter()
+                    .find(|(id, n)| {
+                        n.is_guard
+                            && !n.is_dead
+                            && (n.combat_target_player || ai.resisting_guards.contains(id))
+                    })
+                    .map(|(id, _)| *id)
+            });
+        let guard_alerted = responsible_guard.is_some();
+        let guard_in_combat = responsible_guard.is_some_and(|g| ai.combatants.contains(&g));
+        let guard_weapon_drawn = responsible_guard.is_some_and(actor_weapon_drawn);
+
+        // Confirmed witnessed crime alarm transition (new alarm cell or refreshed timer).
+        let cur_alarm = ai.pending_crime_alarm;
+        let alarm_started = match (local.last_alarm, cur_alarm) {
+            (None, Some(_)) => true,
+            (Some((prev_cell, prev_rem)), Some((cur_cell, cur_rem))) => {
+                cur_cell != prev_cell || cur_rem > prev_rem + 0.05
+            }
+            _ => false,
+        };
+        local.last_alarm = cur_alarm;
+
+        if alarm_started {
+            // Start a fresh crime episode even if bounty was already > 0.
             local.crime_start_t = Some(now);
+            local.guard_detect_emitted = false;
+            local.guard_arrive_emitted = false;
         }
         let elapsed = local.crime_start_t.map_or(0.0, |t0| (now - t0).max(0.0) as f32);
 
-        if (bounty_increased || alarm_started) && !local.witness_emitted {
-            local.witness_emitted = true;
+        if alarm_started {
             emit_crime_telemetry(&CrimeTelemetry {
                 kind: "witness",
                 guard_ref: None,
@@ -3363,9 +3547,9 @@ fn observe_crime_and_travel(
                 bounty_delta: local.last_bounty.map_or(0, |prev| bounty - prev),
                 gold_delta: 0,
                 stolen_confiscated: false,
-                guard_alerted: any_guard_alerted,
-                guard_in_combat: any_guard_combat,
-                guard_weapon_drawn: any_guard_weapon_drawn,
+                guard_alerted,
+                guard_in_combat,
+                guard_weapon_drawn,
                 arrest_options: 0,
                 elapsed_secs: elapsed,
             });
@@ -3380,9 +3564,9 @@ fn observe_crime_and_travel(
                     bounty_delta: bounty - prev,
                     gold_delta: 0,
                     stolen_confiscated: false,
-                    guard_alerted: any_guard_alerted,
-                    guard_in_combat: any_guard_combat,
-                    guard_weapon_drawn: any_guard_weapon_drawn,
+                    guard_alerted,
+                    guard_in_combat,
+                    guard_weapon_drawn,
                     arrest_options: 0,
                     elapsed_secs: elapsed,
                 });
@@ -3390,40 +3574,47 @@ fn observe_crime_and_travel(
         }
         local.last_bounty = Some(bounty);
 
-        if any_guard_alerted && !local.last_guard_alerted {
-            emit_crime_telemetry(&CrimeTelemetry {
-                kind: "guard_detect",
-                guard_ref: alerted_guard,
-                bounty,
-                bounty_delta: 0,
-                gold_delta: 0,
-                stolen_confiscated: false,
-                guard_alerted: true,
-                guard_in_combat: any_guard_combat,
-                guard_weapon_drawn: any_guard_weapon_drawn,
-                arrest_options: 0,
-                elapsed_secs: elapsed,
-            });
+        if let Some(g) = responsible_guard {
+            if !local.guard_detect_emitted {
+                local.guard_detect_emitted = true;
+                emit_crime_telemetry(&CrimeTelemetry {
+                    kind: "guard_detect",
+                    guard_ref: Some(g),
+                    bounty,
+                    bounty_delta: 0,
+                    gold_delta: 0,
+                    stolen_confiscated: false,
+                    guard_alerted: true,
+                    guard_in_combat: ai.combatants.contains(&g),
+                    guard_weapon_drawn: actor_weapon_drawn(g),
+                    arrest_options: 0,
+                    elapsed_secs: elapsed,
+                });
+            }
+        } else if cur_alarm.is_none() {
+            local.guard_detect_emitted = false;
         }
-        local.last_guard_alerted = any_guard_alerted;
-        local.last_alarm_active = alarm_active;
 
         let arriving_guard = ai.pending_guard_arrests.first().copied().or(arrest_guard);
-        if arriving_guard.is_some() && !local.guard_arrive_emitted {
-            local.guard_arrive_emitted = true;
-            emit_crime_telemetry(&CrimeTelemetry {
-                kind: "guard_arrive",
-                guard_ref: arriving_guard,
-                bounty,
-                bounty_delta: 0,
-                gold_delta: 0,
-                stolen_confiscated: false,
-                guard_alerted: true,
-                guard_in_combat: arriving_guard.is_some_and(|g| ai.combatants.contains(&g)),
-                guard_weapon_drawn: arriving_guard.is_some_and(actor_weapon_drawn),
-                arrest_options: 0,
-                elapsed_secs: elapsed,
-            });
+        if let Some(g) = arriving_guard {
+            if !local.guard_arrive_emitted {
+                local.guard_arrive_emitted = true;
+                emit_crime_telemetry(&CrimeTelemetry {
+                    kind: "guard_arrive",
+                    guard_ref: Some(g),
+                    bounty,
+                    bounty_delta: 0,
+                    gold_delta: 0,
+                    stolen_confiscated: false,
+                    guard_alerted: true,
+                    guard_in_combat: ai.combatants.contains(&g),
+                    guard_weapon_drawn: actor_weapon_drawn(g),
+                    arrest_options: 0,
+                    elapsed_secs: elapsed,
+                });
+            }
+        } else if cur_alarm.is_none() && !arrest_open {
+            local.guard_arrive_emitted = false;
         }
 
         // Emit `resist_arrest` updates ONLY for guards explicitly recorded by a Resist Arrest choice,
@@ -3472,9 +3663,9 @@ fn observe_crime_and_travel(
         }
         local.last_arrest_open = arrest_open;
 
-        if bounty == 0 && !any_guard_alerted && !alarm_active && !arrest_open {
+        if bounty == 0 && !guard_alerted && cur_alarm.is_none() && !arrest_open {
             local.crime_start_t = None;
-            local.witness_emitted = false;
+            local.guard_detect_emitted = false;
             local.guard_arrive_emitted = false;
             clear_resisted_arrest_guards();
             local.last_resisted_guard_state.clear();
@@ -3621,30 +3812,23 @@ fn observe_crime_and_travel(
         }
     }
 
-    // D11: Fast travel arrival confirmed strictly against the dispatched destination (never clock alone).
-    if let Some(rec) = ft_pending.as_deref().and_then(|p| p.last_completed()) {
-        if rec.seq != local.last_ft_seq {
-            local.last_ft_seq = rec.seq;
-            local.pending_ft_arrival = Some(rec.clone());
-        }
-    }
-    if let Some(ref dest) = local.pending_ft_arrival {
-        let cell_matches = match (dest.dest_cell, dest.dest_world, location.as_deref()) {
-            (Some(c), None, Some(loc)) => loc.interior == Some(c),
-            (_, Some(w), Some(loc)) => loc.interior.is_none() && loc.world == w,
-            _ => false,
-        };
-        let pos_matches = player.as_deref().is_some_and(|p| {
-            let d2 = (p.feet[0] - dest.dest_feet[0]).powi(2)
-                + (p.feet[1] - dest.dest_feet[1]).powi(2);
-            d2 <= 1024.0 * 1024.0
-        });
-        if cell_matches && pos_matches {
-            let hours = dest.observed_hours_advanced;
-            local.pending_ft_arrival = None;
-            let dest_edid = cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref());
-            emit_fast_travel_event(true, hours, &dest_edid);
-        }
+    // D11: Fast travel arrival confirmed strictly against the dispatched destination with
+    // session, cancellation, replacement, and timeout invalidation.
+    let local_state = &mut *local;
+    let ft_outcome = evaluate_pending_fast_travel(
+        &mut local_state.pending_ft_arrival,
+        &mut local_state.last_ft_seq,
+        ft_pending.as_deref().and_then(|p| p.last_completed()),
+        now,
+        session_epoch,
+        location.as_deref().and_then(|l| l.interior),
+        location.as_deref().map(|l| l.world),
+        player.as_deref().map(|p| p.feet),
+    );
+    if let FastTravelConfirmation::Confirmed { hours } = ft_outcome {
+        let dest_edid =
+            cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref());
+        emit_fast_travel_event(true, hours, &dest_edid);
     }
 
     // D09: Lockpick unlock event observed from live UI unlock sound.
@@ -6264,72 +6448,104 @@ mod tests {
     }
 
     #[test]
-    fn w8_d07_block_observer_emits_only_on_confirmed_player_blocked_blow() {
+    fn w8_r2_d07_drained_blocked_blows_consecutive_equal_len_npc_only_and_mixed() {
         static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("tes4_w8_block_obs_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r2_block_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("block_obs.jsonl");
+        let log_path = dir.join("block_r2.jsonl");
         init(Some(&log_path));
+        let _ = take_drained_blocked_blows();
 
-        let mut blows: Vec<nvf_play::combat::BlockedBlow> = Vec::new();
-        let mut last_len = 0usize;
-
-        // Negative control: empty blocked_blows emits nothing.
-        process_blocked_blows(&blows, &mut last_len, &[], None);
-
-        // Negative control: NPC blocking another NPC (blocker != PLAYER_REF) emits nothing.
-        let attacker = fnv_sim::FormId(0x0001_5555);
+        let attacker_a = fnv_sim::FormId(0x0001_5555);
+        let attacker_b = fnv_sim::FormId(0x0001_5556);
         let npc_blocker = fnv_sim::FormId(0x0001_6666);
-        blows.push(nvf_play::combat::BlockedBlow {
-            attacker,
+
+        // (a) NPC-only batch -> zero emissions.
+        record_drained_blocked_blows(&[nvf_play::combat::BlockedBlow {
+            attacker: attacker_a,
             blocker: npc_blocker,
             damage: 20.0,
             dealt: 5.0,
-        });
-        process_blocked_blows(&blows, &mut last_len, &[], None);
+        }]);
+        let batch0 = take_drained_blocked_blows();
+        process_drained_blocked_blows(&batch0, &[], None);
 
-        // Positive control: player blocks an incoming blow and attacker recoils.
-        blows.push(nvf_play::combat::BlockedBlow {
-            attacker,
+        // (b) Consecutive equal-length 1-blow player batches -> BOTH emit cleanly!
+        record_drained_blocked_blows(&[nvf_play::combat::BlockedBlow {
+            attacker: attacker_a,
             blocker: fnv_sim::FormId::PLAYER_REF,
-            damage: 25.0,
-            dealt: 5.0,
-        });
-        let forced = [nvf_play::combat::ForcedHitReaction {
-            form_id: attacker.0,
+            damage: 20.0,
+            dealt: 4.0,
+        }]);
+        let batch1 = take_drained_blocked_blows();
+        let forced1 = [nvf_play::combat::ForcedHitReaction {
+            form_id: attacker_a.0,
             location: 0,
             by: "recoil_armed",
         }];
-        process_blocked_blows(&blows, &mut last_len, &forced, None);
-        // Repeat tick with unchanged vec must not double-emit.
-        process_blocked_blows(&blows, &mut last_len, &forced, None);
+        process_drained_blocked_blows(&batch1, &forced1, None);
+
+        record_drained_blocked_blows(&[nvf_play::combat::BlockedBlow {
+            attacker: attacker_b,
+            blocker: fnv_sim::FormId::PLAYER_REF,
+            damage: 25.0,
+            dealt: 10.0,
+        }]);
+        let batch2 = take_drained_blocked_blows();
+        let forced2 = [nvf_play::combat::ForcedHitReaction {
+            form_id: attacker_b.0,
+            location: 0,
+            by: "recoil_unarmed",
+        }];
+        process_drained_blocked_blows(&batch2, &forced2, None);
+
+        // (c) Mixed attacker batch -> emits strictly for blocker == PLAYER_REF with attacker_b recoil only.
+        record_drained_blocked_blows(&[
+            nvf_play::combat::BlockedBlow {
+                attacker: attacker_a,
+                blocker: npc_blocker,
+                damage: 30.0,
+                dealt: 15.0,
+            },
+            nvf_play::combat::BlockedBlow {
+                attacker: attacker_a,
+                blocker: fnv_sim::FormId::PLAYER_REF,
+                damage: 40.0,
+                dealt: 20.0,
+            },
+        ]);
+        let batch3 = take_drained_blocked_blows();
+        // ForcedHitReaction is for attacker_b, NOT attacker_a -> attacker_recoil_triggered must be false.
+        process_drained_blocked_blows(&batch3, &forced2, None);
         disable();
 
-        let text = std::fs::read_to_string(&log_path).expect("read block_obs.jsonl");
+        let text = std::fs::read_to_string(&log_path).expect("read block_r2.jsonl");
         let events: Vec<serde_json::Value> = text
             .lines()
             .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
             .map(|j| serde_json::from_str(j).unwrap())
             .filter(|v: &serde_json::Value| v["event"] == "block_event")
             .collect();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["blocked"], true);
+        assert_eq!(events.len(), 3, "both consecutive 1-blow batches + mixed player blow must emit");
         assert!((events[0]["block_damage_reduction_fraction"].as_f64().unwrap() - 0.8).abs() < 1e-4);
         assert_eq!(events[0]["attacker_recoil_triggered"], true);
-        assert_eq!(events[0]["defender_staggers"], false);
+        assert!((events[1]["block_damage_reduction_fraction"].as_f64().unwrap() - 0.6).abs() < 1e-4);
+        assert_eq!(events[1]["attacker_recoil_triggered"], true);
+        assert!((events[2]["block_damage_reduction_fraction"].as_f64().unwrap() - 0.5).abs() < 1e-4);
+        assert_eq!(events[2]["attacker_recoil_triggered"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn w8_d06_crime_observer_emits_witness_bounty_guard_detect_and_guard_arrive_only_on_transitions() {
+    fn w8_r2_d06_crime_script_bounty_unrelated_guard_and_repeated_witnessed_crimes() {
         static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("tes4_w8_crime_obs_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r2_crime_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("crime_obs.jsonl");
+        let log_path = dir.join("crime_r2.jsonl");
         init(Some(&log_path));
 
         let mut app = bevy::prelude::App::new();
@@ -6337,11 +6553,23 @@ mod tests {
         app.add_message::<nvf_play::RefChanged>();
         app.add_message::<nvf_play::ui_sounds::UiSound>();
         let mut ai = crate::ai::OblivionAiSystemState::default();
-        let guard = fnv_sim::FormId(0x0002_3333);
+        let unrelated_guard = fnv_sim::FormId(0x0002_3331);
+        let arresting_guard = fnv_sim::FormId(0x0002_3333);
         ai.npcs.insert(
-            guard,
+            unrelated_guard,
             crate::ai::OblivionNpcAiState {
-                form_id: guard,
+                form_id: unrelated_guard,
+                is_guard: true,
+                provoked: true,
+                combat_target_player: false, // fighting a monster, NOT the player
+                ..Default::default()
+            },
+        );
+        ai.combatants.insert(unrelated_guard);
+        ai.npcs.insert(
+            arresting_guard,
+            crate::ai::OblivionNpcAiState {
+                form_id: arresting_guard,
                 is_guard: true,
                 ..Default::default()
             },
@@ -6349,43 +6577,233 @@ mod tests {
         app.insert_resource(ai);
         app.add_systems(bevy::prelude::Update, observe_crime_and_travel);
 
-        // Negative control: peaceful baseline (0 bounty, no alerted guard) emits nothing.
-        app.update();
+        // Baseline frame: unrelated guard fighting a monster must emit ZERO guard_detect.
         app.update();
 
-        // Witnessed theft increases bounty -> emits witness + bounty.
+        // (a) Script-only bounty increase without crime alarm -> emits `bounty` ONLY, ZERO `witness`!
         app.world_mut()
             .resource_mut::<crate::ai::OblivionAiSystemState>()
             .player_bounty = 40;
         app.update();
 
-        // Guard detects player (provoked) -> emits guard_detect.
-        app.world_mut()
-            .resource_mut::<crate::ai::OblivionAiSystemState>()
-            .npcs
-            .get_mut(&guard)
-            .unwrap()
-            .provoked = true;
+        // (b) First witnessed crime alarm while bounty > 0 -> emits witness + bounty, then guard_detect + guard_arrive.
+        {
+            let mut ai_mut = app
+                .world_mut()
+                .resource_mut::<crate::ai::OblivionAiSystemState>();
+            ai_mut.pending_crime_alarm = Some((0x0001_0001, 2.0));
+            ai_mut.player_bounty = 80;
+        }
+        app.update();
+        {
+            let mut ai_mut = app
+                .world_mut()
+                .resource_mut::<crate::ai::OblivionAiSystemState>();
+            ai_mut.npcs.get_mut(&arresting_guard).unwrap().combat_target_player = true;
+            ai_mut.pending_guard_arrests.push(arresting_guard);
+        }
         app.update();
 
-        // Guard arrives to arrest -> emits guard_arrive.
-        app.world_mut()
-            .resource_mut::<crate::ai::OblivionAiSystemState>()
-            .pending_guard_arrests
-            .push(guard);
+        // (c) Second witnessed crime while bounty is STILL > 0 -> starts fresh episode and emits again!
+        {
+            let mut ai_mut = app
+                .world_mut()
+                .resource_mut::<crate::ai::OblivionAiSystemState>();
+            ai_mut.pending_crime_alarm = Some((0x0001_0002, 2.0));
+            ai_mut.player_bounty = 120;
+        }
         app.update();
         disable();
 
-        let text = std::fs::read_to_string(&log_path).expect("read crime_obs.jsonl");
-        let kinds: Vec<String> = text
+        let text = std::fs::read_to_string(&log_path).expect("read crime_r2.jsonl");
+        let events: Vec<serde_json::Value> = text
             .lines()
             .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
             .map(|j| serde_json::from_str::<serde_json::Value>(j).unwrap())
             .filter(|v| v["event"] == "crime_telemetry")
-            .map(|v| v["kind"].as_str().unwrap_or("").to_string())
             .collect();
-        assert_eq!(kinds, vec!["witness", "bounty", "guard_detect", "guard_arrive"]);
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|v| v["kind"].as_str().unwrap_or(""))
+            .collect();
+        // Frame 1: script bounty -> ["bounty"] (NO witness, NO guard_detect from unrelated guard!)
+        // Frame 2: alarm 1 -> ["witness", "bounty"]
+        // Frame 3: arresting guard targets + arrives -> ["guard_detect", "guard_arrive"]
+        // Frame 4: alarm 2 while bounty > 0 -> ["witness", "bounty", "guard_detect", "guard_arrive"]
+        assert_eq!(
+            kinds,
+            vec![
+                "bounty",
+                "witness",
+                "bounty",
+                "guard_detect",
+                "guard_arrive",
+                "witness",
+                "bounty",
+                "guard_detect",
+                "guard_arrive"
+            ]
+        );
+        // Every guard_detect must belong strictly to arresting_guard, never unrelated_guard.
+        for ev in events.iter().filter(|v| v["kind"] == "guard_detect") {
+            assert_eq!(ev["guard_ref"], "00023333");
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w8_r2_session_reset_clears_inventory_and_observer_baselines_for_reused_form_ids() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r2_sess_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("sess_r2.jsonl");
+        init(Some(&log_path));
+
+        let mut local = InventoryObserverLocal::default();
+        let sword = 0x0001_0001u32;
+        let drop_ref = 0xFF00_0001u32;
+
+        // Session 1: initial frame seeds sword equipped + drop_ref already on ground -> ZERO events.
+        step_inventory_observer(
+            &mut local,
+            1,
+            HashMap::from([(sword, 2)]),
+            std::collections::HashSet::from([sword]),
+            &[(drop_ref, sword)],
+        );
+
+        // Session 2 (reset): completely different starting inventory (sword unequipped, no drops)
+        // must re-seed silently with ZERO spurious unequip events, AND allow a real drop of the
+        // reused `drop_ref` FormID on the next frame!
+        step_inventory_observer(
+            &mut local,
+            2,
+            HashMap::from([(sword, 2)]),
+            std::collections::HashSet::new(),
+            &[],
+        );
+        step_inventory_observer(
+            &mut local,
+            2,
+            HashMap::from([(sword, 1)]),
+            std::collections::HashSet::new(),
+            &[(drop_ref, sword)],
+        );
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read sess_r2.jsonl");
+        let inv_events: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str::<serde_json::Value>(j).unwrap())
+            .filter(|v| v["event"] == "inventory_action_event")
+            .collect();
+        assert_eq!(inv_events.len(), 1, "only the real Session 2 drop must emit");
+        assert_eq!(inv_events[0]["action"], "drop");
+        assert_eq!(inv_events[0]["world_ref_id"], "FF000001");
+        assert_eq!(inv_events[0]["count_before"], 2);
+        assert_eq!(inv_events[0]["count_after"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w8_r2_d10_per_frame_world_transition_a_b_a_resets_route_census() {
+        let world_a = fnv_sim::FormId(0x0000_003C);
+        let world_b = fnv_sim::FormId(0x0000_003D);
+        let mut census = ExteriorEcologyRouteCensus::default();
+        census.sync_frame(1, Some(world_a));
+        census.record(fnv_sim::FormId(0x9001), "Wolf".to_string(), 500.0);
+        assert_eq!(census.summary().0, 1);
+
+        // Rapid WorldA -> WorldB -> WorldA transition between 2.0s sample ticks must reset WorldA refs!
+        census.sync_frame(1, Some(world_b));
+        assert_eq!(census.summary().0, 0);
+        census.sync_frame(1, Some(world_a));
+        assert_eq!(census.summary().0, 0);
+
+        // Session restart in the same WorldA also resets prior refs!
+        census.record(fnv_sim::FormId(0x9002), "Rat".to_string(), 800.0);
+        assert_eq!(census.summary().0, 1);
+        census.sync_frame(2, Some(world_a));
+        assert_eq!(census.summary().0, 0);
+    }
+
+    #[test]
+    fn w8_r2_d11_fast_travel_confirmation_expires_and_invalidates_on_replacement() {
+        let rec1 = nvf_play::pipboy::data::travel::FastTravelArrivalRecord {
+            seq: 1,
+            dest_cell: None,
+            dest_world: Some(0x3C),
+            dest_feet: [1000.0, 2000.0, 100.0],
+            observed_hours_advanced: Some(2.5),
+        };
+        let rec2 = nvf_play::pipboy::data::travel::FastTravelArrivalRecord {
+            seq: 2,
+            dest_cell: None,
+            dest_world: Some(0x3C),
+            dest_feet: [9000.0, 9000.0, 100.0],
+            observed_hours_advanced: Some(4.0),
+        };
+
+        // 1. Timeout expiry: visiting dest1 after > 15s must NOT falsely confirm!
+        let mut pending = None;
+        let mut last_seq = 0;
+        assert_eq!(
+            evaluate_pending_fast_travel(
+                &mut pending,
+                &mut last_seq,
+                Some(&rec1),
+                10.0,
+                1,
+                None,
+                Some(0x3C),
+                Some([0.0, 0.0, 0.0]),
+            ),
+            FastTravelConfirmation::Pending
+        );
+        assert_eq!(
+            evaluate_pending_fast_travel(
+                &mut pending,
+                &mut last_seq,
+                Some(&rec1),
+                26.0, // > 15.0s elapsed
+                1,
+                None,
+                Some(0x3C),
+                Some([1000.0, 2000.0, 100.0]),
+            ),
+            FastTravelConfirmation::ExpiredOrInvalidated
+        );
+
+        // 2. Replacement: rec2 replaces rec1, so visiting rec1's coords does NOT confirm; visiting rec2's DOES.
+        assert_eq!(
+            evaluate_pending_fast_travel(
+                &mut pending,
+                &mut last_seq,
+                Some(&rec2),
+                30.0,
+                1,
+                None,
+                Some(0x3C),
+                Some([1000.0, 2000.0, 100.0]),
+            ),
+            FastTravelConfirmation::Pending
+        );
+        assert_eq!(
+            evaluate_pending_fast_travel(
+                &mut pending,
+                &mut last_seq,
+                Some(&rec2),
+                32.0,
+                1,
+                None,
+                Some(0x3C),
+                Some([9050.0, 8990.0, 100.0]),
+            ),
+            FastTravelConfirmation::Confirmed { hours: Some(4.0) }
+        );
     }
 
     #[test]
