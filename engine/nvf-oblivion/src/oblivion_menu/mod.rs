@@ -1682,7 +1682,22 @@ mod zero_viewport_guard_tests {
     use bevy::window::{PrimaryWindow, Window, WindowResolution};
 
     fn test_app_with_window(width: u32, height: u32, tab: OblivionTab) -> (App, Entity) {
-        let forms = Box::leak(Box::new(fnv_sim::FormStore::default()));
+        use crate::test_fixtures::base;
+        use fnv_sim::forms::{ActorBase, BaseData};
+        let mut forms = fnv_sim::FormStore::default();
+        forms.bases.insert(
+            FormId::PLAYER_BASE,
+            base(
+                FormId::PLAYER_BASE.0,
+                Some("Hero"),
+                BaseData::Actor(ActorBase {
+                    entries: vec![],
+                    attributes: None,
+                }),
+            ),
+        );
+        forms.sigs.insert(FormId::PLAYER_BASE, *b"NPC_");
+        let forms = Box::leak(Box::new(forms));
         let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
         let mut world = fnv_sim::World::new(forms, refs, default());
         let menu = nvf_play::menu::model::MenuModel::open_inventory(&mut world).unwrap();
