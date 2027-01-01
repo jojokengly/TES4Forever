@@ -1560,6 +1560,60 @@ mod tests {
     }
 
     #[test]
+    fn c1_hitvol_late_materialization_and_removal() {
+        for (id, late, tes4) in [(7200, true, true), (8600, false, true), (7200, false, false)] {
+            let mut forms = FormStore::default();
+            forms.is_tes4 = tes4;
+            forms.sigs.insert(FormId(LEVELED_CREATURE), *b"LVLC");
+            forms.sigs.insert(FormId(CREATURE), *b"CREA");
+            let mut refs = RefTable::default();
+            let actor = FormId(id);
+            refs.refs.insert(actor, placed(id, LEVELED_CREATURE, *b"REFR"));
+            let forms = Box::leak(Box::new(forms));
+            let refs = Box::leak(Box::new(refs));
+            let mut app = app(SimState { forms, refs, world: SimWorld::new(forms, refs, SimConfig::default()) });
+            let resolve = |app: &mut App, base| {
+                app.world_mut().resource_mut::<SimState>().world.get(actor).unwrap().base = FormId(base);
+            };
+            if !late {
+                resolve(&mut app, CREATURE);
+            }
+            let entity = mesh(&mut app, id, [0., 60., 64.]);
+            app.update();
+            assert_eq!(marked(&app, entity), tes4);
+            if !tes4 {
+                assert_all_cleared(&app);
+                continue;
+            }
+            if late {
+                assert_all_cleared(&app);
+                resolve(&mut app, CREATURE);
+                app.update();
+            }
+            assert_stands(&app, id);
+            assert_eq!(volumes(&app), vec![id]);
+            assert_eq!(app.world().resource::<HitVolumes>().living.len(), 1);
+            app.world_mut().resource_mut::<SimState>().world.set_enabled(actor, false).unwrap();
+            app.update();
+            assert_all_cleared(&app);
+            app.world_mut().resource_mut::<SimState>().world.set_enabled(actor, true).unwrap();
+            app.update();
+            assert_stands(&app, id);
+            resolve(&mut app, LEVELED_CREATURE);
+            app.update();
+            assert_all_cleared(&app);
+            resolve(&mut app, CREATURE);
+            app.update();
+            assert_stands(&app, id);
+            app.world_mut().resource_mut::<SimState>().world.set_deleted(actor, true).unwrap();
+            app.update();
+            assert_all_cleared(&app);
+            assert!(marked(&app, entity));
+            assert_walks_agree(&app);
+        }
+    }
+
+    #[test]
     fn a_disabled_or_deleted_actor_loses_its_volume_and_comes_back() {
         let mut app = app(sim());
         let e = mesh(&mut app, ACHR_REF, [0.0; 3]);

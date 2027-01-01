@@ -2603,9 +2603,9 @@ pub(crate) fn detect_melee_target(
                 return None;
             }
             let r = w.placed.get(id)?;
-            if !nvf_play::sim::actor_ref(Some(r.sig), w.forms.sig(r.base))
-                || !w.is_enabled(id).unwrap_or(false)
-            {
+            let actor = nvf_play::sim::actor_ref(Some(r.sig), w.forms.sig(r.base))
+                || SimState::materialized_lvlc_actor(w, r).is_some();
+            if !actor || !w.is_enabled(id).unwrap_or(false) {
                 return None;
             }
             let (actor_cell, at) = match w.peek(id) {
@@ -4196,6 +4196,149 @@ pub(crate) mod tests {
         app.update();
         app.world_mut().resource_mut::<PlayerControl>().trigger = false;
         app.update();
+    }
+
+    mod lvlc {
+        use super::*;
+        use crate::same_cell_door_drop_tests::{sub, tes4_grup, tes4_plugin, tes4_rec};
+        use fnv_game::templates::Picks;
+
+        // Use real plugin precedence and the existing actor-list picker. The
+        // scene starts at the resident handoff, without writing any hit volumes.
+        fn scene(id: u32, patch: Option<(u32, u8, bool)>, direct: bool) -> (ScriptState, FormId) {
+            let list = id + 1;
+            let beast = id + 2;
+            let npc = id + 3;
+            let cell = id + 4;
+            let entry = |base: u32, chance: u8, deleted: bool| {
+                let lvlo = [1u32.to_le_bytes(), base.to_le_bytes(), 1u32.to_le_bytes()].concat();
+                tes4_rec(b"LVLC", if deleted { 0x20 } else { 0 }, list,
+                    &[sub(b"LVLD", &[chance]), sub(b"LVLF", &[0]), sub(b"LVLO", &lvlo)].concat())
+            };
+            let mut data = [0; 20];
+            data[6..8].copy_from_slice(&100u16.to_le_bytes());
+            let kind = if direct { b"ACRE" } else { b"REFR" };
+            let base = if direct { beast } else { list };
+            let placed = tes4_rec(kind, 0, id, &[sub(b"NAME", &base.to_le_bytes()), sub(b"DATA", &[0; 24])].concat());
+            let mut plugins = vec![tes4_plugin("Grove.esm", &[], &[
+                (b"CREA", tes4_rec(b"CREA", 0, beast, &[sub(b"FULL", b"Lynx\0"), sub(b"DATA", &data)].concat())),
+                (b"NPC_", tes4_rec(b"NPC_", 0, npc, &sub(b"FULL", b"Voyageur\0"))),
+                (b"LVLC", entry(beast, 0, false)),
+                (b"CELL", [tes4_rec(b"CELL", 0, cell, &sub(b"DATA", &[1])),
+                    tes4_grup(cell.to_le_bytes(), 6, &tes4_grup(cell.to_le_bytes(), 8, &placed))].concat()),
+            ])];
+            if let Some((winner, chance, deleted)) = patch {
+                plugins.push(tes4_plugin("Forest.esp", &["Grove.esm"], &[(b"LVLC", entry(winner, chance, deleted))]));
+            }
+            let mut script = ScriptState::over_plugins(&plugins);
+            let g = &mut script.rt.as_mut().unwrap().game;
+            let target = FormId(id);
+            g.set_loaded([FormId(cell)].into_iter().collect());
+            g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(cell));
+            let pick = g.data.actor_base(FormId(base), &mut Picks::new(target));
+            let live = g.world.get(target).unwrap();
+            live.pos = [0., 65., 0.];
+            if let Some(resolved) = pick {
+                live.base = resolved;
+            }
+            (script, target)
+        }
+
+        fn take_sim(script: &mut ScriptState) -> SimState {
+            let g = &mut script.rt.as_mut().unwrap().game;
+            let forms = g.world.forms;
+            let refs = g.world.placed;
+            let world = std::mem::replace(&mut g.world, fnv_sim::World::new(forms, refs, Default::default()));
+            SimState { forms, refs, world }
+        }
+
+        #[test]
+        fn c1_winning_override_and_empty_roll() {
+            for id in [6100, 9200] {
+                for (patch, expected) in [
+                    (None, (true, true, true)),
+                    (Some((id + 3, 0, false)), (true, true, false)),
+                    (Some((id + 2, 100, false)), (true, false, false)),
+                    (Some((id + 2, 0, true)), (false, false, false)),
+                ] {
+                    let (mut script, _) = scene(id, patch, false);
+                    let sim = take_sim(&mut script);
+                    assert_eq!((sim.may_be_actor(id), sim.is_actor(id), sim.is_creature(id)), expected);
+                }
+            }
+        }
+
+        #[test]
+        fn c1_undrawn_attacker_respects_presence_reach_and_facing() {
+            let (mut script, target) = scene(7100, None, false);
+            let g = &mut script.rt.as_mut().unwrap().game;
+            g.awareness.actors.entry(target).or_default().state = fnv_game::awareness::State::Combat;
+            let aim = |g: &fnv_game::Game<'_>, y, reach| {
+                detect_melee_target([0., 0., 64.], [0., y, 0.], reach, None, None, Some(&g.world), Some(g)).map(|h| h.0)
+            };
+            assert_eq!(aim(g, 1., 110.), Some(target));
+            assert_eq!(aim(g, -1., 110.), None);
+            assert_eq!(aim(g, 1., 10.), None);
+            g.world.set_enabled(target, false).unwrap();
+            assert_eq!(aim(g, 1., 110.), None);
+            g.world.set_enabled(target, true).unwrap();
+            g.world.get(target).unwrap().base = FormId(target.0 + 1);
+            assert_eq!(aim(g, 1., 110.), None);
+        }
+
+        #[test]
+        fn c1_melee_ray_and_single_damage_match_acre() {
+            use bevy::camera::primitives::Aabb;
+            use nvf_play::{RefVisual, hitvol::HitVolumePlugin, script::with_world};
+            let damage = [true, false].map(|direct| {
+                let (mut script, target) = scene(8100, None, direct);
+                let before = script.rt.as_mut().unwrap().game.health_now_and_full(target).0;
+                assert!(before > 0.);
+                let sim = take_sim(&mut script);
+                let mut app = player_combat_app();
+                let mut physics = PhysState::default();
+                let mut world = fnv_phys::PhysWorld::new(Default::default());
+                world.set_standalone_hit_volumes(true);
+                let mut ch = world.add_character(FormId::PLAYER_REF.0, Default::default(), [0.; 3]);
+                ch.grounded = true;
+                physics.player = Some(ch);
+                physics.world = nvf_play::phys::deferred::DeferredWorld::new(world);
+                app.insert_resource(physics).insert_resource(sim).insert_resource(script)
+                    .init_resource::<CombatStats>().init_resource::<HitFeedback>().add_plugins(HitVolumePlugin);
+                app.world_mut().resource_mut::<PlayerControl>().trigger = false;
+                app.world_mut().resource_mut::<PlayerControl>().aiming = false;
+                app.world_mut().resource_mut::<OblivionCombatState>().weapon = None;
+                app.world_mut().spawn((RefVisual(target.0),
+                    Aabb { center: Vec3::ZERO.into(), half_extents: Vec3::new(16., 64., 16.).into() },
+                    GlobalTransform::from_translation(nvf_play::space::to_bevy([0., 65., 64.])),
+                    InheritedVisibility::VISIBLE));
+                app.update();
+                assert_eq!(app.world().resource::<HitVolumes>().living.len(), 1);
+                let mut physics = app.world_mut().resource_mut::<PhysState>();
+                physics.world.update_queries();
+                let hit = physics.ray([0., 0., 64.], [0., 1., 0.], 110., crate::riding::attack_filter(None)).unwrap();
+                assert!(matches!(hit.owner, Owner::Actor {form_id, ..} if form_id == target.0));
+                app.world_mut().resource_mut::<Player>().eye_height = 64.;
+                app.world_mut().resource_mut::<PlayerControl>().trigger = true;
+                swing(&mut app);
+                let events = app.world().resource::<Messages<ActorHit>>();
+                assert_eq!(events.get_cursor().read(events).filter(|e| e.form_id == target.0).count(), 1);
+                let mut script = app.world_mut().remove_resource::<ScriptState>().unwrap();
+                let mut sim = app.world_mut().resource_mut::<SimState>();
+                let after = with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+                    let hp = rt.game.health_now_and_full(target).0;
+                    rt.game.kill(target, Some(FormId::PLAYER_REF));
+                    assert!(rt.game.is_dead(target));
+                    hp
+                });
+                app.insert_resource(script);
+                app.update();
+                assert!(app.world().resource::<HitVolumes>().living.is_empty());
+                assert!(after < before);
+                before - after
+            });
+            assert_eq!(damage[0], damage[1]);
+        }
     }
 
     #[test]

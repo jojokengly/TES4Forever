@@ -61,38 +61,54 @@ impl SimState {
         self.world.peek(id).map(|s| s.base).or_else(|| self.refs.get(id).map(|p| p.base))
     }
 
-    /// Whether a reference is an actor: a placed ACHR or ACRE, or a reference created at
-    /// run time (PlaceAtMe) of an actor base. Created actors are not among the placed
+    fn tes4_actor_list(forms: &FormStore, p: &fnv_sim::refs::PlacedRef) -> bool {
+        forms.is_tes4 && &p.sig == b"REFR" && forms.sig(p.base) == Some(*b"LVLC")
+    }
+
+    /// The resident owns the roll. Read only its concrete base, including when
+    /// melee has borrowed the world separately from the rest of SimState.
+    pub fn materialized_lvlc_actor(world: &World<'_>, p: &fnv_sim::refs::PlacedRef) -> Option<[u8; 4]> {
+        if !Self::tes4_actor_list(world.forms, p) {
+            return None;
+        }
+        let sig = world.forms.sig(world.peek(p.id)?.base)?;
+        (matches!(&sig, b"CREA" | b"NPC_") && world.present(p.id)).then_some(sig)
+    }
+
+    /// Whether a reference is an actor: a placed ACHR/ACRE, a resolved TES4 list,
+    /// or an actor created at run time (PlaceAtMe). Created actors are not among the placed
     /// references; tests of the placed table alone left them without a hit volume, so no
     /// shot could hit them (the stress tests' battle, 2026-10-18: the NCR troopers' rifle
     /// fire went through the created Legion raiders into the ground).
     pub fn is_actor(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
-        let placed = self.refs.get(id).map(|p| p.sig);
+        let placed = self.refs.get(id);
         let created = id.is_dynamic().then(|| self.world.peek(id).and_then(|s| self.forms.sig(s.base))).flatten();
-        actor_ref(placed, created)
+        actor_ref(placed.map(|p| p.sig), created)
+            || placed.and_then(|p| Self::materialized_lvlc_actor(&self.world, p)).is_some()
     }
 
-    /// Whether a reference is a creature: a placed ACRE, or a reference created at run time
+    /// Whether a reference is a creature: a placed ACRE, a TES4 list resolved to CREA, or a reference created at run time
     /// (PlaceAtMe, PlaceLeveledActorAtMe) of a CREA or LVLC base, read as [`SimState::is_actor`]
     /// reads it. A created creature has no placement, so its record type alone told it
     /// from an NPC and it was offered Talk (#3124).
     pub fn is_creature(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
-        let placed = self.refs.get(id).map(|p| p.sig);
+        let placed = self.refs.get(id);
         let created = id.is_dynamic().then(|| self.world.peek(id).and_then(|s| self.forms.sig(s.base))).flatten();
-        creature_ref(placed, created)
+        creature_ref(placed.map(|p| p.sig), created)
+            || placed.and_then(|p| Self::materialized_lvlc_actor(&self.world, p)).is_some_and(|sig| &sig == b"CREA")
     }
 
     /// Whether a reference could pass [`SimState::is_actor`] now or later, whatever the
-    /// simulation does: a placed ACHR or ACRE (a placed reference's record type never
-    /// changes) or any id without a placement that is dynamic (a created reference's base
+    /// simulation does: a placed ACHR/ACRE, a TES4 REFR whose LVLC may resolve later,
+    /// or any id without a placement that is dynamic (a created reference's base
     /// is read from the world, and the id may be given to another base). Everything
     /// `is_actor` accepts passes this; the reverse is not so, it is no substitute for it.
     pub fn may_be_actor(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
         match self.refs.get(id) {
-            Some(p) => actor_ref(Some(p.sig), None),
+            Some(p) => actor_ref(Some(p.sig), None) || Self::tes4_actor_list(self.forms, p),
             None => id.is_dynamic(),
         }
     }
@@ -228,5 +244,90 @@ pub fn creature_ref(placed_sig: Option<[u8; 4]>, created_base_sig: Option<[u8; 4
         (Some(s), _) => &s == b"ACRE",
         (None, Some(b)) => matches!(&b, b"CREA" | b"LVLC"),
         (None, None) => false,
+    }
+}
+
+#[cfg(test)]
+mod lvlc_tests {
+    use super::*;
+    use fnv_sim::refs::PlacedRef;
+
+    fn placed(id: u32, base: u32, sig: [u8; 4]) -> PlacedRef {
+        PlacedRef {
+            id: FormId(id),
+            sig,
+            edid: None,
+            base: FormId(base),
+            cell: None,
+            stored_in: None,
+            plugin: 0,
+            flags: 0,
+            in_persistent_group: false,
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: None,
+            count: None,
+            ammo: None,
+            health: None,
+            owner: None,
+            lock: None,
+            teleport: None,
+            enable_parent: None,
+            linked: None,
+            patrol_idle: None,
+            patrol_topic: None,
+            merchant_container: None,
+            marker_reputation: None,
+            open_by_default: false,
+            primitive: None,
+            activate_parents: Vec::new(),
+            parent_activate_only: false, ignored_by_sandbox: false,
+            prompt: None,
+            radiation: None,
+            radius: None,
+            encounter_zone: None,
+            level_modifier: None,
+            map_marker: None,
+            radio: None,
+        }
+    }
+
+    #[test]
+    fn c1_placed_actor_requires_a_winning_list_and_concrete_base() {
+        for tes4 in [false, true] {
+            let mut forms = FormStore::default();
+            forms.is_tes4 = tes4;
+            let mut refs = RefTable::default();
+            let list = FormId(5100);
+            let creature = FormId(5101);
+            let npc = FormId(5102);
+            for (id, sig) in [(list, *b"LVLC"), (creature, *b"CREA"), (npc, *b"NPC_"),
+                (FormId(5103), *b"STAT"), (FormId(5104), *b"CONT")] {
+                forms.sigs.insert(id, sig);
+            }
+            // The last base has no winning record.
+            for base in 5100..=5105 {
+                refs.refs.insert(FormId(base + 100), placed(base + 100, base, *b"REFR"));
+            }
+            refs.refs.insert(FormId(5300), placed(5300, creature.0, *b"ACRE"));
+            let forms = Box::leak(Box::new(forms));
+            let refs = Box::leak(Box::new(refs));
+            let mut sim = SimState { forms, refs, world: World::new(forms, refs, Default::default()) };
+            let classify = |s: &SimState, id| (s.may_be_actor(id), s.is_actor(id), s.is_creature(id));
+            assert_eq!(classify(&sim, 5300), (true, true, true));
+            let id = FormId(5200);
+            assert_eq!(classify(&sim, id.0), (tes4, false, false));
+            for (base, actor, beast) in [(list, false, false), (creature, true, true), (npc, true, false),
+                (FormId(5103), false, false), (FormId(5105), false, false)] {
+                sim.world.get(id).unwrap().base = base;
+                assert_eq!(classify(&sim, id.0), (tes4, tes4 && actor, tes4 && beast));
+            }
+            for other in 5203..=5205 {
+                sim.world.get(FormId(other)).unwrap().base = creature;
+                assert_eq!(classify(&sim, other), (false, false, false));
+            }
+            assert!(!actor_ref(Some(*b"REFR"), Some(*b"LVLC")));
+            assert!(!creature_ref(Some(*b"REFR"), Some(*b"CREA")));
+        }
     }
 }
