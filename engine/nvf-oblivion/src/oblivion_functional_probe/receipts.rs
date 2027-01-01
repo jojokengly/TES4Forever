@@ -53,24 +53,62 @@ fn monotonic_calendar_hours(c: fnv_sim::clock::Calendar) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SelectedTravelDestination {
     pub(super) marker_ref: FormId,
+    /// Raw destination cell recorded by `travel::depart` (may be a worldspace persistent
+    /// cell for persistent exterior map markers or an interior cell).
     pub(super) dest_cell: Option<u32>,
+    /// Exterior grid cell at `dest_feet` when `dest_world` is `Some(...)`, matching
+    /// `oblivion_telemetry::resolve_exterior_cell_form_id`.
+    pub(super) dest_grid_cell: Option<u32>,
     pub(super) dest_world: Option<u32>,
     pub(super) dest_feet: [f32; 3],
     pub(super) baseline_seq: u64,
+}
+
+/// Independently observed live player location after a fast-travel transition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ObservedTravelLocation {
+    pub(super) world: Option<u32>,
+    pub(super) interior: Option<u32>,
+    /// `Location.interior` when inside an interior, or the exterior grid cell resolved
+    /// from `PlayWorld` + `Player::feet` via `oblivion_telemetry::resolve_exterior_cell_form_id`.
+    pub(super) cell: Option<u32>,
+}
+
+/// Independently resolves live `(world, interior, cell)` from `Location`, live
+/// `Player::feet`, and (for exteriors where `Location.interior == None`) the worldspace
+/// grid lookup in `oblivion_telemetry::resolve_exterior_cell_form_id`.
+pub(super) fn observe_live_travel_location(
+    loc: Option<&nvf_play::Location>,
+    feet: Option<[f32; 3]>,
+    exterior_grid: Option<&std::collections::BTreeMap<(i32, i32), u32>>,
+) -> ObservedTravelLocation {
+    let Some(loc) = loc else {
+        return ObservedTravelLocation::default();
+    };
+    let cell = match loc.interior {
+        Some(interior_cell) => Some(interior_cell),
+        None => exterior_grid
+            .zip(feet)
+            .and_then(|(grid, f)| crate::oblivion_telemetry::resolve_exterior_cell_form_id(grid, f)),
+    };
+    ObservedTravelLocation {
+        world: Some(loc.world),
+        interior: loc.interior,
+        cell,
+    }
 }
 
 /// Returns `true` iff:
 /// 1. The transition has finished (`!loading_active`),
 /// 2. A NEW `FastTravelArrivalRecord` completed strictly after `selected.baseline_seq` and
 ///    matches `selected` (`dest_world`, `dest_cell`, and `dest_feet` within 256u), AND
-/// 3. The independently observed loaded location (`observed_world` / `observed_cell`) and
-///    live player feet (`observed_feet`) actually arrived at `selected` (within 1024u) —
-///    so a dispatched trip that later fails or leaves the player at origin can never pass!
+/// 3. The independently observed loaded location (`observed`) and live player feet
+///    (`observed_feet`) actually arrived at `selected` (within 1024u) — rejecting stuck
+///    interiors, wrong worldspaces, wrong cells, and origin coordinates.
 pub(super) fn travel_arrival_confirmed(
     selected: Option<&SelectedTravelDestination>,
     completed: Option<&nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
-    observed_world: Option<u32>,
-    observed_cell: Option<u32>,
+    observed: ObservedTravelLocation,
     observed_feet: Option<[f32; 3]>,
     loading_active: bool,
 ) -> bool {
@@ -83,16 +121,7 @@ pub(super) fn travel_arrival_confirmed(
     if rec.seq <= sel.baseline_seq {
         return false;
     }
-    if let (Some(want_world), Some(got_world)) = (sel.dest_world, rec.dest_world) {
-        if want_world != got_world {
-            return false;
-        }
-    }
-    if let (Some(want_cell), Some(got_cell)) = (sel.dest_cell, rec.dest_cell) {
-        if want_cell != got_cell {
-            return false;
-        }
-    } else if sel.dest_cell.is_some() != rec.dest_cell.is_some() {
+    if sel.dest_world != rec.dest_world || sel.dest_cell != rec.dest_cell {
         return false;
     }
     let rec_dx = rec.dest_feet[0] - sel.dest_feet[0];
@@ -100,19 +129,27 @@ pub(super) fn travel_arrival_confirmed(
     if rec_dx.hypot(rec_dy) > 256.0 {
         return false;
     }
-    // Independently verify loaded world/cell and actual live player position after transition.
-    if let Some(want_cell) = sel.dest_cell {
-        if observed_cell != Some(want_cell) {
+    // Independently verify loaded worldspace / interior / grid cell and live player position.
+    if let Some(want_world) = sel.dest_world {
+        if observed.interior.is_some() || observed.world != Some(want_world) {
             return false;
         }
-    } else {
-        if observed_cell.is_some() {
-            return false;
-        }
-        if let Some(want_world) = sel.dest_world {
-            if observed_world != Some(want_world) {
+        if let Some(want_ext_cell) = sel.dest_grid_cell.or(sel.dest_cell) {
+            let Some(obs_cell) = observed.cell else {
+                return false;
+            };
+            let same_grid = fnv_world::cell_of(live_feet[0], live_feet[1])
+                == fnv_world::cell_of(sel.dest_feet[0], sel.dest_feet[1]);
+            if same_grid && obs_cell != want_ext_cell {
                 return false;
             }
+        }
+    } else {
+        let Some(want_interior) = sel.dest_cell else {
+            return false;
+        };
+        if observed.interior != Some(want_interior) || observed.cell != Some(want_interior) {
+            return false;
         }
     }
     let live_dx = live_feet[0] - sel.dest_feet[0];
@@ -1305,21 +1342,35 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
     let selected = SelectedTravelDestination {
         marker_ref: FormId(0x0010_0050),
         dest_cell: Some(0x0000_9901),
+        dest_grid_cell: Some(0x0000_9901),
         dest_world: Some(0x0000_003C),
         dest_feet: [150.0, 0.0, 10.0],
         baseline_seq: 4,
     };
 
-    let obs_world = Some(0x0000_003C);
-    let obs_cell = Some(0x0000_9901);
-    let obs_arrived_feet = Some([155.0, -4.0, 10.0]);
+    let ext_grid = std::collections::BTreeMap::from([
+        ((0, 0), 0x0000_9901u32),
+        ((-1, 0), 0x0000_9902u32),
+        ((0, -1), 0x0000_9903u32),
+    ]);
+    let ext_loc = nvf_play::Location {
+        world: 0x0000_003C,
+        interior: None,
+    };
+    let obs_arrived_feet = Some([155.0, 4.0, 10.0]);
+    let obs_border_feet = Some([155.0, -4.0, 10.0]);
     let obs_origin_feet = Some([-2500.0, 0.0, 10.0]);
+    let obs_arrived =
+        observe_live_travel_location(Some(&ext_loc), obs_arrived_feet, Some(&ext_grid));
+    assert_eq!(obs_arrived.world, Some(0x0000_003C));
+    assert_eq!(obs_arrived.interior, None);
+    assert_eq!(obs_arrived.cell, Some(0x0000_9901));
 
     // Negative control 1: unrelated 2000u player movement with NO new fast-travel completion
     // (None or stale seq <= baseline_seq) MUST return false (and Sample::deltas must NOT
     // synthesize `arrived` from displacement!).
     assert!(
-        !travel_arrival_confirmed(Some(&selected), None, obs_world, obs_cell, obs_arrived_feet, false),
+        !travel_arrival_confirmed(Some(&selected), None, obs_arrived, obs_arrived_feet, false),
         "missing fast-travel completion must never report arrived=true"
     );
     let stale_completion = FastTravelArrivalRecord {
@@ -1333,8 +1384,7 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&stale_completion),
-            obs_world,
-            obs_cell,
+            obs_arrived,
             obs_arrived_feet,
             false
         ),
@@ -1370,8 +1420,7 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&wrong_cell),
-            obs_world,
-            obs_cell,
+            obs_arrived,
             obs_arrived_feet,
             false
         ),
@@ -1388,8 +1437,7 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&wrong_coords),
-            obs_world,
-            obs_cell,
+            obs_arrived,
             obs_arrived_feet,
             false
         ),
@@ -1397,8 +1445,8 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
     );
 
     // Negative control 3: matching dispatch record (`seq > baseline_seq`, matching destination),
-    // BUT live player remained at origin (dispatched trip failed to move player!) or wrong
-    // loaded cell or still loading -> MUST return false!
+    // BUT live player remained at origin (dispatched trip failed to move player!), stuck in
+    // an interior, wrong exterior cell, or still loading -> MUST return false!
     let valid_nearby = FastTravelArrivalRecord {
         seq: 5,
         dest_cell: Some(0x0000_9901),
@@ -1406,23 +1454,47 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         dest_feet: [150.0, 0.0, 10.0],
         observed_hours_advanced: Some(0.25),
     };
+    let obs_origin =
+        observe_live_travel_location(Some(&ext_loc), obs_origin_feet, Some(&ext_grid));
+    assert_eq!(obs_origin.cell, Some(0x0000_9902));
     assert!(
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&valid_nearby),
-            obs_world,
-            obs_cell,
+            obs_origin,
             obs_origin_feet,
             false
         ),
         "matching dispatch record with unchanged origin player position must return false"
     );
+    let stuck_in_interior = observe_live_travel_location(
+        Some(&nvf_play::Location {
+            world: 0x0000_003C,
+            interior: Some(0x0000_1111),
+        }),
+        obs_arrived_feet,
+        Some(&ext_grid),
+    );
     assert!(
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&valid_nearby),
-            obs_world,
-            Some(0x0000_8888),
+            stuck_in_interior,
+            obs_arrived_feet,
+            false
+        ),
+        "exterior destination must fail when Location.interior is still Some(...)"
+    );
+    let wrong_ext_cell = ObservedTravelLocation {
+        world: Some(0x0000_003C),
+        interior: None,
+        cell: Some(0x0000_8888),
+    };
+    assert!(
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            wrong_ext_cell,
             obs_arrived_feet,
             false
         ),
@@ -1432,25 +1504,138 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         !travel_arrival_confirmed(
             Some(&selected),
             Some(&valid_nearby),
-            obs_world,
-            obs_cell,
+            obs_arrived,
             obs_arrived_feet,
             true
         ),
         "matching dispatch record while loading screen is still active must return false"
     );
 
-    // Positive control: nearby valid destination only 150.0u away (< 500u!) WITH a confirmed
-    // new completion AND independently observed loaded destination & live player feet -> true!
+    // Positive control 1: nearby valid exterior destination only 150.0u away (< 500u!) through
+    // the real production exterior observation path (`Location.interior == None` + worldspace grid
+    // lookup) WITH matching completion and observed live feet -> MUST return true!
     assert!(
         travel_arrival_confirmed(
             Some(&selected),
             Some(&valid_nearby),
-            obs_world,
-            obs_cell,
+            obs_arrived,
             obs_arrived_feet,
             false
         ),
-        "nearby (<500u) destination with matching completion and observed live arrival must return true"
+        "valid exterior arrival with Location.interior=None must resolve grid CELL and return true"
+    );
+
+    // Positive control 1b: player settles 6.4u across an exterior cell boundary into adjacent
+    // valid grid cell (0, -1) while staying within 1024u -> MUST return true (and missing cell
+    // `None` MUST return false)!
+    let obs_border =
+        observe_live_travel_location(Some(&ext_loc), obs_border_feet, Some(&ext_grid));
+    assert_eq!(obs_border.cell, Some(0x0000_9903));
+    assert!(
+        travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_border,
+            obs_border_feet,
+            false
+        ),
+        "valid exterior arrival nudged 6.4u across a cell boundary into adjacent grid cell must return true"
+    );
+    let obs_unloaded_cell = ObservedTravelLocation {
+        world: Some(0x0000_003C),
+        interior: None,
+        cell: None,
+    };
+    assert!(
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_unloaded_cell,
+            obs_arrived_feet,
+            false
+        ),
+        "exterior arrival without an observed grid cell must return false"
+    );
+
+    // Positive control 2: persistent exterior map marker whose `arrival.cell` (`dest_cell`) is
+    // the worldspace persistent cell (0x0000_0D74) while live arrival resolves to the exterior
+    // grid cell (`dest_grid_cell = Some(0x0000_9901)`) -> MUST return true!
+    let persistent_selected = SelectedTravelDestination {
+        marker_ref: FormId(0x0010_0051),
+        dest_cell: Some(0x0000_0D74),
+        dest_grid_cell: Some(0x0000_9901),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        baseline_seq: 4,
+    };
+    let persistent_rec = FastTravelArrivalRecord {
+        seq: 5,
+        dest_cell: Some(0x0000_0D74),
+        dest_world: Some(0x0000_003C),
+        dest_feet: [150.0, 0.0, 10.0],
+        observed_hours_advanced: Some(0.5),
+    };
+    assert!(
+        travel_arrival_confirmed(
+            Some(&persistent_selected),
+            Some(&persistent_rec),
+            obs_arrived,
+            obs_arrived_feet,
+            false
+        ),
+        "persistent exterior map marker must verify against resolved exterior grid cell"
+    );
+
+    // Negative control 4: wrong exterior worldspace fails even if grid cell ID happens to match!
+    let wrong_world_loc = nvf_play::Location {
+        world: 0x0000_0099,
+        interior: None,
+    };
+    let obs_wrong_world =
+        observe_live_travel_location(Some(&wrong_world_loc), obs_arrived_feet, Some(&ext_grid));
+    assert!(
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_wrong_world,
+            obs_arrived_feet,
+            false
+        ),
+        "mismatched exterior worldspace must return false even when cell ID matches"
+    );
+
+    // Positive & negative control 5: interior destination retains `Location.interior` matching
+    // and rejects exterior (`interior: None`) or mismatched interior cells.
+    let int_selected = SelectedTravelDestination {
+        marker_ref: FormId(0x0010_0052),
+        dest_cell: Some(0x0000_2222),
+        dest_grid_cell: None,
+        dest_world: None,
+        dest_feet: [20.0, 30.0, 0.0],
+        baseline_seq: 5,
+    };
+    let int_rec = FastTravelArrivalRecord {
+        seq: 6,
+        dest_cell: Some(0x0000_2222),
+        dest_world: None,
+        dest_feet: [20.0, 30.0, 0.0],
+        observed_hours_advanced: Some(0.5),
+    };
+    let int_feet = Some([22.0, 31.0, 0.0]);
+    let obs_in_int = observe_live_travel_location(
+        Some(&nvf_play::Location {
+            world: 0x0000_003C,
+            interior: Some(0x0000_2222),
+        }),
+        int_feet,
+        Some(&ext_grid),
+    );
+    assert!(
+        travel_arrival_confirmed(Some(&int_selected), Some(&int_rec), obs_in_int, int_feet, false),
+        "valid interior arrival must match Location.interior and return true"
+    );
+    assert!(
+        !travel_arrival_confirmed(Some(&int_selected), Some(&int_rec), obs_arrived, int_feet, false),
+        "interior destination must reject exterior Location.interior=None"
     );
 }

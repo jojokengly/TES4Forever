@@ -2966,9 +2966,15 @@ fn step_probe_world(world: &mut World) {
                                     .cell
                                     .and_then(|c| sim.refs.world_of(c))
                                     .map(|w| w.0);
+                                let dest_grid_cell = dest_world.and_then(|w| {
+                                    sim.refs
+                                        .world_cell_at(FormId(w), arrival.pos)
+                                        .map(|c| c.0)
+                                });
                                 Some(receipts::SelectedTravelDestination {
                                     marker_ref: FormId(target_fid),
                                     dest_cell,
+                                    dest_grid_cell,
                                     dest_world,
                                     dest_feet: arrival.pos,
                                     baseline_seq: runner.travel_baseline_seq,
@@ -3360,19 +3366,23 @@ fn step_probe_world(world: &mut World) {
                     .get_resource::<nvf_play::pipboy::data::travel::Pending>()
                     .and_then(|p| p.last_completed());
                 let loc = world.get_resource::<nvf_play::Location>();
-                let obs_world = loc.map(|l| l.world);
-                let obs_cell = loc.and_then(|l| l.interior);
                 let obs_feet = world
                     .get_resource::<nvf_play::player::Player>()
                     .map(|p| p.feet);
+                let ext_grid = loc.and_then(|l| {
+                    world
+                        .get_resource::<nvf_play::PlayWorld>()
+                        .and_then(|pw| pw.0.index.worldspaces.get(&l.world))
+                        .map(|ws| &ws.grid)
+                });
+                let obs_loc = receipts::observe_live_travel_location(loc, obs_feet, ext_grid);
                 let loading_active = world
                     .get_resource::<nvf_play::loading::Loading>()
                     .is_some_and(|l| l.active());
                 let arrived = receipts::travel_arrival_confirmed(
                     runner.selected_travel_dest.as_ref(),
                     completed,
-                    obs_world,
-                    obs_cell,
+                    obs_loc,
                     obs_feet,
                     loading_active,
                 );
