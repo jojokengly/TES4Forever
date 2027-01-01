@@ -44,6 +44,7 @@ pub mod oblivion_telemetry;
 pub mod oblivion_test_aid;
 pub mod oblivion_title;
 pub mod oblivion_wait_controls;
+pub mod player_pose_metrics;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 #[cfg(test)]

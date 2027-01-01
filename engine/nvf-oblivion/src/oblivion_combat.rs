@@ -82,8 +82,10 @@ mod oblivion_save_state;
 impl Plugin for OblivionCombatPlugin {
     fn build(&self, app: &mut App) {
         nvf_play::save::add_save_hook(app, oblivion_save_state::HOOK);
+        nvf_play::save::add_reset_hook(app, reset_npc_ability_bound_weapon_cache);
         app.init_resource::<OblivionCombatState>()
             .init_resource::<OblivionActiveArrows>()
+            .init_resource::<NpcAbilityBoundWeaponCache>()
             .add_message::<OblivionArrowSpawnRequest>()
             .add_message::<OblivionArrowImpact>()
             .add_message::<OblivionCombatSfxRequest>()
@@ -1954,80 +1956,184 @@ pub fn resolve_npc_ability_bound_weapons(
     resolve_npc_ability_bound_weapons_with_map(lo, base, &mgef_map)
 }
 
-/// Materializes and equips any passive `SPLO` Ability Bound Weapons for an unarmed
-/// Oblivion NPC reference in `world`. Returns the newly equipped `WEAP` FormIDs.
+/// Outcome of attempting to materialize and equip a passive `SPLO` Ability Bound Weapon
+/// for a single Oblivion NPC reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpcBoundWeaponOutcome {
+    /// Actor already holds a valid equipped weapon; left untouched.
+    CompletedAlreadyArmed,
+    /// Actor has zero valid passive `SPLO` Ability (`SPIT.type == 4`) Bound Weapons.
+    CompletedNoBoundAbility,
+    /// Successfully materialized and equipped the single deterministic winning bound `WEAP`.
+    CompletedEquipped(FormId),
+    /// Adding or equipping the winning bound `WEAP` failed (any newly added item was rolled
+    /// back so inventory stays unchanged); caller must NOT permanently skip this actor.
+    RetryableEquipFailed(FormId),
+}
+
+impl NpcBoundWeaponOutcome {
+    /// Whether this outcome represents a completed resolution that can be cached for the
+    /// current session/load-order, versus a transient failure that should remain retryable.
+    pub fn is_completed(self) -> bool {
+        !matches!(self, Self::RetryableEquipFailed(_))
+    }
+}
+
+/// Materializes and equips **at most ONE** deterministic winning passive `SPLO` Ability
+/// Bound Weapon (in `SPLO` ability order, then effect order) for an unarmed Oblivion NPC
+/// reference in `world`.
+///
+/// Transactional: if the weapon was newly added and `world.equip(...)` fails, the newly
+/// added item is immediately removed so a failed equip never leaves an orphaned item in
+/// inventory. If the actor already has an equipped weapon, returns `CompletedAlreadyArmed`
+/// without mutating inventory.
 pub fn equip_npc_ability_bound_weapons_for_actor(
     lo: &fnv_esm::LoadOrder,
     mgef_map: &std::collections::HashMap<[u8; 4], FormId>,
     world: &mut fnv_sim::World,
     actor: FormId,
     base: FormId,
-) -> Vec<FormId> {
+) -> NpcBoundWeaponOutcome {
     let already_has_weapon = world
         .equipment(actor)
         .is_some_and(|eq| eq.into_iter().any(|w| decode_tes4_weapon(lo, w).is_some()));
     if already_has_weapon {
-        return Vec::new();
+        return NpcBoundWeaponOutcome::CompletedAlreadyArmed;
     }
     let weapons = resolve_npc_ability_bound_weapons_with_map(lo, base, mgef_map);
-    if weapons.is_empty() {
-        return Vec::new();
-    }
-    let mut equipped_now = Vec::new();
-    for weap_id in weapons {
-        let has_item = world.item_count(actor, weap_id).unwrap_or(0) > 0;
-        if !has_item && world.add_item(actor, weap_id, 1).is_err() {
-            continue;
+    let Some(&winner) = weapons.first() else {
+        return NpcBoundWeaponOutcome::CompletedNoBoundAbility;
+    };
+    let prior_count = world.item_count(actor, winner).unwrap_or(0);
+    let added_now = if prior_count <= 0 {
+        if world.add_item(actor, winner, 1).is_err() {
+            return NpcBoundWeaponOutcome::RetryableEquipFailed(winner);
         }
-        if world.equip(actor, weap_id).is_ok() {
-            equipped_now.push(weap_id);
+        true
+    } else {
+        false
+    };
+    if world.equip(actor, winner).is_ok() {
+        NpcBoundWeaponOutcome::CompletedEquipped(winner)
+    } else {
+        if added_now {
+            let _ = world.remove_item(actor, winner, 1);
         }
+        NpcBoundWeaponOutcome::RetryableEquipFailed(winner)
     }
-    equipped_now
 }
 
-#[derive(Default)]
-pub(crate) struct NpcAbilityBoundWeaponCache {
+/// Session- and load-order-scoped cache for [`sync_oblivion_npc_ability_bound_weapons`].
+/// Cleared automatically on cold reload / new game via [`reset_npc_ability_bound_weapon_cache`]
+/// (`nvf_play::save::add_reset_hook`) and whenever the `LoadOrder` or `World` instance changes.
+#[derive(Resource, Default)]
+pub struct NpcAbilityBoundWeaponCache {
     lo_ptr: usize,
+    world_ptr: usize,
     mgef_map: std::collections::HashMap<[u8; 4], FormId>,
-    equipped_checked: std::collections::HashSet<FormId>,
+    completed_actors: std::collections::HashSet<FormId>,
+}
+
+impl NpcAbilityBoundWeaponCache {
+    /// Clears all per-session actor completion entries (e.g. on cold reload or new session
+    /// with the same `LoadOrder`).
+    pub fn reset_session(&mut self) {
+        self.world_ptr = 0;
+        self.completed_actors.clear();
+    }
+
+    /// Evaluates one enabled actor against this cache, recording completion ONLY when the
+    /// outcome is non-retryable (`CompletedAlreadyArmed` / `CompletedNoBoundAbility` /
+    /// `CompletedEquipped`).
+    pub fn process_actor(
+        &mut self,
+        lo: &fnv_esm::LoadOrder,
+        world: &mut fnv_sim::World,
+        actor: FormId,
+    ) -> Option<NpcBoundWeaponOutcome> {
+        let lo_ptr = lo as *const fnv_esm::LoadOrder<'_> as usize;
+        let world_ptr = world as *const fnv_sim::World as usize;
+        if self.lo_ptr != lo_ptr {
+            self.lo_ptr = lo_ptr;
+            self.world_ptr = world_ptr;
+            self.mgef_map = resolve_bound_weapon_mgef_items(lo);
+            self.completed_actors.clear();
+        } else if self.world_ptr != world_ptr {
+            self.world_ptr = world_ptr;
+            self.completed_actors.clear();
+        }
+        if self.mgef_map.is_empty() || self.completed_actors.contains(&actor) {
+            return None;
+        }
+        let st = world.peek(actor)?;
+        if !st.enabled() {
+            return None;
+        }
+        let base = st.base;
+        let outcome =
+            equip_npc_ability_bound_weapons_for_actor(lo, &self.mgef_map, world, actor, base);
+        if outcome.is_completed() {
+            self.completed_actors.insert(actor);
+        }
+        Some(outcome)
+    }
+}
+
+/// Save/load reset hook clearing per-session NPC bound-weapon resolution state so cold reloads
+/// or new sessions sharing the same `LoadOrder` re-evaluate cleanly.
+pub(crate) fn reset_npc_ability_bound_weapon_cache(world: &mut bevy::ecs::world::World) {
+    if let Some(mut cache) = world.get_resource_mut::<NpcAbilityBoundWeaponCache>() {
+        cache.reset_session();
+    }
 }
 
 /// Generic TES4 NPC passive `SPLO` Ability Bound Weapon consumer: ensures enabled
 /// NPCs carrying an `SPLO` Ability (`SPIT.type == 4`) with a Bound Weapon `MGEF`
-/// (`BWDA`/`BWMA`/`BSWD`/`BAXE`/`BBOW`) materialize and equip the winning `MGEF`
-/// `associated_item` `WEAP` from the load order.
+/// (`BWDA`/`BWMA`/`BSWD`/`BAXE`/`BBOW`) materialize and equip at most one winning
+/// `MGEF` `associated_item` `WEAP` from the load order.
 pub(crate) fn sync_oblivion_npc_ability_bound_weapons(
     play_world: Option<Res<PlayWorld>>,
     mut sim: Option<ResMut<SimState>>,
     script: Option<Res<ScriptState>>,
     ai_state: Option<Res<crate::ai::OblivionAiSystemState>>,
-    mut cache: Local<NpcAbilityBoundWeaponCache>,
+    mut cache: ResMut<NpcAbilityBoundWeaponCache>,
 ) {
     let (Some(pw), Some(sim_st)) = (play_world, sim.as_deref_mut()) else {
         return;
     };
     let lo_ptr = pw.0.lo as *const fnv_esm::LoadOrder<'_> as usize;
+    let world_ptr = &sim_st.world as *const fnv_sim::World as usize;
     if cache.lo_ptr != lo_ptr {
         cache.lo_ptr = lo_ptr;
+        cache.world_ptr = world_ptr;
         cache.mgef_map = resolve_bound_weapon_mgef_items(pw.0.lo);
-        cache.equipped_checked.clear();
+        cache.completed_actors.clear();
+    } else if cache.world_ptr != world_ptr {
+        cache.world_ptr = world_ptr;
+        cache.completed_actors.clear();
     }
     if cache.mgef_map.is_empty() {
         return;
     }
 
+    // Evict any despawned / unmaterialized actors so restored or re-spawned refs re-evaluate.
+    if !cache.completed_actors.is_empty() {
+        cache
+            .completed_actors
+            .retain(|fid| sim_st.world.peek(*fid).is_some());
+    }
+
     let mut candidates = Vec::new();
     if let Some(ai) = ai_state.as_deref() {
         for &fid in ai.npcs.keys() {
-            if fid != FormId::PLAYER_REF && !cache.equipped_checked.contains(&fid) {
+            if fid != FormId::PLAYER_REF && !cache.completed_actors.contains(&fid) {
                 candidates.push(fid);
             }
         }
     }
     if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
         for &fid in rt.game.extra.keys() {
-            if fid != FormId::PLAYER_REF && !cache.equipped_checked.contains(&fid) {
+            if fid != FormId::PLAYER_REF && !cache.completed_actors.contains(&fid) {
                 candidates.push(fid);
             }
         }
@@ -2036,19 +2142,7 @@ pub(crate) fn sync_oblivion_npc_ability_bound_weapons(
     candidates.dedup();
 
     for fid in candidates {
-        let Some(st) = sim_st.world.peek(fid) else { continue };
-        if !st.enabled() {
-            continue;
-        }
-        let base = st.base;
-        cache.equipped_checked.insert(fid);
-        let _ = equip_npc_ability_bound_weapons_for_actor(
-            pw.0.lo,
-            &cache.mgef_map,
-            &mut sim_st.world,
-            fid,
-            base,
-        );
+        let _ = cache.process_actor(pw.0.lo, &mut sim_st.world, fid);
     }
 }
 
@@ -5131,5 +5225,222 @@ mod w5_block_idle_tests {
                 "winning NPC override clearing SPLO must leave NPC unarmed"
             );
         }
+    }
+
+    #[test]
+    fn w8_r2_npc_bound_weapon_transactional_single_winner_rollback_and_session_reset() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use fnv_sim::world::EquipLock;
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let push_rec = |buf: &mut Vec<u8>, sig: &[u8; 4], id: u32, payload: &[u8]| {
+            buf.extend_from_slice(sig);
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&id.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(payload);
+        };
+        let make_weap_data = |weap_type: u32, dmg: u16| {
+            let mut data = [0u8; 30];
+            data[0..4].copy_from_slice(&weap_type.to_le_bytes());
+            data[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+            data[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+            data[20..24].copy_from_slice(&100i32.to_le_bytes());
+            data[28..30].copy_from_slice(&dmg.to_le_bytes());
+            data
+        };
+        let make_mgef_data = |assoc_id: u32| {
+            let mut data = [0u8; 16];
+            data[8..12].copy_from_slice(&assoc_id.to_le_bytes());
+            data
+        };
+
+        const WEAP_FIRST: u32 = 0x0000_3001;
+        const WEAP_SECOND: u32 = 0x0000_3002;
+        const WEAP_ORDINARY: u32 = 0x0000_3003;
+        const MGEF_BWDA: u32 = 0x0000_3010;
+        const MGEF_BWMA: u32 = 0x0000_3011;
+        const SPEL_AB_FIRST: u32 = 0x0000_3020;
+        const SPEL_AB_SECOND: u32 = 0x0000_3021;
+        const NPC_DUAL_AB: u32 = 0x0000_3030;
+        const CELL_ID: u32 = 0x0000_3040;
+        const REF_DUAL: u32 = 0x0000_3050;
+        const REF_ARMED: u32 = 0x0000_3051;
+        const REF_LOCKED: u32 = 0x0000_3052;
+
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&12i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let hpay = write_subrecords(&[sub(*b"HEDR", &hedr)]);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hpay);
+
+        push_rec(
+            &mut bytes,
+            b"WEAP",
+            WEAP_FIRST,
+            &write_subrecords(&[sub(*b"EDID", b"SynthFirstBound\0"), sub(*b"DATA", &make_weap_data(0, 9))]),
+        );
+        push_rec(
+            &mut bytes,
+            b"WEAP",
+            WEAP_SECOND,
+            &write_subrecords(&[sub(*b"EDID", b"SynthSecondBound\0"), sub(*b"DATA", &make_weap_data(2, 14))]),
+        );
+        push_rec(
+            &mut bytes,
+            b"WEAP",
+            WEAP_ORDINARY,
+            &write_subrecords(&[sub(*b"EDID", b"SynthOrdinaryBlade\0"), sub(*b"DATA", &make_weap_data(0, 7))]),
+        );
+        push_rec(
+            &mut bytes,
+            b"MGEF",
+            MGEF_BWDA,
+            &write_subrecords(&[sub(*b"EDID", b"BWDA\0"), sub(*b"DATA", &make_mgef_data(WEAP_FIRST))]),
+        );
+        push_rec(
+            &mut bytes,
+            b"MGEF",
+            MGEF_BWMA,
+            &write_subrecords(&[sub(*b"EDID", b"BWMA\0"), sub(*b"DATA", &make_mgef_data(WEAP_SECOND))]),
+        );
+        let mut spit_ab = [0u8; 16];
+        spit_ab[0..4].copy_from_slice(&4u32.to_le_bytes());
+        push_rec(
+            &mut bytes,
+            b"SPEL",
+            SPEL_AB_FIRST,
+            &write_subrecords(&[sub(*b"EDID", b"SynthAbFirst\0"), sub(*b"SPIT", &spit_ab), sub(*b"EFID", b"BWDA")]),
+        );
+        push_rec(
+            &mut bytes,
+            b"SPEL",
+            SPEL_AB_SECOND,
+            &write_subrecords(&[sub(*b"EDID", b"SynthAbSecond\0"), sub(*b"SPIT", &spit_ab), sub(*b"EFID", b"BWMA")]),
+        );
+        push_rec(
+            &mut bytes,
+            b"NPC_",
+            NPC_DUAL_AB,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthDualBoundNpc\0"),
+                sub(*b"SPLO", &SPEL_AB_FIRST.to_le_bytes()),
+                sub(*b"SPLO", &SPEL_AB_SECOND.to_le_bytes()),
+            ]),
+        );
+
+        // Interior CELL + 3 placed ACHR refs inside a type-6 CELL children GRUP.
+        let mut cell_children = Vec::new();
+        for ref_id in [REF_DUAL, REF_ARMED, REF_LOCKED] {
+            let mut pos = [0u8; 24];
+            pos[0..4].copy_from_slice(&0.0f32.to_le_bytes());
+            push_rec(
+                &mut cell_children,
+                b"ACHR",
+                ref_id,
+                &write_subrecords(&[sub(*b"NAME", &NPC_DUAL_AB.to_le_bytes()), sub(*b"DATA", &pos)]),
+            );
+        }
+        let mut temp_grup = Vec::new();
+        temp_grup.extend_from_slice(b"GRUP");
+        temp_grup.extend_from_slice(&((20 + cell_children.len()) as u32).to_le_bytes());
+        temp_grup.extend_from_slice(&CELL_ID.to_le_bytes());
+        temp_grup.extend_from_slice(&9u32.to_le_bytes()); // Temporary children
+        temp_grup.extend_from_slice(&0u32.to_le_bytes());
+        temp_grup.extend_from_slice(&cell_children);
+
+        let mut cell_grup = Vec::new();
+        cell_grup.extend_from_slice(b"GRUP");
+        cell_grup.extend_from_slice(&((20 + temp_grup.len()) as u32).to_le_bytes());
+        cell_grup.extend_from_slice(&CELL_ID.to_le_bytes());
+        cell_grup.extend_from_slice(&6u32.to_le_bytes()); // Cell children
+        cell_grup.extend_from_slice(&0u32.to_le_bytes());
+        cell_grup.extend_from_slice(&temp_grup);
+
+        push_rec(
+            &mut bytes,
+            b"CELL",
+            CELL_ID,
+            &write_subrecords(&[sub(*b"EDID", b"SynthTestCell\0"), sub(*b"DATA", &[1u8])]),
+        );
+        bytes.extend_from_slice(&cell_grup);
+
+        let plugin = Plugin::parse(&bytes, "SynthDualBound.esm".to_string()).expect("parse plugin");
+        let plugins = [plugin];
+        let lo = LoadOrder::new(&plugins).expect("lo");
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema = Schema::load_dir(&schema_dir).expect("load oblivion schema");
+        let forms = fnv_sim::FormStore::build(&lo, &schema);
+        let refs = fnv_sim::RefTable::build(&lo, &schema);
+        let mut world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        let mut cache = NpcAbilityBoundWeaponCache::default();
+
+        // (a) Multiple bound abilities -> deterministic single winner (WEAP_FIRST),
+        //     zero extra orphaned WEAP_SECOND in inventory.
+        let _ = world.inventory_mut(FormId(REF_DUAL)).expect("materialize dual ref");
+        assert_eq!(
+            cache.process_actor(&lo, &mut world, FormId(REF_DUAL)),
+            Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_FIRST)))
+        );
+        assert_eq!(world.item_count(FormId(REF_DUAL), FormId(WEAP_FIRST)).unwrap(), 1);
+        assert_eq!(
+            world.item_count(FormId(REF_DUAL), FormId(WEAP_SECOND)).unwrap(),
+            0,
+            "second bound weapon must never be added or loop-equipped"
+        );
+        assert_eq!(world.equipment(FormId(REF_DUAL)), Some(vec![FormId(WEAP_FIRST)]));
+
+        // (b) Ordinary weapon already equipped -> untouched.
+        world.add_item(FormId(REF_ARMED), FormId(WEAP_ORDINARY), 1).expect("add ordinary");
+        world.equip(FormId(REF_ARMED), FormId(WEAP_ORDINARY)).expect("equip ordinary");
+        assert_eq!(
+            cache.process_actor(&lo, &mut world, FormId(REF_ARMED)),
+            Some(NpcBoundWeaponOutcome::CompletedAlreadyArmed)
+        );
+        assert_eq!(world.item_count(FormId(REF_ARMED), FormId(WEAP_FIRST)).unwrap(), 0);
+        assert_eq!(world.equipment(FormId(REF_ARMED)), Some(vec![FormId(WEAP_ORDINARY)]));
+
+        // (c) Failed equip rollback + retryable cache behavior (never permanently skipped, zero leak).
+        let _ = world.inventory_mut(FormId(REF_LOCKED)).expect("materialize locked ref");
+        world
+            .lock_equip(FormId(REF_LOCKED), FormId(WEAP_FIRST), Some(EquipLock::NoEquip))
+            .expect("lock equip");
+        assert_eq!(
+            cache.process_actor(&lo, &mut world, FormId(REF_LOCKED)),
+            Some(NpcBoundWeaponOutcome::RetryableEquipFailed(FormId(WEAP_FIRST)))
+        );
+        assert_eq!(
+            world.item_count(FormId(REF_LOCKED), FormId(WEAP_FIRST)).unwrap(),
+            0,
+            "failed equip must roll back newly added bound weapon with zero inventory leak"
+        );
+        // Clearing the transient lock lets the same actor retry and succeed cleanly!
+        world
+            .lock_equip(FormId(REF_LOCKED), FormId(WEAP_FIRST), None)
+            .expect("unlock equip");
+        assert_eq!(
+            cache.process_actor(&lo, &mut world, FormId(REF_LOCKED)),
+            Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_FIRST)))
+        );
+        assert_eq!(world.equipment(FormId(REF_LOCKED)), Some(vec![FormId(WEAP_FIRST)]));
+
+        // (d) Same-load-order session reset (cold reload) clears cache and re-evaluates cleanly!
+        assert_eq!(cache.process_actor(&lo, &mut world, FormId(REF_DUAL)), None);
+        let mut reloaded_world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        let _ = reloaded_world.inventory_mut(FormId(REF_DUAL)).expect("materialize reloaded ref");
+        cache.reset_session();
+        assert_eq!(
+            cache.process_actor(&lo, &mut reloaded_world, FormId(REF_DUAL)),
+            Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_FIRST)))
+        );
     }
 }

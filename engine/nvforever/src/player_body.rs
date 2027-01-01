@@ -3480,78 +3480,6 @@ pub fn oblivion_keeps_first_person_shape(name: &str) -> bool {
         .any(|needle| lower.contains(needle))
 }
 
-/// Tracks Oblivion's `R`-key camera toggle / hold-to-orbit state (strictly idle for FNV).
-/// [documented: Oblivion default control `R` toggles 1P/3P; hold `R` + mouse orbits 3P camera]
-#[derive(Resource, Debug, Clone, Default)]
-pub struct OblivionPovOrbit {
-    pub held_secs: f32,
-    pub orbiting: bool,
-}
-
-/// Pure step helper for Oblivion's `R`-key 1P/3P toggle and hold-to-orbit camera.
-/// Returns `true` when a quick tap toggled POV.
-pub fn step_oblivion_r_pov(
-    orbit_state: &mut OblivionPovOrbit,
-    control: &mut PlayerControl,
-    r_held: bool,
-    r_just_released: bool,
-    mouse_delta: Vec2,
-    dt: f32,
-) -> bool {
-    const HOLD_SECS: f32 = 0.25;
-    if r_held {
-        orbit_state.held_secs += dt.max(0.0);
-        if orbit_state.held_secs >= HOLD_SECS || mouse_delta.length_squared() > 1.0 {
-            orbit_state.orbiting = true;
-            control.orbit.held = true;
-            if mouse_delta.length_squared() > 0.0 {
-                control.orbit.moved = true;
-                control.orbit.yaw -= mouse_delta.x * 0.005;
-                control.orbit.pitch = (control.orbit.pitch - mouse_delta.y * 0.005).clamp(-1.2, 1.2);
-                control.pov = nvf_play::control::Pov::Third;
-            }
-        }
-        return false;
-    }
-    let toggled = if r_just_released && !orbit_state.orbiting {
-        control.pov = match control.pov {
-            nvf_play::control::Pov::First => nvf_play::control::Pov::Third,
-            nvf_play::control::Pov::Third => nvf_play::control::Pov::First,
-        };
-        true
-    } else {
-        false
-    };
-    if orbit_state.orbiting {
-        control.orbit = control.orbit.released();
-    }
-    orbit_state.held_secs = 0.0;
-    orbit_state.orbiting = false;
-    toggled
-}
-
-fn oblivion_r_pov_toggle(
-    time: Res<Time>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
-    control: Option<ResMut<PlayerControl>>,
-    mut state: ResMut<OblivionPovOrbit>,
-) {
-    if !nvf_assets::data::oblivion_game() {
-        return;
-    }
-    let (Some(keys), Some(mut control)) = (keys, control) else { return };
-    let delta: Vec2 = motion.read().map(|e| e.delta).sum();
-    step_oblivion_r_pov(
-        &mut state,
-        &mut control,
-        keys.pressed(KeyCode::KeyR),
-        keys.just_released(KeyCode::KeyR),
-        delta,
-        time.delta_secs(),
-    );
-}
-
 impl Plugin for PlayerBodyPlugin {
     fn build(&self, app: &mut App) {
         crate::idles::install_inspect_cancellation(app);
@@ -3559,7 +3487,6 @@ impl Plugin for PlayerBodyPlugin {
         nvf_play::save::add_reset_hook(app, crate::furniture::reset_player_use);
         // Furniture (`furniture.rs`) says what the body plays before it is posed.
         app.insert_resource(PlayerBody { suppress_gaze: self.suppress_gaze, first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, third_motion: ThirdMotionSettings { on: self.third_motion, ..default() }, ..default() })
-            .init_resource::<OblivionPovOrbit>()
             .init_resource::<crate::furniture::BodyOverride>()
             .init_resource::<crate::furniture::PlayerUse>()
             .add_systems(Update, crate::furniture::restore_chair_exit
@@ -3571,7 +3498,6 @@ impl Plugin for PlayerBodyPlugin {
             .init_resource::<WarmPose>()
             .init_resource::<PlayerBlows>()
             .add_message::<crate::anim_sounds::PlayerFootstep>()
-            .add_systems(Update, oblivion_r_pov_toggle.in_set(nvf_play::PlaySet::Input).run_if(nvf_assets::data::oblivion_game))
             .add_systems(Update, (collect_blows, collect_footsteps).in_set(nvf_play::player::BodySet).before(drive_body))
             .init_resource::<crate::script_sequences::PlayerSequences>()
             .add_systems(Update, (restore_warm_pose, crate::furniture::drive_player, oblivion_equip_starting_apparel, ensure_body, crate::weapon_lower::sense, apply_anim_overrides, follow_power_armor, apply_script_clips, sync_runtime_extra, crate::script_sequences::prepare, sense_dialogue_zoom, drive_body, sync_third_layers, drive_weapon_emitters, shade_light, draw_warm_pose).chain().in_set(nvf_play::player::BodySet))
@@ -3650,51 +3576,6 @@ fn compute_weapon_pose_axes(world_rot: Quat, look_dir: Vec3, is_bow: bool) -> (V
     } else {
         let tip = (game_rot * Vec3::Y).normalize_or(Vec3::Y);
         (tip, tip.dot(Vec3::Z), tip.dot(look_dir))
-    }
-}
-
-/// Selects the primary weapon mesh child entity (first visible non-scabbard, non-bone-attached
-/// weapon shape) for live pose orientation measurement, falling back to `holder` when empty.
-fn select_primary_weapon_pose_entity(holder: Entity, parts: &[WeaponPart]) -> Entity {
-    parts
-        .iter()
-        .find(|p| !p.on_bone && !p.scabbard && !p.never && p.shown != Some(false))
-        .or_else(|| parts.iter().find(|p| !p.on_bone && !p.scabbard && !p.never))
-        .map_or(holder, |p| p.entity)
-}
-
-/// Primary skull geometry extracted from `HeadPartKind::Skull` meshes:
-/// - `local_verts`: deterministic, animation-invariant local `cpu_mesh` vertices of the single
-///   largest-vertex-count skull mesh (used for AABB ratios, `head_vertex_hash`, and FaceGen
-///   `slider_vertex_rms_delta` so unaligned secondary skull parts never inflate `dz/dx` and
-///   live idle rig animation never perturbs the preview-vs-commit vertex hash).
-/// - `aligned_verts`: that same primary skull transformed by its rig-relative affine (used
-///   strictly for spatial hair-to-skull clearance in common rig space).
-type SkullMeshCandidate<'a> = (&'a str, &'a [[f32; 3]], Option<bevy::math::Affine3A>);
-
-fn select_primary_skull_metrics<'a>(
-    candidates: &[SkullMeshCandidate<'a>],
-) -> (&'a str, Vec<[f32; 3]>, Vec<[f32; 3]>) {
-    let Some(&(label, pts, rel)) = candidates.iter().max_by_key(|(_, pts, _)| pts.len()) else {
-        return ("", Vec::new(), Vec::new());
-    };
-    let local_verts = pts.to_vec();
-    let aligned_verts = transform_mesh_positions(pts, rel);
-    (label, local_verts, aligned_verts)
-}
-
-/// Transform local mesh vertex positions into a common rig-space frame when a relative
-/// affine transform is available (aligning rigidly attached hair/head parts with skinned parts).
-fn transform_mesh_positions(
-    pts: &[[f32; 3]],
-    rel: Option<bevy::math::Affine3A>,
-) -> Vec<[f32; 3]> {
-    match rel {
-        Some(aff) => pts
-            .iter()
-            .map(|&p| aff.transform_point3(Vec3::from_array(p)).to_array())
-            .collect(),
-        None => pts.to_vec(),
     }
 }
 
@@ -3825,7 +3706,21 @@ fn observe_oblivion_weapon_and_head_telemetry(
         if local.last_weapon_sig[slot].as_ref() != Some(&sig) || (periodic && in_hand) {
             local.last_weapon_sig[slot] = Some(sig);
             let Ok((local_tr, holder_global)) = transforms.get(holder) else { continue };
-            let pose_entity = select_primary_weapon_pose_entity(holder, &rig.weapon_parts);
+            let pose_candidates: Vec<_> = rig
+                .weapon_parts
+                .iter()
+                .map(|p| nvf_oblivion::player_pose_metrics::WeaponPoseCandidate {
+                    entity: p.entity,
+                    on_bone: p.on_bone,
+                    scabbard: p.scabbard,
+                    never: p.never,
+                    shown: p.shown,
+                })
+                .collect();
+            let pose_entity = nvf_oblivion::player_pose_metrics::select_primary_weapon_pose_entity(
+                holder,
+                &pose_candidates,
+            );
             let world_rot = transforms
                 .get(pose_entity)
                 .map_or_else(|_| holder_global.to_scale_rotation_translation().1, |(_, g)| g.to_scale_rotation_translation().1);
@@ -3873,7 +3768,8 @@ fn observe_oblivion_weapon_and_head_telemetry(
         });
 
     if race_menu.is_some() || committed_now {
-        let mut skull_candidates: Vec<(&str, &[[f32; 3]], Option<bevy::math::Affine3A>)> = Vec::new();
+        let mut skull_candidates: Vec<nvf_oblivion::player_pose_metrics::SkullMeshCandidate<'_>> =
+            Vec::new();
         let mut hair_verts: Vec<[f32; 3]> = Vec::new();
         let mut hair_nif = String::new();
         let rig_inv = transforms
@@ -3900,17 +3796,22 @@ fn observe_oblivion_weapon_and_head_telemetry(
                     if hair_nif.is_empty() && !label.is_empty() {
                         hair_nif = label.to_string();
                     }
-                    let aligned = transform_mesh_positions(pts, rel);
+                    let aligned =
+                        nvf_oblivion::player_pose_metrics::transform_mesh_positions(pts, rel);
                     hair_verts.extend_from_slice(&aligned);
                 }
                 HeadPartKind::Skull => {
-                    skull_candidates.push((label, pts, rel));
+                    skull_candidates.push(nvf_oblivion::player_pose_metrics::SkullMeshCandidate {
+                        label,
+                        local_verts: pts,
+                        rel,
+                    });
                 }
                 HeadPartKind::Headgear | HeadPartKind::Other => {}
             }
         }
         let (primary_label, head_verts, head_aligned_verts) =
-            select_primary_skull_metrics(&skull_candidates);
+            nvf_oblivion::player_pose_metrics::select_primary_skull_metrics(&skull_candidates);
         let head_nif = primary_label.to_string();
         let head_hash = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&head_verts);
         let (hw_ratio, dw_ratio) = nvf_oblivion::oblivion_telemetry::compute_head_aabb_ratios(&head_verts);
@@ -13419,28 +13320,6 @@ mod oblivion_player_body_tests {
     }
 
     #[test]
-    fn oblivion_r_key_toggles_pov_and_hold_orbits_third_person() {
-        let mut st = OblivionPovOrbit::default();
-        let mut ctrl = PlayerControl::default();
-        assert_eq!(ctrl.pov, Pov::First);
-
-        // Quick tap R toggles 1P -> 3P -> 1P.
-        assert!(!step_oblivion_r_pov(&mut st, &mut ctrl, true, false, Vec2::ZERO, 0.05));
-        assert!(step_oblivion_r_pov(&mut st, &mut ctrl, false, true, Vec2::ZERO, 0.05));
-        assert_eq!(ctrl.pov, Pov::Third);
-        assert!(step_oblivion_r_pov(&mut st, &mut ctrl, false, true, Vec2::ZERO, 0.05));
-        assert_eq!(ctrl.pov, Pov::First);
-
-        // Hold R + mouse drag orbits 3P camera and does not toggle on release.
-        assert!(!step_oblivion_r_pov(&mut st, &mut ctrl, true, false, Vec2::new(20.0, 0.0), 0.30));
-        assert!(st.orbiting);
-        assert_eq!(ctrl.pov, Pov::Third);
-        assert!(ctrl.orbit.yaw.abs() > 0.0);
-        assert!(!step_oblivion_r_pov(&mut st, &mut ctrl, false, true, Vec2::ZERO, 0.016));
-        assert!(!ctrl.orbit.held);
-    }
-
-    #[test]
     fn head_part_kind_excludes_headgear_from_skull_and_hair() {
         assert_eq!(classify_head_part_kind(false, false, true), HeadPartKind::Skull);
         assert_eq!(classify_head_part_kind(true, false, true), HeadPartKind::Hair);
@@ -13518,8 +13397,11 @@ mod oblivion_player_body_tests {
             [5.5, 6.5, 4.0],
             [0.0, 0.0, 2.0],
         ];
-        let skull_aligned = transform_mesh_positions(&skull_local, Some(bevy::math::Affine3A::IDENTITY));
-        let hair_aligned = transform_mesh_positions(
+        let skull_aligned = nvf_oblivion::player_pose_metrics::transform_mesh_positions(
+            &skull_local,
+            Some(bevy::math::Affine3A::IDENTITY),
+        );
+        let hair_aligned = nvf_oblivion::player_pose_metrics::transform_mesh_positions(
             &hair_local,
             Some(bevy::math::Affine3A::from_translation(Vec3::new(0.0, 0.0, 128.0))),
         );
@@ -13534,85 +13416,6 @@ mod oblivion_player_body_tests {
         );
         assert!(valid, "aligned hair above skull must report valid attachment");
         assert!(pen <= 0.05, "aligned outer hair must have <= 0.05 skull penetration, got {pen}");
-    }
-
-    #[test]
-    fn w8_racemenu_primary_skull_avoids_mixed_frame_aabb_inflation_and_is_animation_invariant() {
-        // Primary skull mesh in local head space (~10x12x14 -> hw = 1.4, dw = 1.2).
-        let primary_skull = vec![
-            [-5.0_f32, -6.0, 0.0],
-            [5.0, 6.0, 14.0],
-            [0.0, 6.0, 7.0],
-            [0.0, -6.0, 7.0],
-            [-5.0, 0.0, 7.0],
-            [5.0, 0.0, 7.0],
-        ];
-        // Secondary skull part (e.g. eye/mouth mesh) sitting in rig bind-pose space (z ~= 118).
-        let secondary_eye = vec![[-1.5_f32, 4.0, 118.0], [1.5, 5.0, 120.0]];
-
-        // Frame A (preview) vs Frame B (commit): idle breathing/head-sway changes rig-relative transform.
-        let idle_frame_a = bevy::math::Affine3A::from_rotation_translation(
-            Quat::from_rotation_x(0.03),
-            Vec3::new(0.0, 0.1, 114.0),
-        );
-        let idle_frame_b = bevy::math::Affine3A::from_rotation_translation(
-            Quat::from_rotation_x(-0.04) * Quat::from_rotation_z(0.02),
-            Vec3::new(0.05, -0.08, 114.4),
-        );
-
-        let (label_a, local_a, aligned_a) = select_primary_skull_metrics(&[
-            ("EyeLeft", &secondary_eye, Some(bevy::math::Affine3A::IDENTITY)),
-            ("HeadPrimary", &primary_skull, Some(idle_frame_a)),
-        ]);
-        let (label_b, local_b, aligned_b) = select_primary_skull_metrics(&[
-            ("EyeLeft", &secondary_eye, Some(bevy::math::Affine3A::IDENTITY)),
-            ("HeadPrimary", &primary_skull, Some(idle_frame_b)),
-        ]);
-        assert_eq!(label_a, "HeadPrimary");
-        assert_eq!(label_b, "HeadPrimary");
-
-        // (a) Mixed-frame skull meshes must NOT inflate height/width ratio (14/10 = 1.4, not ~12.0!).
-        let (hw, dw) = nvf_oblivion::oblivion_telemetry::compute_head_aabb_ratios(&local_a);
-        assert!((hw - 1.4).abs() < 1e-4, "expected primary skull hw=1.4, got {hw}");
-        assert!((dw - 1.2).abs() < 1e-4, "expected primary skull dw=1.2, got {dw}");
-
-        // (b) Animation transform changes between preview and commit keep head_vertex_hash identical
-        //     and slider_vertex_rms_delta == 0.0, while aligned_verts still tracks the live rig pose.
-        let hash_a = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&local_a);
-        let hash_b = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&local_b);
-        assert_eq!(hash_a, hash_b, "animation-only transform delta must not change head_vertex_hash");
-        assert_eq!(
-            nvf_oblivion::oblivion_telemetry::compute_vertex_rms_delta(&local_a, &local_b),
-            0.0
-        );
-        assert_ne!(aligned_a, aligned_b, "rig-aligned skull vertices should still reflect live pose for hair clearance");
-
-        // Actual FaceGen deformation MUST change head_vertex_hash and produce positive RMS delta.
-        let mut deformed_skull = primary_skull.clone();
-        deformed_skull[2][1] += 1.5;
-        let (_, local_deformed, _) = select_primary_skull_metrics(&[
-            ("HeadPrimary", &deformed_skull, Some(idle_frame_b)),
-        ]);
-        let hash_deformed = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&local_deformed);
-        assert_ne!(hash_a, hash_deformed, "FaceGen vertex deformation must change head_vertex_hash");
-        assert!(
-            nvf_oblivion::oblivion_telemetry::compute_vertex_rms_delta(&local_a, &local_deformed) > 0.1
-        );
-    }
-
-    #[test]
-    fn w8_weapon_pose_selects_primary_visible_weapon_child_over_scabbard_and_holder() {
-        let holder = Entity::from_bits(1);
-        let scabbard = Entity::from_bits(2);
-        let backpack = Entity::from_bits(3);
-        let blade = Entity::from_bits(4);
-        let parts = vec![
-            WeaponPart { entity: scabbard, tags: Vec::new(), on_bone: false, never: false, scabbard: true, shown: Some(true) },
-            WeaponPart { entity: backpack, tags: Vec::new(), on_bone: true, never: false, scabbard: false, shown: Some(true) },
-            WeaponPart { entity: blade, tags: Vec::new(), on_bone: false, never: false, scabbard: false, shown: Some(true) },
-        ];
-        assert_eq!(select_primary_weapon_pose_entity(holder, &parts), blade);
-        assert_eq!(select_primary_weapon_pose_entity(holder, &[]), holder);
     }
 }
 

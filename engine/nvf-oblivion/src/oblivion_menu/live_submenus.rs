@@ -587,13 +587,24 @@ fn sync_dialogue_rumors_and_refresh(
     }
 }
 
+/// Active press gesture whose trailing Bevy `UiPickingPlugin` release `On<PointerClick>`
+/// should be suppressed so a real mouse click dispatches once on press and never double-fires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SuppressedPressGesture {
+    entity: Entity,
+    /// Survives the release frame (`1 -> 0`) so a same-frame trailing `PointerClick` is
+    /// deduplicated, then expires automatically on the next frame (`0 -> None`) so a
+    /// cancelled drag-off or synthetic press without a release click never swallows later clicks.
+    release_grace_frames: u8,
+}
+
 /// Tracks edge-triggered `PointerState::Pressed` dispatches in `live_submenus` so both
 /// real mouse clicks and synthetic `play-test-keys` clicks execute once on press while
-/// deduplicating any trailing Bevy `UiPickingPlugin` `On<PointerClick>` on release.
+/// gesture-scoped deduplication suppresses only the matching release `On<PointerClick>`.
 #[derive(Resource, Default)]
 pub(crate) struct SubmenuPointerDispatch {
     synthetic_entity: Option<Entity>,
-    suppress_next_click: std::collections::HashSet<Entity>,
+    suppressed_gesture: Option<SuppressedPressGesture>,
 }
 
 /// Returns `true` if `click_entity` should execute; `false` if it is the trailing
@@ -609,7 +620,11 @@ pub(crate) fn should_dispatch_submenu_click(
         d.synthetic_entity = None;
         return true;
     }
-    !d.suppress_next_click.remove(&click_entity)
+    if d.suppressed_gesture.is_some_and(|g| g.entity == click_entity) {
+        d.suppressed_gesture = None;
+        return false;
+    }
+    true
 }
 
 /// Ensures every spawned `SubmenuAction` and `OblivionDialogServiceButton` entity carries
@@ -640,6 +655,7 @@ pub(crate) fn handle_submenu_pointer_press(
         (Entity, &nvf_play::ui_pointer::PointerState),
         Or<(With<SubmenuAction>, With<OblivionDialogServiceButton>)>,
     >,
+    mouse: Option<Res<ButtonInput<MouseButton>>>,
     mut dispatch: ResMut<SubmenuPointerDispatch>,
     mut pressed: Local<std::collections::HashSet<Entity>>,
 ) {
@@ -661,7 +677,10 @@ pub(crate) fn handle_submenu_pointer_press(
     *pressed = active;
     if let Some(entity) = newly_pressed {
         dispatch.synthetic_entity = Some(entity);
-        dispatch.suppress_next_click.insert(entity);
+        dispatch.suppressed_gesture = Some(SuppressedPressGesture {
+            entity,
+            release_grace_frames: 1,
+        });
         commands.trigger(PointerClick {
             entity,
             pointer: Pointer::new(
@@ -679,6 +698,28 @@ pub(crate) fn handle_submenu_pointer_press(
             duration: std::time::Duration::ZERO,
             count: 1,
         });
+        return;
+    }
+
+    // Gesture-scoped expiry: once the press gesture ends (button no longer Pressed and
+    // left mouse no longer held, or entity despawned), expire suppression after the release
+    // frame so cancelled drag-offs and synthetic presses never swallow later independent clicks.
+    if let Some(mut gesture) = dispatch.suppressed_gesture {
+        let entity_state = buttons.get(gesture.entity).ok().map(|(_, s)| *s);
+        let left_held = mouse
+            .as_deref()
+            .is_some_and(|m| m.pressed(MouseButton::Left));
+        if entity_state.is_none() {
+            dispatch.suppressed_gesture = None;
+        } else if entity_state == Some(nvf_play::ui_pointer::PointerState::Pressed) || left_held {
+            gesture.release_grace_frames = 1;
+            dispatch.suppressed_gesture = Some(gesture);
+        } else if gesture.release_grace_frames > 0 {
+            gesture.release_grace_frames -= 1;
+            dispatch.suppressed_gesture = Some(gesture);
+        } else {
+            dispatch.suppressed_gesture = None;
+        }
     }
 }
 
@@ -5471,6 +5512,62 @@ mod tests {
             count: 1,
         });
         assert_eq!(app.world().resource::<ClickCount>().0, 2);
+
+        // (b) Press-drag-release outside (cancelled press, no release click) followed by an
+        //     independent standalone click MUST dispatch!
+        app.world_mut().entity_mut(btn).insert(PointerState::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<ClickCount>().0, 3);
+        // Drag off button (PointerState -> None) and release outside without firing PointerClick.
+        app.world_mut().entity_mut(btn).insert(PointerState::None);
+        app.update(); // release frame (grace 1 -> 0)
+        app.update(); // next frame (grace expired -> cleared)
+        app.world_mut().trigger(PointerClick {
+            entity: btn,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None { width: 1280, height: 720 },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(btn, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            app.world().resource::<ClickCount>().0,
+            4,
+            "cancelled drag-off press must never swallow a later independent click"
+        );
+
+        // (c) Synthetic press without trailing click followed by a standalone click MUST dispatch!
+        app.world_mut().entity_mut(btn).insert(PointerState::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<ClickCount>().0, 5);
+        app.world_mut().entity_mut(btn).insert(PointerState::Hovered);
+        app.update(); // release frame
+        app.update(); // grace expired
+        app.world_mut().trigger(PointerClick {
+            entity: btn,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None { width: 1280, height: 720 },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(btn, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        assert_eq!(
+            app.world().resource::<ClickCount>().0,
+            6,
+            "synthetic press without trailing release click must never swallow a later click"
+        );
     }
 }
 

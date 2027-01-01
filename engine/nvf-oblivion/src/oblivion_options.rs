@@ -1897,6 +1897,12 @@ fn sync_oblivion_options_ini(
 /// Install Oblivion Options resources and systems (called by `oblivion_pause::install`).
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<OblivionOptionsState>()
+        .add_systems(
+            PostStartup,
+            apply_oblivion_install_control_defaults_system
+                .after(nvf_play::bindings::apply_stored)
+                .run_if(nvf_assets::data::oblivion_game),
+        )
         .add_systems(Update, benchmark::poll.before(draw_options))
         .init_resource::<OblivionExtraSettings>()
         .init_resource::<OblivionOptionsPersistence>()
@@ -6579,4 +6585,189 @@ fn w7_draw_options_skips_zero_viewport_window() {
         1
     );
     crate::oblivion_menu::assets::set_ui_layout(old);
+}
+
+/// Reads a single key value from the `[Controls]` section of an INI text (case-insensitive
+/// section and key matching, ignoring `;` and `#` comment lines).
+fn ini_controls_value<'a>(ini_text: &'a str, key: &str) -> Option<&'a str> {
+    let mut in_controls = false;
+    for raw_line in ini_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_controls = sec.trim().eq_ignore_ascii_case("Controls");
+            continue;
+        }
+        if !in_controls {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                return Some(v.trim());
+            }
+        }
+    }
+    None
+}
+
+/// Applies Oblivion's install-authored `[Controls]` defaults (`Ready Item` and `Toggle POV`
+/// from `Oblivion_default.ini`) onto `bindings` whenever the user's `TES4Forever.ini`
+/// `[Controls]` did NOT explicitly override that key.
+///
+/// Leaves all other bindings (`Activate`, `Jump`, etc.) untouched, and leaves `bindings`
+/// untouched when `install_ini_text` is empty or omits those keys.
+pub fn apply_oblivion_install_control_defaults(
+    install_ini_text: &str,
+    user_ini_text: &str,
+    bindings: &mut Bindings,
+) -> bool {
+    let mut changed = false;
+    for (ini_key, control) in [
+        ("Ready Item", Control::ReadyItem),
+        ("Toggle POV", Control::TogglePov),
+    ] {
+        if ini_controls_value(user_ini_text, ini_key).is_some() {
+            continue;
+        }
+        let Some(raw_hex) = ini_controls_value(install_ini_text, ini_key) else {
+            continue;
+        };
+        let cleaned = raw_hex
+            .trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X");
+        let Ok(packed) = u32::from_str_radix(cleaned, 16) else {
+            continue;
+        };
+        let binding = bindings::Binding::from_ini(packed);
+        if bindings.get(control) != binding {
+            bindings.set(control, binding);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn find_child_ci(dir: &std::path::Path, target_name: &str) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().eq_ignore_ascii_case(target_name) {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+/// Startup system running after `nvf_play::bindings::apply_stored` on Oblivion installs:
+/// imports `Ready Item` (`KeyF`) and `Toggle POV` (`KeyR` + Middle Mouse) from the install's
+/// `Oblivion_default.ini` unless explicitly overridden in the user's `TES4Forever.ini`.
+fn apply_oblivion_install_control_defaults_system(
+    data: Option<Res<GameData>>,
+    settings_file: Option<Res<nvf_play::settings::SettingsFile>>,
+    bindings: Option<ResMut<Bindings>>,
+) {
+    let (Some(data), Some(mut bindings)) = (data, bindings) else {
+        return;
+    };
+    let Some(install_root) = data.vfs.data_dir().parent() else {
+        return;
+    };
+    let Some(install_ini_path) = find_child_ci(install_root, "Oblivion_default.ini") else {
+        return;
+    };
+    let Ok(install_ini_text) = std::fs::read_to_string(&install_ini_path) else {
+        return;
+    };
+    let user_ini_text = settings_file
+        .as_deref()
+        .and_then(|sf| sf.0.as_deref())
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    apply_oblivion_install_control_defaults(&install_ini_text, &user_ini_text, &mut bindings);
+}
+
+#[cfg(test)]
+mod oblivion_install_control_defaults_tests {
+    use super::*;
+
+    const SYNTH_OBLIVION_DEFAULT_INI: &str = "\
+[Controls]
+Forward=0011FFFF
+Ready Item=0021FFFF
+Toggle POV=001302FF
+Activate=0039FFFF
+";
+
+    #[test]
+    fn w8_install_ini_applies_ready_item_f_and_toggle_pov_r_when_user_ini_empty() {
+        let mut b = Bindings::default();
+        let activate_before = b.get(Control::Activate);
+        let jump_before = b.get(Control::Jump);
+
+        assert!(apply_oblivion_install_control_defaults(
+            SYNTH_OBLIVION_DEFAULT_INI,
+            "",
+            &mut b,
+        ));
+        assert_eq!(
+            b.get(Control::ReadyItem),
+            bindings::Binding {
+                key: Some(KeyCode::KeyF),
+                mouse: None,
+            },
+            "Oblivion_default.ini Ready Item=0021FFFF must map to KeyF"
+        );
+        assert_eq!(
+            b.get(Control::TogglePov),
+            bindings::Binding {
+                key: Some(KeyCode::KeyR),
+                mouse: Some(MouseButton::Middle),
+            },
+            "Oblivion_default.ini Toggle POV=001302FF must map to KeyR + MiddleMouse"
+        );
+        assert_eq!(b.get(Control::Activate), activate_before);
+        assert_eq!(b.get(Control::Jump), jump_before);
+    }
+
+    #[test]
+    fn w8_explicit_user_ini_override_wins_over_oblivion_default_ini() {
+        let mut b = Bindings::default();
+        let user_ready = bindings::Binding {
+            key: Some(KeyCode::KeyG),
+            mouse: None,
+        };
+        let user_pov = bindings::Binding {
+            key: Some(KeyCode::KeyV),
+            mouse: None,
+        };
+        b.set(Control::ReadyItem, user_ready);
+        b.set(Control::TogglePov, user_pov);
+
+        let user_ini = "\
+[Controls]
+Ready Item=0022FFFF
+Toggle POV=002FFFFF
+";
+        assert!(!apply_oblivion_install_control_defaults(
+            SYNTH_OBLIVION_DEFAULT_INI,
+            user_ini,
+            &mut b,
+        ));
+        assert_eq!(b.get(Control::ReadyItem), user_ready);
+        assert_eq!(b.get(Control::TogglePov), user_pov);
+    }
+
+    #[test]
+    fn w8_absent_install_ini_leaves_bindings_untouched() {
+        let mut b = Bindings::default();
+        let ready_before = b.get(Control::ReadyItem);
+        let pov_before = b.get(Control::TogglePov);
+
+        assert!(!apply_oblivion_install_control_defaults("", "", &mut b));
+        assert_eq!(b.get(Control::ReadyItem), ready_before);
+        assert_eq!(b.get(Control::TogglePov), pov_before);
+    }
 }
