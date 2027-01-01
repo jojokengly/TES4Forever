@@ -3905,14 +3905,16 @@ fn w9_generic_item_discovery_uses_signatures_and_handles_absent_records() {
     let quest_weap = FormId(0x0088_0001);
     let normal_weap = FormId(0x0088_0002);
     let mut qb = base(quest_weap.0, Some("Quest Blade"), item(ItemKind::Weapon));
+    qb.sig = *b"WEAP";
     if let fnv_sim::forms::BaseData::Item(ref mut it) = qb.data {
         it.quest_item = true;
     }
+    let mut nb = base(normal_weap.0, Some("Synth Iron Edge"), item(ItemKind::Weapon));
+    nb.sig = *b"WEAP";
     forms.bases.insert(quest_weap, qb);
-    forms.bases.insert(
-        normal_weap,
-        base(normal_weap.0, Some("Synth Iron Edge"), item(ItemKind::Weapon)),
-    );
+    forms.sigs.insert(quest_weap, *b"WEAP");
+    forms.bases.insert(normal_weap, nb);
+    forms.sigs.insert(normal_weap, *b"WEAP");
     assert_eq!(
         discover_generic_item(&forms, *b"WEAP", |_| true),
         Some(normal_weap)
