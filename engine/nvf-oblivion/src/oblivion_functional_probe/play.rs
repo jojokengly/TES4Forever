@@ -859,12 +859,12 @@ mod tests {
             refs,
             world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
         });
-        let ss = ScriptState::over_plugins(&[]);
+        let ss = crate::oblivion_functional_probe::minimal_tes4_script_state();
         world.insert_resource(ss);
 
         // Negative control: unowned book must be rejected by real `read_inventory_book` consumer
         // without recording `used_tomes` or teaching any spell.
-        let res = interactions::live(&mut world, |g| {
+        let (result, used) = interactions::live(&mut world, |g| {
             let r = g.read_inventory_book(fake_tome);
             let used = g
                 .oblivion_world
@@ -873,16 +873,15 @@ mod tests {
                 .used_tomes
                 .contains(&fake_tome);
             (r, used)
-        });
-        if let Some((result, used)) = res {
-            assert!(
-                result.is_err(),
-                "unowned/invalid book must be rejected by read_inventory_book"
-            );
-            assert!(
-                !used,
-                "rejected read_inventory_book must never record used_tomes"
-            );
-        }
+        })
+        .expect("live TES4 runtime for spell tome consumer test");
+        assert!(
+            result.is_err(),
+            "unowned/invalid book must be rejected by read_inventory_book"
+        );
+        assert!(
+            !used,
+            "rejected read_inventory_book must never record used_tomes"
+        );
     }
 }

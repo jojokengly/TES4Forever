@@ -4336,6 +4336,31 @@ fn w9_display_confirm_and_opt_after_capture_preserve_main_menu_open() {
     );
 }
 
+#[cfg(test)]
+pub(super) fn minimal_tes4_script_state() -> nvf_play::script::ScriptState {
+    let mut hpay = Vec::with_capacity(18);
+    hpay.extend_from_slice(b"HEDR");
+    hpay.extend_from_slice(&12u16.to_le_bytes());
+    hpay.extend_from_slice(&1.0f32.to_le_bytes());
+    hpay.extend_from_slice(&0i32.to_le_bytes());
+    hpay.extend_from_slice(&0x800u32.to_le_bytes());
+    let mut bytes = Vec::with_capacity(20 + hpay.len());
+    bytes.extend_from_slice(b"TES4");
+    bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&hpay);
+    let plugin = fnv_esm::Plugin::parse(&bytes, "SynthTest.esm".to_string())
+        .expect("parse minimal synthetic TES4 plugin");
+    let ss = nvf_play::script::ScriptState::over_plugins(&[plugin]);
+    assert!(
+        ss.rt.as_ref().is_some_and(|rt| rt.game.is_oblivion()),
+        "synthetic TES4 ScriptState must expose a live Oblivion runtime"
+    );
+    ss
+}
+
 #[test]
 fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_final_steps() {
     use crate::test_fixtures::base;
@@ -4364,8 +4389,9 @@ fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_fina
         refs,
         world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
     });
-    let mut ss = nvf_play::script::ScriptState::over_plugins(&[]);
-    if let Some(rt) = ss.rt.as_mut() {
+    let mut ss = minimal_tes4_script_state();
+    {
+        let rt = ss.rt.as_mut().expect("live TES4 runtime");
         let mut ch = OblivionCharacterState::default();
         ch.skills[OblivionSkill::Alteration.index()] = 12;
         ch.skills[OblivionSkill::Conjuration.index()] = 14;
@@ -4380,15 +4406,15 @@ fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_fina
     // Step 1 (`cast_Alteration`): snapshot & elevate Alteration + magicka.
     let mut snap = FixtureRestoreSnapshot::default();
     interactions::live(&mut world, |g| {
-        if let Some(o) = g.player.oblivion.as_mut() {
-            snap.record_skill(OblivionSkill::Alteration, o.skill(OblivionSkill::Alteration));
-            o.skills[OblivionSkill::Alteration.index()] = 50;
-            snap.record_magicka_bonus(o.magicka_bonus);
-            o.magicka_bonus += 60.0;
-            snap.record_magicka(o.magicka);
-            o.magicka = 80.0;
-        }
-    });
+        let o = g.player.oblivion.as_mut().expect("player.oblivion");
+        snap.record_skill(OblivionSkill::Alteration, o.skill(OblivionSkill::Alteration));
+        o.skills[OblivionSkill::Alteration.index()] = 50;
+        snap.record_magicka_bonus(o.magicka_bonus);
+        o.magicka_bonus += 60.0;
+        snap.record_magicka(o.magicka);
+        o.magicka = 80.0;
+    })
+    .expect("live TES4 runtime for step 1");
     // Teardown between consecutive steps restores Alteration and magicka before Step 2.
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
     assert!(snap.is_empty());
@@ -4397,24 +4423,26 @@ fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_fina
         assert_eq!(o.skill(OblivionSkill::Alteration), 12);
         assert!((o.magicka_bonus - 0.0).abs() < 1e-4);
         assert!((o.magicka - 20.0).abs() < 1e-4);
-    });
+    })
+    .expect("live TES4 runtime after step 1 restore");
 
     // Step 2 (final `cast_Conjuration`): snapshot & elevate Conjuration + health, then restore on end.
     interactions::live(&mut world, |g| {
-        if let Some(o) = g.player.oblivion.as_mut() {
-            snap.record_skill(OblivionSkill::Conjuration, o.skill(OblivionSkill::Conjuration));
-            o.skills[OblivionSkill::Conjuration.index()] = 75;
-            snap.record_health(o.health);
-            o.health = 50.0;
-        }
-    });
+        let o = g.player.oblivion.as_mut().expect("player.oblivion");
+        snap.record_skill(OblivionSkill::Conjuration, o.skill(OblivionSkill::Conjuration));
+        o.skills[OblivionSkill::Conjuration.index()] = 75;
+        snap.record_health(o.health);
+        o.health = 50.0;
+    })
+    .expect("live TES4 runtime for step 2");
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
     assert!(snap.is_empty());
     interactions::live(&mut world, |g| {
         let o = g.player.oblivion.as_ref().unwrap();
         assert_eq!(o.skill(OblivionSkill::Conjuration), 14);
         assert!((o.health - 100.0).abs() < 1e-4);
-    });
+    })
+    .expect("live TES4 runtime after step 2 restore");
 }
 
 #[test]
@@ -4445,8 +4473,9 @@ fn w9_r2_single_step_repair_expert_restores_armorer_on_final_step_completion() {
         refs,
         world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
     });
-    let mut ss = nvf_play::script::ScriptState::over_plugins(&[]);
-    if let Some(rt) = ss.rt.as_mut() {
+    let mut ss = minimal_tes4_script_state();
+    {
+        let rt = ss.rt.as_mut().expect("live TES4 runtime");
         let mut ch = OblivionCharacterState::default();
         ch.skills[OblivionSkill::Armorer.index()] = 15;
         rt.game.player.oblivion = Some(ch);
@@ -4465,10 +4494,10 @@ fn w9_r2_single_step_repair_expert_restores_armorer_on_final_step_completion() {
     });
     runner.fixture_restore.record_skill(OblivionSkill::Armorer, 15);
     interactions::live(&mut world, |g| {
-        if let Some(o) = g.player.oblivion.as_mut() {
-            o.skills[OblivionSkill::Armorer.index()] = 75;
-        }
-    });
+        let o = g.player.oblivion.as_mut().expect("player.oblivion");
+        o.skills[OblivionSkill::Armorer.index()] = 75;
+    })
+    .expect("live TES4 runtime for Armorer override");
     // Simulate probe reaching cursor == steps.len() (final step finished).
     runner.cursor = runner.request.steps.len();
     world.insert_resource(runner);
@@ -4481,7 +4510,8 @@ fn w9_r2_single_step_repair_expert_restores_armorer_on_final_step_completion() {
             15,
             "final repair_expert step must restore Armorer back to 15"
         );
-    });
+    })
+    .expect("live TES4 runtime after final repair_expert restore");
 }
 
 #[test]
@@ -4559,13 +4589,13 @@ fn w9_r2_failed_fixture_mutation_does_not_mark_provisioned_and_records_error() {
         refs,
         world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
     });
-    let ss = nvf_play::script::ScriptState::over_plugins(&[]);
+    let ss = minimal_tes4_script_state();
     world.insert_resource(ss);
 
     // Negative control: adding an unregistered/invalid item FormId fails add_item,
     // returns false (does NOT mark provisioned), and appends a clear diagnostic error.
     let mut errors = Vec::new();
-    let added = interactions::live(&mut world, |g| {
+    let ok = interactions::live(&mut world, |g| {
         add_and_verify_item(
             g,
             FormId::PLAYER_REF,
@@ -4574,14 +4604,13 @@ fn w9_r2_failed_fixture_mutation_does_not_mark_provisioned_and_records_error() {
             "lock",
             &mut errors,
         )
-    });
-    if let Some(ok) = added {
-        assert!(!ok, "failed add_item must NOT report provisioned=true");
-        assert!(
-            !errors.is_empty(),
-            "failed add_item must record a diagnostic error"
-        );
-    }
+    })
+    .expect("live TES4 runtime for failed mutation test");
+    assert!(!ok, "failed add_item must NOT report provisioned=true");
+    assert!(
+        !errors.is_empty(),
+        "failed add_item must record a diagnostic error"
+    );
 }
 
 #[test]
@@ -4629,14 +4658,13 @@ fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_ret
         refs,
         world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
     });
-    let mut ss = nvf_play::script::ScriptState::over_plugins(&[]);
-    if let Some(rt) = ss.rt.as_mut() {
-        rt.game.player.oblivion = None;
-    }
+    let mut ss = minimal_tes4_script_state();
+    ss.rt.as_mut().expect("live TES4 runtime").game.player.oblivion = None;
     world.insert_resource(ss);
-    assert!(
-        restore_fixture_overrides(&mut world, &mut snap).is_err(),
-        "missing player.oblivion must return Err"
+    assert_eq!(
+        restore_fixture_overrides(&mut world, &mut snap),
+        Err("player.oblivion unavailable during fixture restore"),
+        "missing player.oblivion must return specific Err"
     );
     assert!(
         !snap.is_empty(),
@@ -4652,7 +4680,8 @@ fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_ret
         ch.magicka = 90.0;
         ch.health = 40.0;
         g.player.oblivion = Some(ch);
-    });
+    })
+    .expect("live TES4 runtime to install player.oblivion");
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
     assert!(snap.is_empty(), "snapshot must clear after confirmed live restore");
     interactions::live(&mut world, |g| {
@@ -4662,7 +4691,8 @@ fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_ret
         assert!((o.magicka_bonus - 5.0).abs() < 1e-4);
         assert!((o.magicka - 22.0).abs() < 1e-4);
         assert!((o.health - 95.0).abs() < 1e-4);
-    });
+    })
+    .expect("live TES4 runtime to verify restored fields");
     // Subsequent call on empty snapshot is a clean no-op Ok(false).
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(false));
 }
