@@ -1199,7 +1199,7 @@ impl ProjectileFlightTracker {
     }
 }
 
-/// Emit D08 `magic_impact_event` (omits `t_impact_secs` when no matching launch timestamp exists).
+/// Emit D08 `magic_impact_event` (omits `t_impact_secs` and `projectile_speed` when no matching launch exists).
 #[allow(clippy::too_many_arguments)]
 pub fn emit_magic_impact_event(
     cast_id: Option<u64>,
@@ -1209,7 +1209,7 @@ pub fn emit_magic_impact_event(
     spell_edid: Option<&str>,
     t_impact_secs: Option<f32>,
     target_hp_delta: f32,
-    projectile_speed: f32,
+    projectile_speed: Option<f32>,
 ) {
     if !is_enabled() {
         return;
@@ -1221,8 +1221,10 @@ pub fn emit_magic_impact_event(
         "spell_id": format!("0x{spell_id:08X}"),
         "spell_edid": spell_edid,
         "target_hp_delta": target_hp_delta,
-        "projectile_speed": projectile_speed,
     });
+    if let (Some(spd), Some(obj)) = (projectile_speed, payload.as_object_mut()) {
+        obj.insert("projectile_speed".to_string(), serde_json::json!(spd));
+    }
     if let (Some(t), Some(obj)) = (t_impact_secs, payload.as_object_mut()) {
         obj.insert("t_impact_secs".to_string(), serde_json::json!(t));
     }
@@ -2834,7 +2836,6 @@ fn observe_combat_and_spells(
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     mut flight_tracker: bevy::prelude::Local<ProjectileFlightTracker>,
-    mut proj_speeds: bevy::prelude::Local<HashMap<u32, f32>>,
 ) {
     let now = time.elapsed_secs_f64();
     flight_tracker.prune_expired(now);
@@ -2855,7 +2856,6 @@ fn observe_combat_and_spells(
     > = HashMap::new();
     for p in &frame_projs {
         let spd = (p.velocity[0].powi(2) + p.velocity[1].powi(2) + p.velocity[2].powi(2)).sqrt();
-        proj_speeds.insert(p.spell_id.0, spd);
         let auth_cid = (p.cast_id != 0).then_some(p.cast_id);
         flight_tracker.record_launch_with_cast(p.projectile_id, now, spd, auth_cid);
         if p.cast_id != 0 {
@@ -2916,7 +2916,7 @@ fn observe_combat_and_spells(
         };
         let (projectile_id, projectile_speed) = match matched_proj {
             Some((pid, spd)) => (Some(pid), Some(spd)),
-            None => (None, proj_speeds.get(&c.spell_id.0).copied()),
+            None => (None, None),
         };
         // Correlate self-effect impact strictly by `(cast_id, caster, spell_id, target == caster)`.
         let self_imp = if cast_id != 0 {
@@ -2991,12 +2991,16 @@ fn observe_combat_and_spells(
         );
     }
 
-    // D08: `magic_summon_event` strictly for confirmed post-spawn `OblivionSummonSpawned` completions.
+    // D08: `magic_summon_event` strictly for live-cast (`cast_id != 0`) confirmed post-spawn
+    // `OblivionSummonSpawned` completions. Save-restored summons (`cast_id == 0`) are excluded
+    // so restoration can never falsely confirm an earlier failed cast.
     for (idx, s) in frame_summons.iter().enumerate() {
-        let auth_cast_id = (s.cast_id != 0).then_some(s.cast_id);
+        if s.cast_id == 0 {
+            continue;
+        }
         let spell_edid = resolve_spell_edid(s.spell_id, magic_rt.as_deref(), sim.as_deref());
         emit_magic_summon_event(
-            auth_cast_id,
+            Some(s.cast_id),
             s.caster.0,
             s.spell_id.0,
             spell_edid.as_deref(),
@@ -3014,10 +3018,10 @@ fn observe_combat_and_spells(
             .and_then(std::collections::VecDeque::pop_front);
         let (t_impact, spd, tracked_cid) = match pid {
             Some(proj_id) => match flight_tracker.take_on_impact_with_cast(proj_id, now) {
-                Some((t, s, cid)) => (Some(t), s, cid),
-                None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0), None),
+                Some((t, s, cid)) => (Some(t), Some(s), cid),
+                None => (None, None, None),
             },
-            None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0), None),
+            None => (None, None, None),
         };
         let cast_id = (imp.cast_id != 0).then_some(imp.cast_id).or(tracked_cid);
         let spell_edid = resolve_spell_edid(imp.spell_id, magic_rt.as_deref(), sim.as_deref());
@@ -4148,7 +4152,7 @@ mod tests {
             Some("SynthFlare"),
             Some(0.45),
             -15.0,
-            900.0,
+            Some(900.0),
         );
         emit_potion_consume_event("SynthPotion", false, true, false, 1, -1, 20.0, 0.0, 0.0, Some(true));
         emit_inventory_action_event("drop", 0x0000_9901, Some(0x0000_9902), true, true, 5, 4);
@@ -5725,6 +5729,198 @@ mod tests {
         assert!((casts[2]["player_hp_delta"].as_f64().unwrap() - 8.0).abs() < 1e-3);
         assert_eq!(casts[3]["cast_id"], 41);
         assert!((casts[3]["player_hp_delta"].as_f64().unwrap() - 2.0).abs() < 1e-3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w7_r5_d08_save_restored_zero_cast_id_summon_never_confirms_failed_cast() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "nvf_w7_r5_restore_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let log_path = dir.join("restore.jsonl");
+        init(Some(&log_path));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default())
+            .add_message::<crate::oblivion_magic::OblivionSpellCastRequest>()
+            .add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>()
+            .add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>()
+            .add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>()
+            .add_message::<crate::oblivion_magic::OblivionSummonSpawned>()
+            .add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let summon_spell = fnv_sim::FormId(0x00F5_0001);
+        let creature_id = fnv_sim::FormId(0x00F5_0002);
+
+        // Frame 1: player casts summon_spell (cast_id 50) which fails to spawn.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 50,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: summon_spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 49.0,
+            origin: None,
+        });
+        app.update();
+
+        // Frame 2: a save-restored summon (cast_id == 0) for the exact same caster and spell spawns.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            cast_id: 0,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: summon_spell,
+            creature_id,
+            summon_ref: None,
+            spawn_pos: bevy::prelude::Vec3::new(100.0, 0.0, 0.0),
+        });
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read restore.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let casts: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_cast_event").collect();
+        let summons: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_summon_event").collect();
+        assert_eq!(casts.len(), 1);
+        assert_eq!(casts[0]["cast_id"], 50);
+        assert_eq!(casts[0]["summon_spawned"], false);
+        assert!(casts[0]["summon_spawn_distance_units"].is_null());
+        assert!(
+            summons.is_empty(),
+            "save-restored cast_id==0 summon must not emit a D08 cast-confirmation magic_summon_event"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w7_r5_d08_unmatched_launch_never_inherits_another_casts_projectile_speed() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "nvf_w7_r5_proj_spd_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let log_path = dir.join("proj_spd.jsonl");
+        init(Some(&log_path));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default())
+            .add_message::<crate::oblivion_magic::OblivionSpellCastRequest>()
+            .add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>()
+            .add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>()
+            .add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>()
+            .add_message::<crate::oblivion_magic::OblivionSummonSpawned>()
+            .add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let bolt_spell = fnv_sim::FormId(0x00F5_0010);
+        let other_caster = fnv_sim::FormId(0x00F5_0020);
+        let target_ref = fnv_sim::FormId(0x00F5_0030);
+
+        // Frame 1: another caster launches a projectile at 1000.0 u/s for bolt_spell.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 60,
+            caster: other_caster,
+            spell_id: bolt_spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Destruction,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnTarget,
+            perspective: fnv_combat::oblivion::AnimPerspective::ThirdPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 14.0,
+            origin: None,
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionMagicProjectileSpawn {
+            projectile_id: 700,
+            cast_id: 60,
+            caster: other_caster,
+            spell_id: bolt_spell,
+            origin: [0.0; 3],
+            velocity: [1000.0, 0.0, 0.0],
+            nif_path: String::new(),
+            school: fnv_game::oblivion_magic::MagicSchool::Destruction,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnTarget,
+            area_radius: 0.0,
+            effect_sig: *b"FIDG",
+            bolt_sound_path: String::new(),
+            light_id: fnv_sim::FormId(0),
+        });
+        app.update();
+
+        // Frame 2: player casts the same spell with NO matching projectile launch, and an
+        // unmatched impact arrives -> neither event may inherit other_caster's 1000.0 speed.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 61,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: bolt_spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Destruction,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnTarget,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 14.0,
+            origin: None,
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionMagicImpactEvent {
+            cast_id: 61,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            target: target_ref,
+            spell_id: bolt_spell,
+            position: [0.0; 3],
+            effect_sig: *b"FIDG",
+            school: fnv_game::oblivion_magic::MagicSchool::Destruction,
+            nif_path: String::new(),
+            efsh: None,
+            hit_sound_path: String::new(),
+            area_sound_path: String::new(),
+            outcome: fnv_game::oblivion_magic::EffectExecOutcome {
+                target_health_delta: -6.0,
+                ..Default::default()
+            },
+        });
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read proj_spd.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let casts: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_cast_event").collect();
+        let impacts: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_impact_event").collect();
+        assert_eq!(casts.len(), 2);
+        assert_eq!(casts[0]["cast_id"], 60);
+        assert!((casts[0]["projectile_speed"].as_f64().unwrap() - 1000.0).abs() < 1e-3);
+        assert_eq!(casts[1]["cast_id"], 61);
+        assert!(
+            casts[1]["projectile_speed"].is_null(),
+            "unmatched cast must not inherit another cast's projectile_speed"
+        );
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0]["cast_id"], 61);
+        assert!(
+            impacts[0].get("projectile_speed").is_none(),
+            "unmatched impact must omit projectile_speed instead of inheriting another cast's speed"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
