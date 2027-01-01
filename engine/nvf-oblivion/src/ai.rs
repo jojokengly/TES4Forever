@@ -8717,6 +8717,9 @@ fn finalize_loaded_completions(
         if active_pkg == Some(OblivionPackageType::UseItemAt) && npc.package_target_ref.is_none() {
             continue;
         }
+        if holds_open_find_object_actor(active_pkg, npc) {
+            continue;
+        }
         if matches!(
             active_pkg,
             Some(OblivionPackageType::UseItemAt | OblivionPackageType::Find)
@@ -10118,10 +10121,7 @@ fn step_scripted_ai_with_planner(
                     && npc.package_target_ref.is_none()
                 {
                     // [design] Do not fabricate OnPackageDone when UseItemAt has no PTDT ref.
-                } else if active_pkg == Some(OblivionPackageType::Find)
-                    && npc.find_object_actor_active
-                    && (npc.package_flags & fnv_game::package::flags::MUST_COMPLETE == 0)
-                {
+                } else if holds_open_find_object_actor(active_pkg, npc) {
                     // [design] Non-mandatory TES4 `Find` targeting a `CREA`/`NPC_` ObjectId
                     // with a live resolved actor target stays active until combat/scripts
                     // resolve the target or no living matching actors remain.
@@ -11394,6 +11394,39 @@ fn active_combat_target(game: &fnv_game::Game<'_>, actor: FormId) -> Option<Form
                 })
                 .map(|(&target, _)| target)
         })
+}
+
+/// Returns true when a non-mandatory TES4 `PackageType::Find` package targeting a
+/// `CREA`/`NPC_` `ObjectId` currently tracks a live resolved actor target and must stay
+/// open on arrival in both immediate and deferred completion paths.
+fn holds_open_find_object_actor(
+    active_pkg: Option<OblivionPackageType>,
+    npc: &OblivionNpcAiState,
+) -> bool {
+    active_pkg == Some(OblivionPackageType::Find)
+        && npc.find_object_actor_active
+        && (npc.package_flags & fnv_game::package::flags::MUST_COMPLETE == 0)
+}
+
+/// Resolves the package interaction target plus whether it is a live TES4 `Find`
+/// `ObjectId(CREA|NPC_)` actor target — strictly BEFORE `classify_package_refs` merges
+/// any `PLDT` `NearReference` location anchor so absent actors never keep
+/// `find_object_actor_active` set via a location fallback.
+pub fn resolve_tes4_find_object_actor_state(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::World<'_>,
+    actor_id: FormId,
+    actor_cell: u32,
+    actor_pos: [f32; 3],
+    def: &fnv_game::package::PackageDef,
+) -> (Option<FormId>, bool) {
+    let find_actor_target =
+        resolve_tes4_find_actor_target(game, world, actor_id, actor_cell, actor_pos, def);
+    let find_object_actor_active = find_actor_target.is_some();
+    let target_ref = game
+        .package_interaction_target_in(world, actor_id, def)
+        .or(find_actor_target);
+    (target_ref, find_object_actor_active)
 }
 
 /// Returns true when `def` is a TES4 `PackageType::Find` package whose `PTDT` targets a
@@ -18992,17 +19025,39 @@ mod w2_lane_b_tests {
             Some(prey_other_cell)
         );
 
-        // 7. Production Find lifecycle via sync_actor_packages_with_los + step_scripted_ai:
+        // 7. Production deferred-completion Find lifecycle via sync_actor_packages_with_los ->
+        // step_scripted_ai_with_planner(defer_completion=true) -> finalize_loaded_completions
+        // with reachable real PhysState geometry, plus immediate completion & NearReference controls:
+        let mut phys = nvf_play::phys::PhysState::default();
+        assert!(phys.world.add_static_box(1, [2500.0, 0.0, -8.0], [4000.0, 400.0, 8.0]));
+        let no_controls = |_id: FormId| (false, false);
+        let empty_set = BTreeSet::new();
+        let empty_dz = std::collections::HashMap::new();
+        let empty_stands = BTreeMap::new();
+        let mut dummy_plan = |_g: &BTreeMap<u32, PathGrid>,
+                              _id: FormId,
+                              _c: u32,
+                              _f: [f32; 3],
+                              to: [f32; 3],
+                              _b: &[([f32; 3], [f32; 3], f32)],
+                              _af: bool| {
+            (None, "classic_pgrd", to, false)
+        };
+
         // (a) ObjectId Find with living prey_5000 sets find_object_actor_active=true and does
-        //     NOT emit completed_packages on arrival.
+        //     NOT emit completed_packages in EITHER deferred (finalize_loaded_completions) OR
+        //     immediate arrival paths.
         game.extra.entry(hunter).or_default().current_package = Some(pkg_hunt);
         let mut state = OblivionAiSystemState::default();
         state.player_cell_id = cell_a.0;
+        let space_a = fnv_nav::Space::Interior(cell_a.0);
+        state.player_space = Some(space_a);
         state.npcs.insert(
             hunter,
             OblivionNpcAiState {
                 form_id: hunter,
                 cell_id: cell_a.0,
+                space: Some(space_a),
                 pos: [5000.0, 0.0, 0.0],
                 current_package: Some(OblivionPackageType::Find),
                 authoritative_package_id: Some(pkg_hunt),
@@ -19017,44 +19072,104 @@ mod w2_lane_b_tests {
         );
         sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
         assert!(state.npcs[&hunter].find_object_actor_active);
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            true,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        assert!(state.npcs[&hunter].tentative_arrival.is_some());
+        finalize_loaded_completions(&mut state, Some(&mut phys), space_a, None);
+        assert!(
+            consume_pending_ai_outputs(&mut state).completed_packages.is_empty(),
+            "deferred finalize_loaded_completions must not complete living ObjectId Find"
+        );
+        assert_eq!(state.npcs[&hunter].reported_goal_met_pkg, None);
+
+        // Immediate path check too.
+        state.npcs.get_mut(&hunter).unwrap().path_waypoints = vec![[5000.0, 0.0, 0.0]];
+        state.npcs.get_mut(&hunter).unwrap().waypoint_idx = 0;
         step_scripted_ai(&mut state, 0.1, |_| (false, false));
         assert!(
             consume_pending_ai_outputs(&mut state).completed_packages.is_empty(),
-            "non-MUST_COMPLETE ObjectId Find with a living actor target must not prematurely complete"
+            "immediate path must not complete living ObjectId Find"
         );
 
         // (b) Once the final matching actor dies, resolver returns None and
-        //     find_object_actor_active clears cleanly on sync.
+        //     find_object_actor_active clears cleanly — INCLUDING when the Find package
+        //     also carries a LocationKind::NearReference anchor (which classify_package_refs
+        //     falls back to for chosen_ref).
         game.extra.entry(prey_5000).or_default().dead = true;
-        assert_eq!(
-            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
-            None
+        let near_anchor_def = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::NearReference(Some(hunter)),
+                radius: 2048,
+            }),
+            ..def.clone()
+        };
+        let (resolved_target, find_active) = resolve_tes4_find_object_actor_state(
+            &game,
+            &game.world,
+            hunter,
+            cell_a.0,
+            [0.0; 3],
+            &near_anchor_def,
         );
+        assert_eq!(resolved_target, None);
+        assert!(
+            !find_active,
+            "absent matching actors must clear find_object_actor_active even with NearReference anchor"
+        );
+        let (chosen_after_fallback, _, _) =
+            classify_package_refs(PackageType::Find, None, resolved_target, Some(hunter));
+        assert_eq!(chosen_after_fallback, Some(hunter));
         sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
         assert!(!state.npcs[&hunter].find_object_actor_active);
 
         // (c) Control: an ordinary non-MUST_COMPLETE Find targeting a Specific Reference
-        //     does NOT set find_object_actor_active and preserves normal completion on arrival.
+        //     does NOT set find_object_actor_active and completes normally through the
+        //     production deferred finalize_loaded_completions path with real physics.
         game.extra.entry(prey_far).or_default().dead = false;
         game.extra.entry(hunter).or_default().current_package = Some(pkg_ref_find);
         {
             let h = state.npcs.get_mut(&hunter).unwrap();
             h.authoritative_package_id = Some(pkg_ref_find);
             h.reported_goal_met_pkg = None;
-            h.pos = [1200.0, 0.0, 0.0];
+            h.pos = [1180.0, 0.0, 0.0];
             h.package_target_ref = Some(prey_far);
             h.package_target_pos = Some([1200.0, 0.0, 0.0]);
-            h.path_waypoints = vec![[1200.0, 0.0, 0.0]];
+            h.path_waypoints = vec![[1180.0, 0.0, 0.0]];
             h.waypoint_idx = 0;
         }
         sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
         assert!(!state.npcs[&hunter].find_object_actor_active);
-        step_scripted_ai(&mut state, 0.1, |_| (false, false));
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            true,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        assert!(state.npcs[&hunter].tentative_arrival.is_some());
+        finalize_loaded_completions(&mut state, Some(&mut phys), space_a, None);
         assert!(
             consume_pending_ai_outputs(&mut state)
                 .completed_packages
                 .contains(&(hunter, pkg_ref_find)),
-            "ordinary Reference Find must retain normal completion on arrival"
+            "ordinary Reference Find must retain normal deferred completion on arrival"
         );
 
         // 8. Non-Oblivion game returns None (zero sibling-game impact).

@@ -96,12 +96,9 @@ fn reconcile_npc_package_from_game(
                     entry.follow_radius = follow_radius(def);
                     entry.package_flags = def.flags;
                     entry.allow_falls = def.flags & fnv_game::package::flags::ALLOW_FALLS != 0;
-                    let world = sim_ref.map_or(&rt.game.world, |s| &s.world);
                     let resolved =
                         resolve_package_target(rt, sim_ref, fid, entry.cell_id, entry.pos, def);
-                    entry.find_object_actor_active =
-                        nvf_oblivion::ai::is_tes4_find_actor_object_package(&rt.game, world, def)
-                            && resolved.target_ref.is_some();
+                    entry.find_object_actor_active = resolved.find_object_actor_active;
                     apply_authoritative_game_sync(
                         entry,
                         Some(pid),
@@ -174,6 +171,7 @@ fn lookup_ref_cell_pos(
 
 struct ResolvedPackageTarget {
     target_ref: Option<FormId>,
+    find_object_actor_active: bool,
     cell: Option<u32>,
     pos: Option<[f32; 3]>,
     approach_pos: Option<[f32; 3]>,
@@ -189,11 +187,10 @@ fn resolve_package_target(
 ) -> ResolvedPackageTarget {
     use fnv_game::package::LocationKind;
     let world = sim.map_or(&rt.game.world, |s| &s.world);
-    let target_ref = rt.game.package_interaction_target_in(world, actor_id, def).or_else(|| {
-        nvf_oblivion::ai::resolve_tes4_find_actor_target(
+    let (target_ref, find_object_actor_active) =
+        nvf_oblivion::ai::resolve_tes4_find_object_actor_state(
             &rt.game, world, actor_id, actor_cell, actor_pos, def,
-        )
-    });
+        );
     let (loc_ref, loc_cell, loc_pos_override) = match def.location.as_ref().map(|l| l.kind) {
         Some(LocationKind::NearReference(Some(r))) => (Some(r), None, None),
         Some(LocationKind::InCell(Some(c))) => (None, Some(c.0), None),
@@ -220,6 +217,7 @@ fn resolve_package_target(
         .map(|(_, pos)| pos);
     ResolvedPackageTarget {
         target_ref: chosen_ref,
+        find_object_actor_active,
         cell: resolved_cell,
         pos: resolved_pos,
         approach_pos,
