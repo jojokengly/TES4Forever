@@ -47,11 +47,20 @@ impl Plugin for CrimePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<CrimeStats>()
             .add_message::<ItemsTaken>()
+            .add_message::<WitnessedCrimeEvent>()
             // After the menus: items taken in a container menu are judged in the frame they
             // are taken, while the menu still holds the world (Take All closes it).
             .add_systems(Update, (report_deeds, tick, show_notes).chain().after(PlaySet::Scripts).after(crate::menu::MenuSystems).before(PlaySet::Sync))
             .add_systems(Last, summary);
     }
+}
+
+/// Confirmed witnessed crime emitted when `Note::Crime` has at least one witness (`!seen_by.is_empty()`).
+#[derive(Message, Clone, Debug)]
+pub struct WitnessedCrimeEvent {
+    pub kind: &'static str,
+    pub victim: Option<FormId>,
+    pub witnesses: Vec<FormId>,
 }
 
 /// Items the player took out of a container in the container menu.
@@ -211,6 +220,7 @@ fn show_notes(
     mut stats: ResMut<CrimeStats>,
     corner: Option<ResMut<CornerMessages>>,
     mut sounds: MessageWriter<PlaySound>,
+    mut witnessed_crimes: MessageWriter<WitnessedCrimeEvent>,
     sfx: Option<Res<crate::sfx::Sfx>>,
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
 ) {
@@ -259,6 +269,13 @@ fn show_notes(
                 }
             }
             Note::Crime { kind, victim, seen_by, hostile, .. } => {
+                if !seen_by.is_empty() {
+                    witnessed_crimes.write(WitnessedCrimeEvent {
+                        kind: kind.name(),
+                        victim,
+                        witnesses: seen_by.clone(),
+                    });
+                }
                 let e = stats.crimes.entry(kind).or_default();
                 e.0 += 1;
                 e.1 += u32::from(!seen_by.is_empty());

@@ -1347,6 +1347,11 @@ pub fn report_horse_theft_if_witnessed(
         owner_faction,
         &witnesses,
     );
+    crate::oblivion_telemetry::record_confirmed_witnessed_crime(
+        "HorseTheft",
+        Some(horse_ref),
+        &witnesses,
+    );
     bounty
 }
 

@@ -2112,12 +2112,41 @@ fn take_drained_blocked_blows() -> Vec<nvf_play::combat::BlockedBlow> {
         .unwrap_or_default()
 }
 
+/// Durable cross-system queue capturing confirmed witnessed crimes reported directly by
+/// Oblivion subsystems outside `nvf_play::crime` (e.g., witnessed horse theft in `world.rs`).
+static CONFIRMED_WITNESSED_CRIMES: Mutex<Vec<(&'static str, Option<fnv_sim::FormId>, Vec<fnv_sim::FormId>)>> =
+    Mutex::new(Vec::new());
+
+/// Records a confirmed witnessed crime (only when `witnesses` is non-empty).
+pub fn record_confirmed_witnessed_crime(
+    kind: &'static str,
+    victim: Option<fnv_sim::FormId>,
+    witnesses: &[fnv_sim::FormId],
+) {
+    if !is_enabled() || witnesses.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = CONFIRMED_WITNESSED_CRIMES.lock() {
+        q.push((kind, victim, witnesses.to_vec()));
+    }
+}
+
+fn take_confirmed_witnessed_crimes() -> Vec<(&'static str, Option<fnv_sim::FormId>, Vec<fnv_sim::FormId>)> {
+    CONFIRMED_WITNESSED_CRIMES
+        .lock()
+        .map(|mut q| std::mem::take(&mut *q))
+        .unwrap_or_default()
+}
+
 /// Save/load/new-game session reset hook registered via [`nvf_play::save::add_reset_hook`]:
 /// advances the session epoch and clears cross-session telemetry queues so all observers
 /// re-baseline cleanly without emitting spurious transitions or suppressing real events.
 pub fn reset_telemetry_observers(_world: &mut bevy::prelude::World) {
     TELEMETRY_SESSION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if let Ok(mut q) = DRAINED_BLOCKED_BLOWS.lock() {
+        q.clear();
+    }
+    if let Ok(mut q) = CONFIRMED_WITNESSED_CRIMES.lock() {
         q.clear();
     }
     clear_resisted_arrest_guards();
@@ -3440,7 +3469,6 @@ fn evaluate_pending_fast_travel(
 struct CrimeTravelLocal {
     session_epoch: u64,
     last_bounty: Option<i32>,
-    last_alarm: Option<(u32, f32)>,
     guard_detect_emitted: bool,
     guard_arrive_emitted: bool,
     last_arrest_open: bool,
@@ -3470,6 +3498,7 @@ fn observe_crime_and_travel(
     target: Option<bevy::prelude::Res<nvf_play::activate::Target>>,
     mut ref_changes: bevy::prelude::MessageReader<nvf_play::RefChanged>,
     mut ui_sounds: bevy::prelude::MessageReader<nvf_play::ui_sounds::UiSound>,
+    mut witnessed_crimes: bevy::prelude::MessageReader<nvf_play::crime::WitnessedCrimeEvent>,
     mut local: bevy::prelude::Local<CrimeTravelLocal>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -3481,9 +3510,23 @@ fn observe_crime_and_travel(
         };
     }
 
-    // D06: Observe live bounty changes, confirmed witnessed crime alarms (never script-only
-    // bounty edits), player-directed guard detection & arrival (never unrelated guards fighting
-    // monsters), repeated crime episodes while bounty > 0, and GuardArrest dialogue opening.
+    // D06: Observe live bounty changes, strictly confirmed witnessed-crime reports
+    // (`WitnessedCrimeEvent` from `nvf_play::crime` + confirmed witnessed horse thefts —
+    // NEVER `pending_crime_alarm` or bare script bounty edits!), player-directed guard
+    // detection & arrival (never unrelated guards fighting monsters), repeated crime episodes
+    // while bounty > 0, and GuardArrest dialogue opening.
+    let mut confirmed_witness_count = 0usize;
+    for ev in witnessed_crimes.read() {
+        if !ev.witnesses.is_empty() {
+            confirmed_witness_count += 1;
+        }
+    }
+    for (_, _, witnesses) in take_confirmed_witnessed_crimes() {
+        if !witnesses.is_empty() {
+            confirmed_witness_count += 1;
+        }
+    }
+
     if let Some(ai) = ai_state.as_deref() {
         let bounty = ai.player_bounty;
         let arrest_open = submenu.as_deref().is_some_and(|ov| {
@@ -3520,26 +3563,16 @@ fn observe_crime_and_travel(
         let guard_in_combat = responsible_guard.is_some_and(|g| ai.combatants.contains(&g));
         let guard_weapon_drawn = responsible_guard.is_some_and(actor_weapon_drawn);
 
-        // Confirmed witnessed crime alarm transition (new alarm cell or refreshed timer).
-        let cur_alarm = ai.pending_crime_alarm;
-        let alarm_started = match (local.last_alarm, cur_alarm) {
-            (None, Some(_)) => true,
-            (Some((prev_cell, prev_rem)), Some((cur_cell, cur_rem))) => {
-                cur_cell != prev_cell || cur_rem > prev_rem + 0.05
-            }
-            _ => false,
-        };
-        local.last_alarm = cur_alarm;
-
-        if alarm_started {
-            // Start a fresh crime episode even if bounty was already > 0.
+        if confirmed_witness_count > 0 {
+            // Start a fresh crime episode for each confirmed witnessed crime even if bounty > 0
+            // or an awake guard is already present in the cell.
             local.crime_start_t = Some(now);
             local.guard_detect_emitted = false;
             local.guard_arrive_emitted = false;
         }
         let elapsed = local.crime_start_t.map_or(0.0, |t0| (now - t0).max(0.0) as f32);
 
-        if alarm_started {
+        for _ in 0..confirmed_witness_count {
             emit_crime_telemetry(&CrimeTelemetry {
                 kind: "witness",
                 guard_ref: None,
@@ -3591,7 +3624,7 @@ fn observe_crime_and_travel(
                     elapsed_secs: elapsed,
                 });
             }
-        } else if cur_alarm.is_none() {
+        } else if confirmed_witness_count == 0 {
             local.guard_detect_emitted = false;
         }
 
@@ -3613,7 +3646,7 @@ fn observe_crime_and_travel(
                     elapsed_secs: elapsed,
                 });
             }
-        } else if cur_alarm.is_none() && !arrest_open {
+        } else if confirmed_witness_count == 0 && !arrest_open {
             local.guard_arrive_emitted = false;
         }
 
@@ -3663,7 +3696,7 @@ fn observe_crime_and_travel(
         }
         local.last_arrest_open = arrest_open;
 
-        if bounty == 0 && !guard_alerted && cur_alarm.is_none() && !arrest_open {
+        if bounty == 0 && !guard_alerted && confirmed_witness_count == 0 && !arrest_open {
             local.crime_start_t = None;
             local.guard_detect_emitted = false;
             local.guard_arrive_emitted = false;
@@ -6539,22 +6572,25 @@ mod tests {
     }
 
     #[test]
-    fn w8_r2_d06_crime_script_bounty_unrelated_guard_and_repeated_witnessed_crimes() {
+    fn w8_r3_h6_crime_witness_requires_confirmed_event_never_alarm_or_script_bounty() {
         static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("tes4_w8_r2_crime_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r3_crime_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let log_path = dir.join("crime_r2.jsonl");
+        let log_path = dir.join("crime_r3.jsonl");
         init(Some(&log_path));
+        let _ = take_confirmed_witnessed_crimes();
 
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
         app.add_message::<nvf_play::RefChanged>();
         app.add_message::<nvf_play::ui_sounds::UiSound>();
+        app.add_message::<nvf_play::crime::WitnessedCrimeEvent>();
         let mut ai = crate::ai::OblivionAiSystemState::default();
         let unrelated_guard = fnv_sim::FormId(0x0002_3331);
         let arresting_guard = fnv_sim::FormId(0x0002_3333);
+        let witness_npc = fnv_sim::FormId(0x0002_4444);
         ai.npcs.insert(
             unrelated_guard,
             crate::ai::OblivionNpcAiState {
@@ -6580,42 +6616,46 @@ mod tests {
         // Baseline frame: unrelated guard fighting a monster must emit ZERO guard_detect.
         app.update();
 
-        // (a) Script-only bounty increase without crime alarm -> emits `bounty` ONLY, ZERO `witness`!
-        app.world_mut()
-            .resource_mut::<crate::ai::OblivionAiSystemState>()
-            .player_bounty = 40;
-        app.update();
-
-        // (b) First witnessed crime alarm while bounty > 0 -> emits witness + bounty, then guard_detect + guard_arrive.
+        // (a) Script-only bounty increase WITH `pending_crime_alarm = Some(...)` STILL emits
+        // ONLY `bounty` and ZERO `witness`!
         {
             let mut ai_mut = app
                 .world_mut()
                 .resource_mut::<crate::ai::OblivionAiSystemState>();
+            ai_mut.player_bounty = 40;
             ai_mut.pending_crime_alarm = Some((0x0001_0001, 2.0));
-            ai_mut.player_bounty = 80;
         }
         app.update();
+
+        // (b) Confirmed WitnessedCrimeEvent with an awake guard already in the cell
+        // (and NO pending_crime_alarm) DOES emit `witness` + `bounty` + `guard_detect` + `guard_arrive`!
         {
             let mut ai_mut = app
                 .world_mut()
                 .resource_mut::<crate::ai::OblivionAiSystemState>();
+            ai_mut.pending_crime_alarm = None;
+            ai_mut.player_bounty = 80;
             ai_mut.npcs.get_mut(&arresting_guard).unwrap().combat_target_player = true;
             ai_mut.pending_guard_arrests.push(arresting_guard);
         }
+        app.world_mut()
+            .write_message(nvf_play::crime::WitnessedCrimeEvent {
+                kind: "steal",
+                victim: Some(witness_npc),
+                witnesses: vec![witness_npc],
+            });
         app.update();
 
-        // (c) Second witnessed crime while bounty is STILL > 0 -> starts fresh episode and emits again!
-        {
-            let mut ai_mut = app
-                .world_mut()
-                .resource_mut::<crate::ai::OblivionAiSystemState>();
-            ai_mut.pending_crime_alarm = Some((0x0001_0002, 2.0));
-            ai_mut.player_bounty = 120;
-        }
+        // (c) Repeated confirmed witnessed crime while bounty is STILL > 0 (e.g., horse theft)
+        // starts a fresh episode and emits cleanly again!
+        app.world_mut()
+            .resource_mut::<crate::ai::OblivionAiSystemState>()
+            .player_bounty = 330;
+        record_confirmed_witnessed_crime("HorseTheft", Some(fnv_sim::FormId(0x0002_5555)), &[witness_npc]);
         app.update();
         disable();
 
-        let text = std::fs::read_to_string(&log_path).expect("read crime_r2.jsonl");
+        let text = std::fs::read_to_string(&log_path).expect("read crime_r3.jsonl");
         let events: Vec<serde_json::Value> = text
             .lines()
             .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
@@ -6626,10 +6666,9 @@ mod tests {
             .iter()
             .map(|v| v["kind"].as_str().unwrap_or(""))
             .collect();
-        // Frame 1: script bounty -> ["bounty"] (NO witness, NO guard_detect from unrelated guard!)
-        // Frame 2: alarm 1 -> ["witness", "bounty"]
-        // Frame 3: arresting guard targets + arrives -> ["guard_detect", "guard_arrive"]
-        // Frame 4: alarm 2 while bounty > 0 -> ["witness", "bounty", "guard_detect", "guard_arrive"]
+        // Frame 1 (script bounty + alarm): ["bounty"] ONLY (ZERO witness, ZERO unrelated guard_detect!)
+        // Frame 2 (confirmed WitnessedCrimeEvent + guard): ["witness", "bounty", "guard_detect", "guard_arrive"]
+        // Frame 3 (repeated confirmed witnessed crime while bounty > 0): ["witness", "bounty", "guard_detect", "guard_arrive"]
         assert_eq!(
             kinds,
             vec![
@@ -6644,10 +6683,132 @@ mod tests {
                 "guard_arrive"
             ]
         );
-        // Every guard_detect must belong strictly to arresting_guard, never unrelated_guard.
         for ev in events.iter().filter(|v| v["kind"] == "guard_detect") {
             assert_eq!(ev["guard_ref"], "00023333");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w8_r3_h7_reload_for_pilot_resets_telemetry_observers_with_same_sim_state() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r3_reload_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("reload_r3.jsonl");
+        init(Some(&log_path));
+        let _ = take_drained_blocked_blows();
+
+        let lo: &'static fnv_esm::LoadOrder<'static> =
+            Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::default()));
+        let index: &'static fnv_world::WorldIndex =
+            Box::leak(Box::new(fnv_world::WorldIndex::default()));
+        let sword = fnv_sim::FormId(0x0001_0001);
+        let mut sim = nvf_play::sim::SimState::new_with_mod_roots(lo, schema, index, &[]);
+        let _ = sim.world.add_item(fnv_sim::FormId::PLAYER_REF, sword, 2);
+        let _ = sim.world.equip(fnv_sim::FormId::PLAYER_REF, sword);
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Virtual>::default());
+        app.insert_resource(sim);
+        app.insert_resource(nvf_play::script::ScriptState::over_plugins(&[]));
+        app.add_plugins(nvf_play::softlock::SoftlockPlugin);
+        app.add_message::<nvf_play::loading::TravelRequest>();
+        app.add_message::<nvf_play::save::SaveRequest>();
+        app.add_message::<nvf_play::RefChanged>();
+        app.add_message::<nvf_play::ui_sounds::UiSound>();
+        app.add_message::<nvf_play::crime::WitnessedCrimeEvent>();
+        app.add_message::<nvf_play::combat::ForcedHitReaction>();
+        nvf_play::save::add_reset_hook(&mut app, reset_telemetry_observers);
+        app.add_systems(
+            bevy::prelude::Update,
+            (
+                observe_inventory_actions,
+                observe_crime_and_travel,
+                observe_block_telemetry,
+            ),
+        );
+
+        // Session 1: seed baseline silently (sword equipped, count 2) and queue a stale drained blow.
+        record_drained_blocked_blows(&[nvf_play::combat::BlockedBlow {
+            attacker: fnv_sim::FormId(0x0001_5555),
+            blocker: fnv_sim::FormId::PLAYER_REF,
+            damage: 20.0,
+            dealt: 5.0,
+        }]);
+        app.update();
+        let epoch_before = current_telemetry_session_epoch();
+
+        // Invoke real `reload_for_pilot` with unchanged load order & same `SimState` resource.
+        let game_snap = app
+            .world()
+            .resource::<nvf_play::script::ScriptState>()
+            .rt
+            .as_ref()
+            .unwrap()
+            .game
+            .snapshot();
+        let load = nvf_play::save::PendingLoad {
+            path: dir.join("pilot_reload.nvfsave"),
+            body: fnv_save::SaveBody::new(game_snap, fnv_save::EngineSnapshot::new()),
+            code_mod_versions: Vec::new(),
+            order: None,
+        };
+        let play_data = nvf_play::PlayData {
+            lo,
+            schema,
+            index,
+            world: 0x3C,
+            interior: None,
+            eye: [0.0, 0.0, 120.0],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        };
+        nvf_play::save::reload_for_pilot(app.world_mut(), load, play_data)
+            .expect("reload_for_pilot must succeed");
+
+        let epoch_after = current_telemetry_session_epoch();
+        assert!(
+            epoch_after > epoch_before,
+            "reload_for_pilot must fire telemetry reset hook and increment session epoch"
+        );
+
+        // Session 2: same SimState allocation, reused `sword` FormID now unequipped (count 2).
+        // First frame must re-seed silently with ZERO spurious `unequip` events!
+        {
+            let mut sim_mut = app.world_mut().resource_mut::<nvf_play::sim::SimState>();
+            let _ = sim_mut.world.add_item(fnv_sim::FormId::PLAYER_REF, sword, 2);
+        }
+        app.update();
+
+        // Next frame in Session 2: real equip of reused `sword` FormID MUST emit `equip`!
+        {
+            let mut sim_mut = app.world_mut().resource_mut::<nvf_play::sim::SimState>();
+            let _ = sim_mut.world.equip(fnv_sim::FormId::PLAYER_REF, sword);
+        }
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read reload_r3.jsonl");
+        let inv_events: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str::<serde_json::Value>(j).unwrap())
+            .filter(|v| v["event"] == "inventory_action_event")
+            .collect();
+        assert_eq!(
+            inv_events.len(),
+            1,
+            "Session 2 must emit zero spurious unequip on re-seed and must not suppress real equip"
+        );
+        assert_eq!(inv_events[0]["action"], "equip");
+        assert_eq!(inv_events[0]["item_form_id"], "00010001");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

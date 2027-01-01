@@ -73,7 +73,7 @@ fn select_probe_spell<'a>(
 /// - ensures sufficient magicka and mastery for that real spell;
 /// - wounds the player before `cast_Restoration` so healing produces `hp_delta > 0`;
 /// - stages a real `CreatureRat` ahead if needed for `cast_Destruction`.
-pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<String>) {
+pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<String>) -> Option<String> {
     if id == "sword" {
         super::close_all_menus(world);
         super::maybe_diagnostic_mutate(
@@ -148,7 +148,7 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             ctrl.pov = nvf_play::control::Pov::First;
             ctrl.weapon_out = true;
         }
-        return;
+        return None;
     }
     if matches!(id, "draw" | "release") {
         super::close_all_menus(world);
@@ -214,7 +214,7 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
         let lo = world
             .get_resource::<nvf_play::PlayWorld>()
             .map(|pw| pw.0.lo);
-        let bow_and_ammo_ready = super::interactions::live(world, |g| {
+        let bow_setup_result: Result<(), String> = super::interactions::live(world, |g| {
             let player = FormId::PLAYER_REF;
             let read_owned = |world: &fnv_sim::World| -> Vec<(FormId, bool)> {
                 world
@@ -240,8 +240,9 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             if !owned.iter().any(|(k, eq)| *eq && is_bow(*k)) {
                 if let Some((bow, _)) = owned.iter().find(|(k, _)| is_bow(*k)) {
                     if let Err(err) = g.world.equip(player, *bow) {
-                        warn!("functional probe: {id} failed to equip bow {:08X}: {err:?}", bow.0);
-                        return false;
+                        let msg = format!("bow setup failed: equip bow {:08X} failed: {err:?}", bow.0);
+                        warn!("functional probe: {id} {msg}");
+                        return Err(msg);
                     }
                 }
             }
@@ -254,8 +255,9 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                     .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"AMMO"))
                 {
                     if let Err(err) = g.world.equip(player, *ammo) {
-                        warn!("functional probe: {id} failed to equip ammo {:08X}: {err:?}", ammo.0);
-                        return false;
+                        let msg = format!("bow setup failed: equip ammo {:08X} failed: {err:?}", ammo.0);
+                        warn!("functional probe: {id} {msg}");
+                        return Err(msg);
                     }
                 }
             }
@@ -265,23 +267,28 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 .iter()
                 .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"AMMO"));
             if !bow_equipped || !ammo_equipped {
-                warn!(
-                    "functional probe: {id} bow setup verification failed (bow_equipped={bow_equipped}, ammo_equipped={ammo_equipped})"
+                let msg = format!(
+                    "bow setup failed: bow_equipped={bow_equipped}, ammo_equipped={ammo_equipped}"
                 );
+                warn!("functional probe: {id} {msg}");
+                return Err(msg);
             }
-            bow_equipped && ammo_equipped
+            Ok(())
         })
-        .unwrap_or(false);
-        if bow_and_ammo_ready {
-            if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
-                ctrl.pov = nvf_play::control::Pov::First;
-                ctrl.weapon_out = true;
+        .unwrap_or_else(|| Err("bow setup failed: simulation world unavailable".to_string()));
+        match bow_setup_result {
+            Ok(()) => {
+                if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+                    ctrl.pov = nvf_play::control::Pov::First;
+                    ctrl.weapon_out = true;
+                }
+                return None;
             }
+            Err(err) => return Some(err),
         }
-        return;
     }
     let Some(school) = id.strip_prefix("cast_") else {
-        return;
+        return None;
     };
     super::close_all_menus(world);
     let Some(data) = world
@@ -289,13 +296,13 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
         .and_then(|m| m.data.clone())
     else {
         warn!("functional probe: {id} skipped, OblivionMagicRuntime data not loaded");
-        return;
+        return None;
     };
     let known = collect_probe_known_spells(world.get_resource::<nvf_play::script::ScriptState>());
     let allow_unknown = super::diagnostic_repair_enabled();
     let Some(spell) = select_probe_spell(&data, &known, school, allow_unknown).cloned() else {
         warn!("functional probe: {id} found no eligible spell in school {school} (allow_unknown={allow_unknown})");
-        return;
+        return None;
     };
     let dom_school = spell
         .effects
@@ -375,6 +382,19 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
     if let Some(mut menu) = world.get_resource_mut::<crate::oblivion_menu::OblivionMenuState>() {
         menu.active_spell = Some(spell.form_id);
     }
+    None
+}
+
+fn should_hold_bow_input(current_id: &str, stage: StepStage, ticks: u16, bow_setup_ready: bool) -> bool {
+    if !bow_setup_ready {
+        return false;
+    }
+    (current_id == "draw"
+        && matches!(
+            stage,
+            StepStage::Drive | StepStage::Observe | StepStage::AwaitScreenshot
+        ))
+        || (current_id == "release" && stage == StepStage::Drive && ticks < 25)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -397,14 +417,9 @@ pub(super) fn keys(
         .and_then(|r| r.request.steps.get(r.cursor))
         .map(|s| s.id.as_str())
         .unwrap_or("");
-    let want_bow_hold = r.as_deref().is_some_and(|r| {
-        (current_id == "draw"
-            && matches!(
-                r.stage,
-                StepStage::Drive | StepStage::Observe | StepStage::AwaitScreenshot
-            ))
-            || (current_id == "release" && r.stage == StepStage::Drive && r.ticks < 25)
-    });
+    let want_bow_hold = r
+        .as_deref()
+        .is_some_and(|r| should_hold_bow_input(current_id, r.stage, r.ticks, r.bow_setup_ready));
     if want_bow_hold && !*bow_held {
         mouse.press(MouseButton::Left);
         *bow_held = true;
@@ -476,6 +491,16 @@ pub(super) fn results(
             );
         }
     } else if id == "release" {
+        if !r.bow_setup_ready {
+            arrows.clear();
+            hits.clear();
+            r.step_fields
+                .insert("bow_setup_ready".into(), json!(false));
+            if let Some(err) = r.bow_setup_error.clone() {
+                r.step_fields.insert("error".into(), json!(err));
+            }
+            return;
+        }
         if arrows.read().count() > 0 {
             r.step_fields.insert("projectile".into(), json!(true));
         }
@@ -486,6 +511,85 @@ pub(super) fn results(
                 .insert("impact_damage".into(), json!(e.damage));
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn w8_r3_m5_failed_bow_setup_suppresses_input_and_rejects_release_evidence() {
+    assert!(!should_hold_bow_input("draw", StepStage::Drive, 5, false));
+    assert!(!should_hold_bow_input("release", StepStage::Drive, 5, false));
+    assert!(should_hold_bow_input("draw", StepStage::Drive, 5, true));
+    assert!(should_hold_bow_input("release", StepStage::Drive, 5, true));
+
+    let mut app = App::new();
+    app.add_message::<OblivionSpellCastRequest>();
+    app.add_message::<OblivionMagicImpactEvent>();
+    app.add_message::<OblivionArrowSpawnRequest>();
+    app.add_message::<OblivionArrowImpact>();
+    app.init_resource::<ButtonInput<KeyCode>>();
+    app.init_resource::<ButtonInput<MouseButton>>();
+
+    let mut runner = ProbeRunner::new(ProofRequest {
+        version: 1,
+        run: "test".into(),
+        phase: "story".into(),
+        steps: vec![ProofStep {
+            id: "release".into(),
+            action: "release".into(),
+            after: None,
+        }],
+    });
+    runner.stage = StepStage::Drive;
+    runner.ticks = 5;
+    runner.bow_setup_ready = false;
+    runner.bow_setup_error = Some("bow setup failed: bow_equipped=false, ammo_equipped=false".into());
+    runner
+        .step_fields
+        .insert("bow_setup_ready".into(), json!(false));
+    runner.step_fields.insert(
+        "error".into(),
+        json!("bow setup failed: bow_equipped=false, ammo_equipped=false"),
+    );
+    app.insert_resource(runner);
+    app.add_systems(Update, (keys, results));
+
+    app.world_mut().write_message(OblivionArrowSpawnRequest {
+        origin: [0.0; 3],
+        velocity: [0.0, 1500.0, 0.0],
+        nif_path: String::new(),
+        ammo_id: FormId(0x100),
+        bow_damage: 10.0,
+        arrow_damage: 5.0,
+        tension: 1.0,
+        sneak: false,
+        material: fnv_combat::oblivion::OblivionWeaponMaterial::Normal,
+        poison: None,
+    });
+    app.world_mut().write_message(OblivionArrowImpact {
+        velocity: [0.0, 1500.0, 0.0],
+        target: Some(0x200),
+        position: [0.0; 3],
+        damage: 10.0,
+        knocked_down: false,
+        paralyzed: false,
+        recoverable: true,
+        ammo_id: FormId(0x100),
+        nif_path: String::new(),
+        placed_ref: None,
+    });
+    app.update();
+
+    let mouse = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(!mouse.pressed(MouseButton::Left), "failed bow setup must suppress MouseLeft draw/release input");
+    let r = app.world().resource::<ProbeRunner>();
+    assert_eq!(r.step_fields.get("bow_setup_ready"), Some(&json!(false)));
+    assert_eq!(
+        r.step_fields.get("error"),
+        Some(&json!("bow setup failed: bow_equipped=false, ammo_equipped=false"))
+    );
+    assert!(!r.step_fields.contains_key("projectile"), "failed bow setup must reject projectile evidence");
+    assert!(!r.step_fields.contains_key("hit"), "failed bow setup must reject hit evidence");
+    assert!(!r.step_fields.contains_key("impact_damage"), "failed bow setup must reject impact_damage evidence");
 }
 
 #[cfg(test)]

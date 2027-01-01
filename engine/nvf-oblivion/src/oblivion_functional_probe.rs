@@ -168,6 +168,8 @@ struct ProbeRunner {
     save_closed: SaveWindow,
     step_fields: Map<String, Value>,
     interventions: Vec<String>,
+    bow_setup_ready: bool,
+    bow_setup_error: Option<String>,
     screenshot_wait_frames: u16,
     pending_receipt: Arc<Mutex<Option<CapturedPngReceipt>>>,
 }
@@ -199,6 +201,8 @@ impl ProbeRunner {
             save_closed: default(),
             step_fields: Map::new(),
             interventions: Vec::new(),
+            bow_setup_ready: true,
+            bow_setup_error: None,
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
@@ -1317,13 +1321,26 @@ fn step_probe_world(world: &mut World) {
             runner.items = default();
             runner.play = default();
             runner.save_issued = false;
+            runner.bow_setup_ready = true;
+            runner.bow_setup_error = None;
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
                 runner
                     .items
                     .prepare(world, &step_id, &mut runner.interventions);
                 services::open(world, &step_id);
-                combat::prepare(world, &step_id, &mut runner.interventions);
+                if let Some(err) = combat::prepare(world, &step_id, &mut runner.interventions) {
+                    runner.bow_setup_ready = false;
+                    runner.bow_setup_error = Some(err.clone());
+                    runner
+                        .step_fields
+                        .insert("bow_setup_ready".into(), json!(false));
+                    runner.step_fields.insert("error".into(), json!(err));
+                } else if matches!(step_id.as_str(), "draw" | "release") {
+                    runner
+                        .step_fields
+                        .insert("bow_setup_ready".into(), json!(true));
+                }
             }
             if step_id.starts_with("opt_") || step_id == "display_confirm" {
                 options::open(world);
