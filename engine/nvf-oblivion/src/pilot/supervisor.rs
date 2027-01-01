@@ -64,6 +64,17 @@ pub fn opening_hours_wait_allowed(
     is_oblivion && policy.is_some()
 }
 
+/// Redirecting a bounded interior `SearchLimited` failure toward an exterior exit for
+/// outdoor fast travel requires TES4, an active navigation policy, and `--pilot-fast-travel`;
+/// omitted-policy (`None`) runs preserve the original `Walked::No` failure unchanged.
+pub fn exterior_exit_redirect_allowed(
+    is_oblivion: bool,
+    policy: Option<PilotNavigationPolicy>,
+    fast_travel_enabled: bool,
+) -> bool {
+    is_oblivion && policy.is_some() && fast_travel_enabled
+}
+
 /// Configurable pilot assistance defaults measured in game units.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AssistanceConfig {
@@ -3495,6 +3506,41 @@ mod tests {
         assert!(opening_hours_wait_allowed(
             true,
             Some(PilotNavigationPolicy::Strict)
+        ));
+    }
+
+    #[test]
+    fn exterior_exit_redirect_requires_oblivion_active_policy_and_fast_travel() {
+        // Legacy TES4 fast-travel pilot with omitted navigation policy must retain Walked::No
+        // on interior SearchLimited even when an exterior exit is available.
+        assert!(
+            !exterior_exit_redirect_allowed(true, None, true),
+            "omitted-policy TES4 fast-travel run must not enter exterior-exit redirect"
+        );
+        assert!(!exterior_exit_redirect_allowed(
+            false,
+            Some(PilotNavigationPolicy::Assisted),
+            true
+        ));
+        assert!(!exterior_exit_redirect_allowed(
+            false,
+            Some(PilotNavigationPolicy::Strict),
+            true
+        ));
+        assert!(!exterior_exit_redirect_allowed(
+            true,
+            Some(PilotNavigationPolicy::Assisted),
+            false
+        ));
+        assert!(exterior_exit_redirect_allowed(
+            true,
+            Some(PilotNavigationPolicy::Assisted),
+            true
+        ));
+        assert!(exterior_exit_redirect_allowed(
+            true,
+            Some(PilotNavigationPolicy::Strict),
+            true
         ));
     }
 }

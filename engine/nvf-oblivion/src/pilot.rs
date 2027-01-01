@@ -12,7 +12,8 @@ mod gate_travel_tests;
 mod discovery_tests;
 pub use input::{arrest_observation, arrest_preempts, box_auto_dismissible, close_barter_input, close_top_tes4_menu_preserving_choices, attack_admitted, retry_melee_approach, drive_menu, is_tes4_book_read, is_world_walk_step, melee_available, melee_step, MeleeStep, melee_input, menu_input, menu_input_for_game, menu_input_for_policy, single_actionable_notice, step_tes4_close_menus, step_unattended_menu_timers, tes4_close_menus_message, unattended_non_message_menu_protected, MenuProgress, ModalBoxState, Tes4CloseMenusMessage, Tes4CloseMenusStep, UnattendedMenuAction};
 pub use supervisor::{
-    compute_route_ancestry_key, effective_tes4_navigation_policy, opening_hours_wait_allowed,
+    compute_route_ancestry_key, effective_tes4_navigation_policy, exterior_exit_redirect_allowed,
+    opening_hours_wait_allowed,
     parse_cli_navigation_policy, player_hit_confirmed,
     provenance_sidecar_path, sha256_hex, swept_exterior_cells, swept_trigger_intersects,
     AssistanceConfig, BudgetCheckpoint, CommitOutcome, InterventionIntent, InterventionKind,

@@ -3659,8 +3659,11 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     if let Some(result) = oblivion_hooks::walk(p, w, h, Some(&format!("{e:?}"))) { return result; }
                 }
                 if matches!(e, RouteFailure::SearchLimited { .. })
-                    && tes4
-                    && h.fast_travel_enabled
+                    && nvf_oblivion::pilot::exterior_exit_redirect_allowed(
+                        tes4,
+                        p.supervisor.policy(),
+                        h.fast_travel_enabled,
+                    )
                     && matches!(here.space, Space::Interior(_))
                     && here.space != w.goal.space
                     && w.exit_to_world.is_none()
