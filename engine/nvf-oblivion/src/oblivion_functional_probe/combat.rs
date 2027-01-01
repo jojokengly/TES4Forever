@@ -1484,4 +1484,54 @@ fn w9_r4_equip_and_verify_blade_1h_rejects_broken_blade_and_unequips_non_blade_a
         }
         assert_eq!(r.step_fields.get("error"), Some(&json!(err)));
     }
+
+    // (6) Positive control: successful `sword` and `melee` setup (`sword_setup_ready == true`)
+    //     whose Prepare cleared `step_fields` MUST still emit `sword_setup_ready == true`
+    //     in the completed post-Observe receipt.
+    for step_name in ["sword", "melee"] {
+        let mut world = World::new();
+        let mut combat_ok = crate::oblivion_combat::OblivionCombatState::default();
+        combat_ok.weapon = Some(crate::oblivion_combat::EquippedOblivionWeapon {
+            form_id: healthy_blade,
+            kind: fnv_combat::oblivion::OblivionWeaponKind::Blade1H,
+            material: fnv_combat::oblivion::OblivionWeaponMaterial::Normal,
+            base_damage: 10.0,
+            weapon_weight: 5.0,
+            condition: 1.0,
+            max_health: 100,
+            enchanted: false,
+            unbreakable: false,
+            poison: None,
+        });
+        world.insert_resource(combat_ok);
+        let mut runner = ProbeRunner::new(ProofRequest {
+            version: 1,
+            run: format!("w9_r6_ok_{step_name}"),
+            phase: "story".into(),
+            steps: vec![ProofStep {
+                id: step_name.into(),
+                action: step_name.into(),
+                after: None,
+            }],
+        });
+        // Simulate end-of-Prepare state (`step_fields` cleared, `sword_setup_ready == true`)
+        // entering Observe directly.
+        runner.stage = StepStage::Observe;
+        runner.sword_setup_ready = true;
+        runner.step_fields.clear();
+        world.insert_resource(runner);
+        super::step_probe_world(&mut world);
+        let r = world.resource::<ProbeRunner>();
+        assert_eq!(r.stage, StepStage::AwaitScreenshot);
+        assert_eq!(
+            r.step_fields.get("sword_setup_ready"),
+            Some(&json!(true)),
+            "{step_name}: successful setup must emit sword_setup_ready=true after Observe"
+        );
+        assert_eq!(
+            r.step_fields.get("sword"),
+            Some(&json!(true)),
+            "{step_name}: healthy Blade1H must emit sword=true"
+        );
+    }
 }
