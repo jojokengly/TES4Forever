@@ -1898,6 +1898,63 @@ pub struct OblivionLeveledWorldState {
     pub respawn_tracker: CellRespawnTracker,
     pub active_cell_id: Option<u32>,
     pub cell_spawns: BTreeMap<u32, Vec<ResolvedLeveledSpawn>>,
+    /// Placed reference FormIDs whose winning base is an `LVLC` leveled creature list.
+    pub lvlc_spawn_refs: BTreeSet<FormId>,
+}
+
+impl OblivionLeveledWorldState {
+    /// Returns `true` when `ref_id` was resolved from a TES4 `LVLC` leveled creature list.
+    pub fn is_lvlc_spawn_ref(&self, ref_id: FormId) -> bool {
+        self.lvlc_spawn_refs.contains(&ref_id)
+    }
+}
+
+/// Recursively resolves a TES4 `LVLC`/`LVLI`/`LVSP` leveled list across nested sub-lists
+/// while strictly enforcing `LVLO.level <= player_level.max(1)` and respecting `LVLF`
+/// flags (`CALC_ALL_LEVELS`, `USE_ALL`, `CALC_EACH_ITEM`) and `chance_none` at every depth.
+///
+/// Guards against cyclic plugin definitions (max depth 16) and returns an empty `Vec`
+/// when no entry satisfies `entry.level <= player_level` (never fabricating creatures).
+pub fn resolve_leveled_list_recursive(
+    lists: &BTreeMap<FormId, LeveledListDef>,
+    def: &LeveledListDef,
+    player_level: u16,
+    seed: u64,
+) -> Vec<(FormId, u16)> {
+    const MAX_DEPTH: u32 = 16;
+    fn recurse(
+        lists: &BTreeMap<FormId, LeveledListDef>,
+        def: &LeveledListDef,
+        player_level: u16,
+        seed: u64,
+        depth: u32,
+        visited: &mut BTreeSet<FormId>,
+        out: &mut Vec<(FormId, u16)>,
+    ) {
+        if depth >= MAX_DEPTH || !visited.insert(def.form_id) {
+            return;
+        }
+        let picks = fnv_oblivion::living_world::resolve_leveled_list(def, player_level, seed);
+        for (idx, (fid, count)) in picks.into_iter().enumerate() {
+            if let Some(nested) = lists.get(&fid) {
+                let child_seed = seed
+                    ^ ((u64::from(depth) + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+                    ^ (idx as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                for _ in 0..count.max(1) {
+                    recurse(lists, nested, player_level, child_seed, depth + 1, visited, out);
+                }
+            } else {
+                out.push((fid, count.max(1)));
+            }
+        }
+        visited.remove(&def.form_id);
+    }
+
+    let clamped_level = player_level.max(1);
+    let mut visited = BTreeSet::new();
+    let mut out = Vec::new();
+    recurse(lists, def, clamped_level, seed, 0, &mut visited, &mut out);
+    out
 }
 
 /// Live Oblivion 17-GMST Stealth Detection & sneak-attack state computed each frame.
@@ -2094,6 +2151,7 @@ pub fn hydrate_oblivion_world_caches(
     leveled.respawn_tracker = snap.respawn_tracker.clone();
     leveled.active_cell_id = snap.active_cell_id;
     leveled.cell_spawns.clear();
+    leveled.lvlc_spawn_refs.clear();
 
     interactables.flora_nodes = snap.flora_nodes.clone();
     interactables.harvested_refs = snap.harvested_refs.clone();
@@ -2122,6 +2180,7 @@ pub fn reset_oblivion_world_caches(
     leveled.respawn_tracker = CellRespawnTracker::default();
     leveled.active_cell_id = None;
     leveled.cell_spawns.clear();
+    leveled.lvlc_spawn_refs.clear();
     *interactables = OblivionInteractablesState::default();
     *stealth = OblivionStealthState::default();
 }
@@ -4362,4 +4421,77 @@ fn h1_h2_combined_producer_to_consumer_disable_and_owner_change_scripts() {
     assert_eq!(gold3, 375);
 
     nvf_assets::data::set_oblivion_game(prev);
+}
+
+#[cfg(test)]
+mod w10_lvlc_tests {
+    use super::*;
+
+    #[test]
+    fn w10_lvlc_level1_excludes_high_level_creatures() {
+        use fnv_oblivion::living_world::{LeveledEntry, LeveledListFlags};
+
+        let low_crea = FormId(0x0001_0001);
+        let high_crea = FormId(0x0001_000C);
+        let nested_high_list = FormId(0x0002_0002);
+        let root_list = FormId(0x0002_0001);
+
+        let nested_def = LeveledListDef {
+            form_id: nested_high_list,
+            kind: LeveledListKind::Creature,
+            chance_none: 0,
+            flags: LeveledListFlags::CALC_ALL_LEVELS,
+            entries: vec![LeveledEntry {
+                level: 12,
+                form_id: high_crea,
+                count: 1,
+            }],
+        };
+        let root_def = LeveledListDef {
+            form_id: root_list,
+            kind: LeveledListKind::Creature,
+            chance_none: 0,
+            flags: LeveledListFlags::CALC_ALL_LEVELS,
+            entries: vec![
+                LeveledEntry {
+                    level: 1,
+                    form_id: low_crea,
+                    count: 1,
+                },
+                LeveledEntry {
+                    level: 12,
+                    form_id: nested_high_list,
+                    count: 1,
+                },
+            ],
+        };
+
+        let mut lists = BTreeMap::new();
+        lists.insert(nested_high_list, nested_def.clone());
+        lists.insert(root_list, root_def.clone());
+
+        // Positive control: Level-1 player strictly excludes Level-12 entries across 64 seeds.
+        for seed in 0..64u64 {
+            let picks = resolve_leveled_list_recursive(&lists, &root_def, 1, seed);
+            assert_eq!(
+                picks,
+                vec![(low_crea, 1)],
+                "Level-1 player must resolve only Level-1 creature entry (seed={seed})"
+            );
+        }
+
+        // Negative control: Level-12 player can resolve the nested Level-12 creature entry.
+        let saw_high = (0..64u64).any(|seed| {
+            resolve_leveled_list_recursive(&lists, &root_def, 12, seed)
+                .iter()
+                .any(|&(fid, _)| fid == high_crea)
+        });
+        assert!(saw_high, "Level-12 player must be able to resolve Level-12 nested LVLC entry");
+
+        // Edge case: when all entries exceed player_level, return empty without fabricating a spawn.
+        assert!(
+            resolve_leveled_list_recursive(&lists, &nested_def, 1, 42).is_empty(),
+            "LVLC with all entries above player_level must return empty"
+        );
+    }
 }

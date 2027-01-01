@@ -1026,6 +1026,9 @@ pub struct OblivionMagicRuntime {
     pub difficulty_damage_mult: f32,
     /// Live timescale synced from TES4 `fTimeScale` (default `30.0`).
     pub timescale: f32,
+    /// Live base projectile speed synced from TES4 `fMagicProjectileBaseSpeed`
+    /// (default [`DEFAULT_PROJECTILE_SPEED`] = `1000.0` u/s).
+    pub projectile_base_speed: f32,
     /// Single-owner monotonic clock timestamp for `tick_oblivion_vitals_guarded`.
     pub last_vitals_tick_secs: Option<f64>,
     /// Set by `Cure Disease` (`CUDI`) so [`sync_player_passive_diseases`] strips all
@@ -2016,6 +2019,24 @@ pub(crate) struct ProjectileCast {
     pub magicka_cost: f32,
 }
 
+/// Resolves effective `OnTarget` magic projectile velocity (world units/sec) from
+/// the winning `GMST fMagicProjectileBaseSpeed` (default `DEFAULT_PROJECTILE_SPEED = 1000.0`)
+/// multiplied by the winning `MGEF.DATA.projectile_speed` factor (falling back cleanly
+/// to `1.0` when `mgef` is absent, `<= 0.0`, or non-finite).
+pub fn resolve_mgef_projectile_speed(
+    mgef: Option<&OblivionMagicEffectDef>,
+    base_speed_gmst: Option<f32>,
+) -> f32 {
+    let base = base_speed_gmst
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(fnv_oblivion::magic::DEFAULT_PROJECTILE_SPEED);
+    let mult = mgef
+        .map(|m| m.projectile_speed)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(1.0);
+    base * mult
+}
+
 pub(crate) fn launch_projectile(
     runtime: &mut OblivionMagicRuntime,
     events: &mut MagicCastEvents,
@@ -2034,7 +2055,7 @@ pub(crate) fn launch_projectile(
     let efsh = resolve_effect_shader_for_cast(data, &cues, eff_school).cloned();
     let origin = cast.origin;
     let look_dir = cast.look_dir;
-    let speed = delivery_spec.projectile_speed;
+    let speed = resolve_mgef_projectile_speed(mgef, Some(runtime.projectile_base_speed));
     let velocity = [look_dir[0] * speed, look_dir[1] * speed, look_dir[2] * speed];
     let proj = OblivionProjectile {
         cast_id: cast.cast_id,
@@ -3133,20 +3154,45 @@ pub fn snapshot_oblivion_magic_state_with_actors(
         }
     }
     item_charges.sort_by_key(|&(id, _)| id);
-    let item_instance_charges: Vec<(u32, u32, f32)> = runtime
+    let mut item_instance_charges: Vec<(u32, u32, f32)> = runtime
         .item_instance_charges
         .iter()
         .map(|(&(fid, inst), &c)| (fid.0, inst, finite(c)))
         .collect();
-    let custom_item_enchants: Vec<(u32, CustomEnchantAttachment)> = runtime
+    item_instance_charges.sort_by_key(|&(fid, inst, _)| (fid, inst));
+    let mut custom_item_enchants: Vec<(u32, CustomEnchantAttachment)> = runtime
         .custom_item_enchants
         .iter()
         .map(|(&fid, att)| (fid.0, att.clone()))
         .collect();
-    let custom_spells: Vec<SpellDef> = runtime.custom_spells.values().cloned().collect();
-    let custom_potions: Vec<PotionDef> = runtime.custom_potions.values().cloned().collect();
-    let custom_enchantments: Vec<EnchantmentDef> =
+    custom_item_enchants.sort_by_key(|(fid, _)| *fid);
+    let mut custom_spells: Vec<SpellDef> = runtime.custom_spells.values().cloned().collect();
+    custom_spells.sort_by_key(|s| s.form_id.0);
+    let mut custom_potions: Vec<PotionDef> = runtime.custom_potions.values().cloned().collect();
+    custom_potions.sort_by_key(|p| p.form_id.0);
+    let mut custom_enchantments: Vec<EnchantmentDef> =
         runtime.custom_enchantments.values().cloned().collect();
+    custom_enchantments.sort_by_key(|e| e.form_id.0);
+    let mut soul_gems = runtime.soul_gems.clone();
+    soul_gems.sort_by_key(|g| {
+        (
+            g.form_id.0,
+            g.capacity as u8,
+            g.soul as u8,
+            g.is_black,
+            g.is_reusable,
+        )
+    });
+    let mut pending_reanimates = actor_effects
+        .map(|a| a.pending_reanimates.clone())
+        .unwrap_or_default();
+    pending_reanimates.sort_by_key(|&(fid, lvl)| (fid.0, lvl));
+    let mut charm_casters: Vec<(u32, u32)> = actor_effects
+        .into_iter()
+        .flat_map(|ae| ae.charm_casters.iter())
+        .map(|(actor, caster)| (actor.0, caster.0))
+        .collect();
+    charm_casters.sort_by_key(|&(actor, caster)| (actor, caster));
     let (
         mut soul_trapped_actors,
         mut paralyzed_actors,
@@ -3201,8 +3247,15 @@ pub fn snapshot_oblivion_magic_state_with_actors(
     paralyzed_actors.sort_by_key(|&(id, _)| id);
     ai_effect_actors.sort_by_key(|&(id, _, _)| id);
     target_resource_timers.sort_by_key(|&(id, _)| id);
-    target_resist_normal_weapons.sort_by_key(|&(id, e)| (id, e.source_spell.0));
-    active_frenzies.sort_by_key(|&(id, e)| (id, e.source_spell.0));
+    target_resist_normal_weapons.sort_by_key(|&(id, e)| {
+        (
+            id,
+            e.source_spell.0,
+            e.magnitude.to_bits(),
+            e.remaining_secs.to_bits(),
+        )
+    });
+    active_frenzies.sort_by_key(|&(id, e)| (id, e.source_spell.0, e.remaining_secs.to_bits()));
     target_resolved_abilities.sort_by_key(|(id, _)| *id);
     let mut state = runtime.state.clone();
     for eff in &mut state.active_effects {
@@ -3210,6 +3263,10 @@ pub fn snapshot_oblivion_magic_state_with_actors(
             eff.remaining_secs = 0.0;
         }
     }
+    state.active_effects.sort_by_key(|e| (e.id, e.source.0, e.effect_sig));
+    state
+        .apparel_enchant_effects
+        .sort_by_key(|e| (e.id, e.source.0, e.effect_sig));
     if let Some(s) = state.active_summon.as_mut() {
         if !s.remaining_secs.is_finite() {
             s.remaining_secs = 0.0;
@@ -3228,7 +3285,7 @@ pub fn snapshot_oblivion_magic_state_with_actors(
     OblivionMagicRuntimeSnapshot {
         active_spell: None,
         summon: runtime.active_summon.clone(),
-        pending_reanimates: actor_effects.map(|a| a.pending_reanimates.clone()).unwrap_or_default(),
+        pending_reanimates,
         bound_nifs: runtime.equipped_bound_nifs.clone(),
         state,
         equipped_weapon_form: runtime.equipped_weapon_enchant.as_ref().map(|w| w.form_id.0),
@@ -3247,12 +3304,11 @@ pub fn snapshot_oblivion_magic_state_with_actors(
         custom_spells,
         custom_potions,
         custom_enchantments,
-        soul_gems: runtime.soul_gems.clone(),
+        soul_gems,
         soul_trapped_actors,
         paralyzed_actors,
         ai_effect_actors,
-        charm_casters: actor_effects.into_iter().flat_map(|ae| ae.charm_casters.iter())
-            .map(|(actor, caster)| (actor.0, caster.0)).collect(),
+        charm_casters,
         target_resource_timers,
         target_resist_normal_weapons,
         active_frenzies,
@@ -3776,6 +3832,15 @@ fn init_oblivion_magic_data(
             .float_or("fDifficultyDamageMultiplier", F_DIFFICULTY_DAMAGE_MULT)
             .max(1.0);
         runtime.timescale = g.float_or("fTimeScale", 30.0).max(0.0);
+        let base_speed = g.float_or(
+            "fMagicProjectileBaseSpeed",
+            fnv_oblivion::magic::DEFAULT_PROJECTILE_SPEED,
+        );
+        runtime.projectile_base_speed = if base_speed.is_finite() && base_speed > 0.0 {
+            base_speed
+        } else {
+            fnv_oblivion::magic::DEFAULT_PROJECTILE_SPEED
+        };
     }
     if runtime.data.is_none() && !runtime.load_attempted {
         if let Some(pw) = play_world {
@@ -4465,7 +4530,7 @@ fn process_oblivion_magic_item_requests(
                     let (_, bolt_sfx, hit_sfx, area_sfx) = resolve_effect_sfx(&data, eff.effect_sig, school);
                     let cues = data.effect_cues(eff.effect_sig);
                     let efsh = data.effect_shader(cues.effect_shader_id).cloned();
-                    let speed = if spec.projectile_speed > 0.0 { spec.projectile_speed } else { 1000.0 };
+                    let speed = resolve_mgef_projectile_speed(mgef, Some(runtime.projectile_base_speed));
                     let vel = [req.look_dir[0] * speed, req.look_dir[1] * speed, req.look_dir[2] * speed];
                     let proj_id = runtime.alloc_projectile_id();
                     runtime.projectiles.push(OblivionProjectile {
@@ -6723,5 +6788,202 @@ pub(crate) mod tests {
         )
         .expect("armored heal succeeds");
         assert!((ch.health - 58.0).abs() < 1e-4, "80% armor effectiveness scales 10 HP -> 8 HP");
+    }
+
+    #[test]
+    fn w10_magic_snapshot_order_invariance() {
+        use fnv_game::oblivion_rpg::MasteryTier;
+        let mk_spell = |id: u32, name: &str| SpellDef {
+            form_id: FormId(id),
+            edid: format!("TestSpell{id}"),
+            name: name.to_string(),
+            spell_type: SpellType::Spell,
+            cost: 15,
+            mastery: MasteryTier::Novice,
+            flags: 0,
+            effects: Vec::new(),
+        };
+        let mk_potion = |id: u32, name: &str| PotionDef {
+            form_id: FormId(id),
+            edid: format!("TestPotion{id}"),
+            name: name.to_string(),
+            weight: 0.5,
+            value: 10,
+            flags: 0,
+            effects: Vec::new(),
+            model_path: String::new(),
+            icon_path: String::new(),
+        };
+        let mk_ench = |id: u32| EnchantmentDef {
+            form_id: FormId(id),
+            edid: format!("TestEnch{id}"),
+            enchantment_type: EnchantmentType::Weapon,
+            charge_amount: 500,
+            enchant_cost: 25,
+            flags: 0,
+            effects: Vec::new(),
+        };
+        let mk_att = |ench_id: u32| CustomEnchantAttachment {
+            enchant_id: FormId(ench_id),
+            is_apparel: false,
+            max_charge: 500.0,
+        };
+        let gem_a = InventorySoulGem {
+            form_id: FormId(0x0001_5B8E),
+            capacity: SoulLevel::Lesser,
+            soul: SoulLevel::Petty,
+            is_black: false,
+            is_reusable: false,
+        };
+        let gem_b = InventorySoulGem {
+            form_id: FormId(0x0003_82E0),
+            capacity: SoulLevel::Grand,
+            soul: SoulLevel::Grand,
+            is_black: false,
+            is_reusable: false,
+        };
+
+        let mut rt_a = OblivionMagicRuntime::default();
+        let mut ae_a = OblivionMagicActorEffects::default();
+        rt_a.item_instance_charges.insert((FormId(0x100), 1), 50.0);
+        rt_a.item_instance_charges.insert((FormId(0x200), 2), 75.0);
+        rt_a.custom_item_enchants.insert(FormId(0x100), mk_att(0xFD80_0001));
+        rt_a.custom_item_enchants.insert(FormId(0x200), mk_att(0xFD80_0002));
+        rt_a.custom_spells.insert(FormId(0xFD00_0001), mk_spell(0xFD00_0001, "Alpha"));
+        rt_a.custom_spells.insert(FormId(0xFD00_0002), mk_spell(0xFD00_0002, "Beta"));
+        rt_a.custom_potions.insert(FormId(0xFD40_0001), mk_potion(0xFD40_0001, "Tonic A"));
+        rt_a.custom_potions.insert(FormId(0xFD40_0002), mk_potion(0xFD40_0002, "Tonic B"));
+        rt_a.custom_enchantments.insert(FormId(0xFD80_0001), mk_ench(0xFD80_0001));
+        rt_a.custom_enchantments.insert(FormId(0xFD80_0002), mk_ench(0xFD80_0002));
+        rt_a.soul_gems = vec![gem_a, gem_b];
+        ae_a.soul_trapped.insert(FormId(0x301), 10.0);
+        ae_a.soul_trapped.insert(FormId(0x302), 20.0);
+        ae_a.paralyzed.insert(FormId(0x303), 5.0);
+        ae_a.paralyzed.insert(FormId(0x304), 8.0);
+        ae_a.pending_reanimates = vec![(FormId(0x401), 5), (FormId(0x402), 10)];
+        ae_a.charm_casters.insert(FormId(0x501), FormId(0x14));
+        ae_a.charm_casters.insert(FormId(0x502), FormId(0x14));
+
+        // Populate a second runtime/actor-effects in strictly reversed insertion order.
+        let mut rt_b = OblivionMagicRuntime::default();
+        let mut ae_b = OblivionMagicActorEffects::default();
+        rt_b.item_instance_charges.insert((FormId(0x200), 2), 75.0);
+        rt_b.item_instance_charges.insert((FormId(0x100), 1), 50.0);
+        rt_b.custom_item_enchants.insert(FormId(0x200), mk_att(0xFD80_0002));
+        rt_b.custom_item_enchants.insert(FormId(0x100), mk_att(0xFD80_0001));
+        rt_b.custom_spells.insert(FormId(0xFD00_0002), mk_spell(0xFD00_0002, "Beta"));
+        rt_b.custom_spells.insert(FormId(0xFD00_0001), mk_spell(0xFD00_0001, "Alpha"));
+        rt_b.custom_potions.insert(FormId(0xFD40_0002), mk_potion(0xFD40_0002, "Tonic B"));
+        rt_b.custom_potions.insert(FormId(0xFD40_0001), mk_potion(0xFD40_0001, "Tonic A"));
+        rt_b.custom_enchantments.insert(FormId(0xFD80_0002), mk_ench(0xFD80_0002));
+        rt_b.custom_enchantments.insert(FormId(0xFD80_0001), mk_ench(0xFD80_0001));
+        rt_b.soul_gems = vec![gem_b, gem_a];
+        ae_b.soul_trapped.insert(FormId(0x302), 20.0);
+        ae_b.soul_trapped.insert(FormId(0x301), 10.0);
+        ae_b.paralyzed.insert(FormId(0x304), 8.0);
+        ae_b.paralyzed.insert(FormId(0x303), 5.0);
+        ae_b.pending_reanimates = vec![(FormId(0x402), 10), (FormId(0x401), 5)];
+        ae_b.charm_casters.insert(FormId(0x502), FormId(0x14));
+        ae_b.charm_casters.insert(FormId(0x501), FormId(0x14));
+
+        let snap_a = snapshot_oblivion_magic_state_with_actors(&rt_a, Some(&ae_a));
+        let snap_b = snapshot_oblivion_magic_state_with_actors(&rt_b, Some(&ae_b));
+        let json_a = serde_json::to_string(&snap_a).expect("serialize snap_a");
+        let json_b = serde_json::to_string(&snap_b).expect("serialize snap_b");
+        assert_eq!(json_a, json_b, "reversed insertion order must yield byte-identical JSON");
+        let sha_a = fnv_util::sha256::hex(json_a.as_bytes());
+        let sha_b = fnv_util::sha256::hex(json_b.as_bytes());
+        assert_eq!(sha_a, sha_b, "reversed insertion order must yield identical SHA-256");
+
+        // Negative control: mutating one charge must change the canonical digest.
+        rt_b.item_instance_charges.insert((FormId(0x100), 1), 49.0);
+        let snap_mut = snapshot_oblivion_magic_state_with_actors(&rt_b, Some(&ae_b));
+        let json_mut = serde_json::to_string(&snap_mut).expect("serialize snap_mut");
+        let sha_mut = fnv_util::sha256::hex(json_mut.as_bytes());
+        assert_ne!(sha_a, sha_mut, "mutating one charge must change canonical SHA-256");
+    }
+
+    #[test]
+    fn w10_mgef_projectile_speed_override() {
+        let mut mgef_1x = make_mgef(
+            0x9001,
+            *b"FIDG",
+            MagicSchool::Destruction,
+            MGEF_FLAG_HOSTILE | MGEF_FLAG_DETRIMENTAL,
+            r"meshes\magiceffects\bolt.nif",
+            0,
+            0,
+        );
+        mgef_1x.projectile_speed = 1.0;
+
+        let mut mgef_2x = mgef_1x.clone();
+        mgef_2x.form_id = FormId(0x9002);
+        mgef_2x.sig = *b"SHDG";
+        mgef_2x.projectile_speed = 2.0;
+
+        let base = fnv_oblivion::magic::DEFAULT_PROJECTILE_SPEED;
+        let speed_1x = resolve_mgef_projectile_speed(Some(&mgef_1x), None);
+        let speed_2x = resolve_mgef_projectile_speed(Some(&mgef_2x), None);
+        assert!((speed_1x - base).abs() < 1e-4);
+        assert!(
+            (speed_2x - 2.0 * speed_1x).abs() < 1e-4,
+            "MGEF projectile_speed = 2.0 must double velocity vs 1.0 (got {speed_2x} vs {speed_1x})"
+        );
+
+        // Live launch_projectile consumer: overriding winning MGEF changes projectile velocity without recompiling.
+        let mut mgef_shdg_1x = mgef_1x.clone();
+        mgef_shdg_1x.form_id = FormId(0x9002);
+        mgef_shdg_1x.sig = *b"SHDG";
+        let mut data = OblivionMagicData::default();
+        data.magic_effects_by_sig.insert(*b"SHDG", mgef_shdg_1x.form_id);
+        data.magic_effects.insert(mgef_shdg_1x.form_id, mgef_shdg_1x);
+        let eff = EffectItemDef {
+            effect_sig: *b"SHDG",
+            magnitude: 20,
+            area: 0,
+            duration: 0,
+            delivery: CastDelivery::OnTarget,
+            actor_value: -1,
+        };
+        let cast = ProjectileCast {
+            cast_id: 1,
+            caster: FormId::PLAYER_REF,
+            source: FormId(0x9010),
+            kind: ActiveEffectSourceKind::Spell,
+            origin: [0.0; 3],
+            look_dir: [0.0, 1.0, 0.0],
+            effectiveness: 1.0,
+            ignores_los: false,
+            disable_reflect_absorb: false,
+            magicka_cost: 20.0,
+        };
+        let mut rt = OblivionMagicRuntime::default();
+        rt.data = Some(std::sync::Arc::new(data));
+        let mut ev1 = MagicCastEvents::default();
+        launch_projectile(&mut rt, &mut ev1, &cast, &eff, 0, MagicSchool::Destruction);
+        let v1 = ev1.projectile_spawns[0].velocity[1];
+
+        // Override winning MGEF projectile_speed to 2.0x in-place (simulating plugin override).
+        let dmut = rt.data_mut().expect("magic data");
+        dmut.magic_effects_by_sig.insert(*b"SHDG", mgef_2x.form_id);
+        dmut.magic_effects.insert(mgef_2x.form_id, mgef_2x);
+        let mut ev2 = MagicCastEvents::default();
+        launch_projectile(&mut rt, &mut ev2, &cast, &eff, 0, MagicSchool::Destruction);
+        let v2 = ev2.projectile_spawns[0].velocity[1];
+        assert!(
+            (v2 - 2.0 * v1).abs() < 1e-4,
+            "overriding MGEF.projectile_speed to 2.0 must double launched projectile velocity ({v1} -> {v2})"
+        );
+
+        // Negative controls: absent MGEF, 0.0, negative, and NaN all fall back cleanly to 1.0x.
+        assert!((resolve_mgef_projectile_speed(None, None) - base).abs() < 1e-4);
+        for bad in [0.0_f32, -3.5_f32, f32::NAN, f32::INFINITY] {
+            let mut mgef_bad = mgef_1x.clone();
+            mgef_bad.projectile_speed = bad;
+            assert!(
+                (resolve_mgef_projectile_speed(Some(&mgef_bad), None) - base).abs() < 1e-4,
+                "invalid MGEF projectile_speed {bad} must fall back to 1.0x ({base})"
+            );
+        }
     }
 }

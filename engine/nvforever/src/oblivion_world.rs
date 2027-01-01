@@ -15,9 +15,9 @@ use fnv_game::oblivion_living_world::{
     compute_oblivion_movement_speed, compute_stealth_detection,
     decode_leveled_list_with_plugin_index, evaluate_mastery_perks,
     pickpocket_effective_chance, record_oblivion_skill_xp_on_game,
-    resolve_leveled_list, stealth_alert_tier,
+    stealth_alert_tier,
     tick_oblivion_vitals_guarded,
-    AyleidTrapState, FloraNode, HorseState, NirnrootTracker,
+    AyleidTrapState, FloraNode, HorseState, LeveledListKind, NirnrootTracker,
     OblivionMovementInputs, SkillUseEvent, SneakAttackKind,
     StealthEyeInputs, StealthStatus, DEFAULT_HOURS_TO_RESPAWN_CELL,
 };
@@ -1203,6 +1203,9 @@ fn sync_oblivion_cell_leveled_spawns(
             .and_then(|wd| wd.index.cells.get(&cell_id))
             .map(|cell| cell.refs.iter().copied().collect());
         if let Some(refs) = cell_refs {
+            for &r in &refs {
+                leveled.lvlc_spawn_refs.remove(&FormId(r));
+            }
             let mut reset_refs = Vec::new();
             for (&flora_ref, node) in interactables.flora_nodes.iter_mut() {
                 if refs.contains(&flora_ref.0)
@@ -1233,6 +1236,7 @@ fn sync_oblivion_cell_leveled_spawns(
         .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
 
     let mut resolved_spawns = Vec::new();
+    let mut new_lvlc_refs = Vec::new();
     if let (Some(wd), Some(s)) = (world_data.as_deref(), sim.as_deref()) {
         if let Some(cell) = wd.index.cells.get(&cell_id) {
             for &ref_id in &cell.refs {
@@ -1242,8 +1246,16 @@ fn sync_oblivion_cell_leveled_spawns(
                 let base_fid = placed.base;
                 if let Some(def) = leveled.lists.get(&base_fid) {
                     let seed = u64::from(ref_id) ^ (u64::from(cell_id) << 32);
-                    let picks = resolve_leveled_list(def, player_level, seed);
+                    let picks = nvf_oblivion::world::resolve_leveled_list_recursive(
+                        &leveled.lists,
+                        def,
+                        player_level,
+                        seed,
+                    );
                     if !picks.is_empty() {
+                        if def.kind == LeveledListKind::Creature {
+                            new_lvlc_refs.push(FormId(ref_id));
+                        }
                         resolved_spawns.push(ResolvedLeveledSpawn {
                             list_form_id: base_fid,
                             kind: def.kind,
@@ -1254,6 +1266,7 @@ fn sync_oblivion_cell_leveled_spawns(
             }
         }
     }
+    leveled.lvlc_spawn_refs.extend(new_lvlc_refs);
     if !resolved_spawns.is_empty() {
         crate::__nvf_fast_log_info!(
             "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cell_id:08X} at L{player_level}",

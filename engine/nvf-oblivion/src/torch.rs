@@ -57,8 +57,22 @@ pub fn clip_path(first: bool, one_hand: bool) -> &'static str {
     }
 }
 
-/// Default vertical FOV (degrees) of the first-person Oblivion camera.
-pub const TORCH_1P_FRUSTUM_FOV_Y_DEG: f32 = 75.0;
+/// Default 4:3 horizontal FOV (degrees) of Oblivion's first-person arms camera
+/// (`Oblivion_default.ini` `[Display] fDefault1stPersonFOV=55`, matching
+/// `player_body::FIRST_PERSON_FOV`).
+pub const TORCH_1P_FRUSTUM_FOV_H_4_3_DEG: f32 = 55.0;
+
+/// Converts a 4:3 horizontal FOV (degrees) into vertical FOV (degrees),
+/// matching `nvf_play::free_cam::vertical_fov`.
+pub fn vertical_fov_from_4_3_horizontal_deg(hfov_4_3_deg: f32) -> f32 {
+    2.0 * ((hfov_4_3_deg.to_radians() * 0.5).tan() * 0.75)
+        .atan()
+        .to_degrees()
+}
+
+/// Real vertical FOV (degrees) of the first-person Oblivion arms camera
+/// (`2 * atan(tan(55° / 2) * 3/4) ≈ 42.608°`, `tan(21.304°) ≈ 0.390`).
+pub const TORCH_1P_FRUSTUM_FOV_Y_DEG: f32 = 42.608;
 
 /// Standard 16:9 viewport aspect ratio for 1P torch framing checks.
 pub const TORCH_1P_ASPECT: f32 = 16.0 / 9.0;
@@ -78,9 +92,10 @@ pub fn is_in_1p_lower_left_frustum(cam_rel: Vec3, fov_y_deg: f32, aspect: f32) -
 }
 
 /// Ensures that on first-person rigs (those carrying a `Camera1st` or `Camera01` bone),
-/// the posed `Torch` socket projects cleanly inside the lower-left 75° 1P camera frustum
-/// (`148-ref_39`). Adjusts `a.locals[shoulder].translation` in its parent's frame so the
-/// entire left arm, hand, and attached torch move together as a single connected limb.
+/// the posed `Torch` socket projects cleanly inside the lower-left real 42.6° vertical
+/// 1P arms frustum (`fDefault1stPersonFOV = 55°` at 4:3, `148-ref_39`). Adjusts
+/// `a.locals[shoulder].translation` in its parent's frame so the entire left arm, hand,
+/// and attached torch move together as a single connected limb.
 ///
 /// Third-person rigs lack `Camera1st`/`Camera01` and are left untouched.
 pub fn frame_1p_torch_socket_in_frustum(
@@ -100,12 +115,13 @@ pub fn frame_1p_torch_socket_in_frustum(
     let torch_pos = Vec3::from(a.model_space(socket).translation);
     let rel = torch_pos - cam_pos;
 
-    // Comfortable lower-left 1P hold window well inside the 75 deg (16:9) frustum so both
-    // the torch grip and its rising flame billboard are clearly visible without encroaching
-    // on the center crosshair or near clip plane.
-    let target_y = rel.y.clamp(20.0, 36.0);
-    let target_x = rel.x.clamp(-0.62 * target_y, -0.24 * target_y);
-    let target_z = rel.z.clamp(-0.46 * target_y, -0.12 * target_y);
+    // Comfortable lower-left 1P hold window well inside the real 42.6° vertical (16:9)
+    // arms frustum (`tan_half_y ≈ 0.390`, `tan_half_x ≈ 0.693`) so both the torch grip
+    // and its rising flame billboard are clearly visible without encroaching on the
+    // center crosshair or near clip plane.
+    let target_y = rel.y.clamp(22.0, 32.0);
+    let target_x = rel.x.clamp(-0.42 * target_y, -0.22 * target_y);
+    let target_z = rel.z.clamp(-0.28 * target_y, -0.10 * target_y);
     let desired = Vec3::new(target_x, target_y, target_z);
     let delta_model = desired - rel;
     if delta_model.length_squared() <= 1e-6 {
@@ -287,5 +303,112 @@ mod tests {
         let socket = pose(&mut anim, &clip, 0.2).expect("3P torch socket entity");
         assert_eq!(socket, Entity::from_bits(23));
         assert_eq!(anim.locals[1].translation, Vec3::new(-28.0, 4.0, -10.0));
+    }
+
+    #[test]
+    fn w10_1p_torch_frustum_uses_real_55deg_4_3_vertical_fov() {
+        let computed_vfov = vertical_fov_from_4_3_horizontal_deg(TORCH_1P_FRUSTUM_FOV_H_4_3_DEG);
+        assert!(
+            (TORCH_1P_FRUSTUM_FOV_Y_DEG - computed_vfov).abs() < 0.01,
+            "TORCH_1P_FRUSTUM_FOV_Y_DEG ({TORCH_1P_FRUSTUM_FOV_Y_DEG}) must match 55 deg 4:3 vertical FOV ({computed_vfov})"
+        );
+
+        // Negative control: Wave 9 clamped rel.z / rel.y to -0.46, which lies strictly below
+        // the real 42.6 deg 1P arms frustum (tan(21.3 deg) ≈ 0.390) and MUST be rejected.
+        let wave9_offscreen = Vec3::new(-12.4, 20.0, -9.2);
+        assert!(
+            !is_in_1p_lower_left_frustum(
+                wave9_offscreen,
+                TORCH_1P_FRUSTUM_FOV_Y_DEG,
+                TORCH_1P_ASPECT,
+            ),
+            "Wave 9 nz = -0.46 socket must be rejected as off-screen under real 42.6 deg vFOV"
+        );
+
+        // Positive control: posed 1P skeleton lands comfortably inside the real 42.6 deg
+        // lower-left frustum with nx in [-0.42, -0.22] and nz in [-0.28, -0.10].
+        let names = vec![
+            Some("Bip01 Spine2".to_string()),
+            Some("Camera1st".to_string()),
+            Some("Bip01 L Clavicle".to_string()),
+            Some("Bip01 L Hand".to_string()),
+            Some("Torch".to_string()),
+        ];
+        let by_name: HashMap<String, usize> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.clone().map(|s| (s, i)))
+            .collect();
+        let skel_1p = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names,
+            parents: vec![None, Some(0), Some(0), Some(2), Some(3)],
+            locals: vec![
+                Transform::from_translation(Vec3::new(0.0, 0.0, 100.0)),
+                Transform::from_translation(Vec3::new(0.0, 0.0, 18.0)),
+                Transform::from_translation(Vec3::new(-10.0, 0.0, 0.0)),
+                Transform::from_translation(Vec3::new(-10.0, 10.0, -5.0)),
+                Transform::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            by_name,
+            bind_world: Vec::new(),
+            bbx_half_width: None,
+        });
+        let nodes_1p = vec![
+            Entity::from_bits(30),
+            Entity::from_bits(31),
+            Entity::from_bits(32),
+            Entity::from_bits(33),
+            Entity::from_bits(34),
+        ];
+        let clip = make_torch_clip([-28.0, 4.0, -10.0], [-14.0, 6.0, -18.0]);
+        let mut anim_1p = Animator::new(skel_1p, nodes_1p, None);
+        assert_eq!(pose(&mut anim_1p, &clip, 0.2), Some(Entity::from_bits(34)));
+
+        let cam_pos = Vec3::from(anim_1p.model_space(1).translation);
+        let torch_pos = Vec3::from(anim_1p.model_space(4).translation);
+        let cam_rel = torch_pos - cam_pos;
+        let nx = cam_rel.x / cam_rel.y;
+        let nz = cam_rel.z / cam_rel.y;
+        assert!(
+            is_in_1p_lower_left_frustum(cam_rel, computed_vfov, TORCH_1P_ASPECT),
+            "posed 1P Torch socket must project inside real 42.6 deg lower-left frustum, got cam_rel={cam_rel:?}"
+        );
+        assert!((-0.421..=-0.219).contains(&nx), "expected nx in [-0.42, -0.22], got {nx}");
+        assert!((-0.281..=-0.099).contains(&nz), "expected nz in [-0.28, -0.10], got {nz}");
+
+        // 3P skeleton (no Camera1st/Camera01) remains untouched.
+        let names_3p = vec![
+            Some("Bip01 Spine2".to_string()),
+            Some("Bip01 L Clavicle".to_string()),
+            Some("Bip01 L Hand".to_string()),
+            Some("Torch".to_string()),
+        ];
+        let by_name_3p: HashMap<String, usize> = names_3p
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.clone().map(|s| (s, i)))
+            .collect();
+        let skel_3p = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names: names_3p,
+            parents: vec![None, Some(0), Some(1), Some(2)],
+            locals: vec![
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Transform::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            by_name: by_name_3p,
+            bind_world: Vec::new(),
+            bbx_half_width: None,
+        });
+        let nodes_3p = vec![
+            Entity::from_bits(40),
+            Entity::from_bits(41),
+            Entity::from_bits(42),
+            Entity::from_bits(43),
+        ];
+        let mut anim_3p = Animator::new(skel_3p, nodes_3p, None);
+        assert_eq!(pose(&mut anim_3p, &clip, 0.2), Some(Entity::from_bits(43)));
+        assert_eq!(anim_3p.locals[1].translation, Vec3::new(-28.0, 4.0, -10.0));
     }
 }
