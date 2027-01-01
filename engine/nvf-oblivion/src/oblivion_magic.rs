@@ -175,9 +175,18 @@ pub fn resolve_summon_anim_folder(kind: SummonTargetKind, model_path: &str) -> S
 
 // ---- Engine Message Queues (Zero Synthetic Primitives) -----------------------
 
+static NEXT_OBLIVION_CAST_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// Allocates a strictly monotonic, non-zero cast correlation ID for Oblivion spell/staff casts.
+pub fn next_oblivion_cast_id() -> u64 {
+    NEXT_OBLIVION_CAST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Triggers a real Oblivion casting `.kf` clip and casting SFX (`sound\fx\spl\`).
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionSpellCastRequest {
+    pub cast_id: u64,
     pub caster: FormId,
     pub spell_id: FormId,
     pub school: MagicSchool,
@@ -193,6 +202,7 @@ pub struct OblivionSpellCastRequest {
 /// Requests spawning a real `MGEF.MODL` projectile NIF from `meshes\magiceffects\`.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionMagicProjectileSpawn {
+    pub cast_id: u64,
     pub projectile_id: u64,
     pub caster: FormId,
     pub spell_id: FormId,
@@ -222,6 +232,7 @@ pub struct OblivionMagicProjectileImpact {
 /// Emitted when an `OnSelf`, `OnTouch`, or `OnTarget` magic effect lands on a target.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionMagicImpactEvent {
+    pub cast_id: u64,
     pub caster: FormId,
     pub target: FormId,
     pub spell_id: FormId,
@@ -261,6 +272,7 @@ pub struct OblivionEfshVisualRequest {
 /// Requests spawning a real animated `CREA`/`NPC_`/`LVLC` summon allied to `caster`.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionSummonSpawnRequest {
+    pub cast_id: u64,
     pub caster: FormId,
     pub source_spell: FormId,
     pub target_kind: SummonTargetKind,
@@ -278,6 +290,7 @@ pub struct OblivionSummonSpawnRequest {
 /// actually been spawned in the world, carrying its real observed game-space world position.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionSummonSpawned {
+    pub cast_id: u64,
     pub caster: FormId,
     pub spell_id: FormId,
     pub creature_id: FormId,
@@ -704,6 +717,7 @@ impl OblivionMagicActorEffects {
 /// Live in-flight real `MGEF.MODL` spell projectile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OblivionProjectile {
+    pub cast_id: u64,
     pub id: u64,
     pub caster: FormId,
     pub spell_id: FormId,
@@ -1990,6 +2004,7 @@ pub use fnv_game::oblivion_magic::{resolve_hostile_magic_hit, HostileHitResoluti
 
 /// Launch parameters shared by spell and scroll effect slots.
 pub(crate) struct ProjectileCast {
+    pub cast_id: u64,
     pub caster: FormId,
     pub source: FormId,
     pub kind: ActiveEffectSourceKind,
@@ -2022,6 +2037,7 @@ pub(crate) fn launch_projectile(
     let speed = delivery_spec.projectile_speed;
     let velocity = [look_dir[0] * speed, look_dir[1] * speed, look_dir[2] * speed];
     let proj = OblivionProjectile {
+        cast_id: cast.cast_id,
         id: proj_id,
         caster: cast.caster,
         spell_id: cast.source,
@@ -2047,6 +2063,7 @@ pub(crate) fn launch_projectile(
     };
     runtime.projectiles.push(proj);
     events.projectile_spawns.push(OblivionMagicProjectileSpawn {
+        cast_id: cast.cast_id,
         projectile_id: proj_id,
         caster: cast.caster,
         spell_id: cast.source,
@@ -2094,6 +2111,7 @@ pub fn launch_actor_spell_projectile(
     let clip_path = spell_cast_anim_path(AnimPerspective::ThirdPerson, SpellCastRange::Target, false);
     let disable_ra = spell.disables_absorb_reflect();
     let ignores_los = spell.ignores_los();
+    let cast_id = next_oblivion_cast_id();
     let mut launched = 0usize;
     for (eff_idx, eff) in spell.effects.iter().enumerate() {
         if eff.delivery != CastDelivery::OnTarget {
@@ -2101,6 +2119,7 @@ pub fn launch_actor_spell_projectile(
         }
         let eff_school = data.effect_by_sig(eff.effect_sig).map_or(primary_school, |m| m.school);
         let cast = ProjectileCast {
+            cast_id,
             caster,
             source: spell.form_id,
             kind: ActiveEffectSourceKind::Spell,
@@ -2116,6 +2135,7 @@ pub fn launch_actor_spell_projectile(
     }
     if launched > 0 {
         events.cast_requests.push(OblivionSpellCastRequest {
+            cast_id,
             caster,
             spell_id: spell.form_id,
             school: primary_school,
@@ -2274,7 +2294,9 @@ pub fn cast_with_owner(
         runtime.one_hand_weapon_out,
     );
 
+    let cast_id = next_oblivion_cast_id();
     events.cast_requests.push(OblivionSpellCastRequest {
+        cast_id,
         caster: runtime.actor.form_id,
         spell_id: spell.form_id,
         school: outcome.school,
@@ -2314,6 +2336,7 @@ pub fn cast_with_owner(
         match eff.delivery {
             CastDelivery::OnTarget => {
                 launch_projectile(runtime, &mut events, &ProjectileCast {
+                    cast_id,
                     caster: runtime.actor.form_id, source: spell.form_id, kind: source_kind,
                     origin, look_dir, effectiveness: outcome.effectiveness,
                     ignores_los: spell.ignores_los(), disable_reflect_absorb: disable_ra,
@@ -2392,6 +2415,7 @@ pub fn cast_with_owner(
                                 at: Some(origin),
                             });
                             events.impacts.push(OblivionMagicImpactEvent {
+                                cast_id,
                                 caster: target_snap.form_id,
                                 target: caster_snapshot.form_id,
                                 spell_id: spell.form_id,
@@ -2429,6 +2453,7 @@ pub fn cast_with_owner(
                                 at: Some(origin),
                             });
                             events.impacts.push(OblivionMagicImpactEvent {
+                                cast_id,
                                 caster: runtime.actor.form_id,
                                 target: target_snap.form_id,
                                 spell_id: spell.form_id,
@@ -2523,6 +2548,7 @@ pub fn cast_with_owner(
                         allied_to_caster: true,
                     });
                     events.summon_spawns.push(OblivionSummonSpawnRequest {
+                        cast_id,
                         caster: runtime.actor.form_id,
                         source_spell: spell.form_id,
                         target_kind: sreq.target_kind,
@@ -2615,6 +2641,7 @@ pub fn cast_with_owner(
                     at: Some(origin),
                 });
                 events.impacts.push(OblivionMagicImpactEvent {
+                    cast_id,
                     caster: runtime.actor.form_id,
                     target: target_snap.form_id,
                     spell_id: spell.form_id,
@@ -2994,6 +3021,7 @@ pub fn advance_oblivion_projectiles(
                 at: Some(proj.pos),
             });
             events.impacts.push(OblivionMagicImpactEvent {
+                cast_id: proj.cast_id,
                 caster: proj.caster,
                 target: target_snap.form_id,
                 spell_id: proj.spell_id,
@@ -4410,7 +4438,9 @@ fn process_oblivion_magic_item_requests(
                     .map_or(MagicSchool::Destruction, |m| m.school);
                 let (cast_sfx, _, _, _) = resolve_effect_sfx(&data, first_sig, primary_school);
                 let clip_path = spell_cast_anim_path(req.perspective, SpellCastRange::Target, false);
+                let cast_id = next_oblivion_cast_id();
                 cast_reqs.write(OblivionSpellCastRequest {
+                    cast_id,
                     caster: FormId::PLAYER_REF,
                     spell_id: staff_item.form_id,
                     school: primary_school,
@@ -4439,6 +4469,7 @@ fn process_oblivion_magic_item_requests(
                     let vel = [req.look_dir[0] * speed, req.look_dir[1] * speed, req.look_dir[2] * speed];
                     let proj_id = runtime.alloc_projectile_id();
                     runtime.projectiles.push(OblivionProjectile {
+                        cast_id,
                         id: proj_id,
                         caster: FormId::PLAYER_REF,
                         spell_id: staff_item.enchantment.form_id,
@@ -4463,6 +4494,7 @@ fn process_oblivion_magic_item_requests(
                         age_secs: 0.0,
                     });
                     proj_spawns.write(OblivionMagicProjectileSpawn {
+                        cast_id,
                         projectile_id: proj_id,
                         caster: FormId::PLAYER_REF,
                         spell_id: staff_item.form_id,
@@ -5248,6 +5280,7 @@ pub(crate) fn step_oblivion_projectiles(
                     effect_sig: proj.effect.effect_sig,
                 });
                 impacts.write(OblivionMagicImpactEvent {
+                    cast_id: proj.cast_id,
                     caster: proj.caster,
                     target: dummy.form_id,
                     spell_id: proj.spell_id,
@@ -5421,6 +5454,7 @@ pub(crate) fn step_oblivion_projectiles(
                         effect_sig: proj.effect.effect_sig,
                     });
                     impacts.write(OblivionMagicImpactEvent {
+                        cast_id: proj.cast_id,
                         caster: impact_caster,
                         target: impact_target,
                         spell_id: proj.spell_id,

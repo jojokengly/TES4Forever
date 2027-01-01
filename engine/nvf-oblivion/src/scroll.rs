@@ -393,6 +393,7 @@ fn launch_scroll(
         player.pitch = dir[2].clamp(-1., 1.).asin();
     }
     let launch = ProjectileCast {
+        cast_id: crate::oblivion_magic::next_oblivion_cast_id(),
         caster: FormId::PLAYER_REF,
         source: cast.source,
         kind: ActiveEffectSourceKind::Scroll,

@@ -2822,33 +2822,6 @@ fn observe_actors_and_ecology(
     }
 }
 
-#[derive(Default)]
-struct CombatSpellCorrelationLocal {
-    next_cast_id: u64,
-    pending_summon_casts: HashMap<(fnv_sim::FormId, fnv_sim::FormId), std::collections::VecDeque<u64>>,
-}
-
-impl CombatSpellCorrelationLocal {
-    fn alloc_cast_id(&mut self) -> u64 {
-        self.next_cast_id = self.next_cast_id.saturating_add(1);
-        self.next_cast_id
-    }
-
-    fn push_pending_summon(&mut self, caster: fnv_sim::FormId, spell_id: fnv_sim::FormId, cast_id: u64) {
-        let q = self.pending_summon_casts.entry((caster, spell_id)).or_default();
-        if q.len() >= 16 {
-            q.pop_front();
-        }
-        q.push_back(cast_id);
-    }
-
-    fn pop_pending_summon(&mut self, caster: fnv_sim::FormId, spell_id: fnv_sim::FormId) -> Option<u64> {
-        self.pending_summon_casts
-            .get_mut(&(caster, spell_id))
-            .and_then(std::collections::VecDeque::pop_front)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn observe_combat_and_spells(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
@@ -2862,31 +2835,35 @@ fn observe_combat_and_spells(
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     mut flight_tracker: bevy::prelude::Local<ProjectileFlightTracker>,
     mut proj_speeds: bevy::prelude::Local<HashMap<u32, f32>>,
-    mut corr: bevy::prelude::Local<CombatSpellCorrelationLocal>,
 ) {
     let now = time.elapsed_secs_f64();
     flight_tracker.prune_expired(now);
 
-    // Collect this frame's casts, projectile spawns, confirmed summon spawns, and impacts
-    // so each cast gets a monotonic `cast_id` correlated cleanly with its exact `projectile_id`
-    // and/or confirmed `OblivionSummonSpawned` completion.
+    // Collect this frame's casts, projectile spawns, confirmed summon spawns, and impacts.
+    // All cross-event correlation uses authoritative `cast_id` propagated from the cast origin
+    // (zero heuristic FIFO or same-frame guessing).
     let frame_casts: Vec<_> = casts.read().cloned().collect();
     let frame_projs: Vec<_> = projs.read().cloned().collect();
     let frame_summons: Vec<_> = spawned_summons.read().cloned().collect();
     let frame_impacts: Vec<_> = impacts.read().cloned().collect();
 
-    // Index this frame's projectile spawns FIFO by `(caster, spell_id)` -> `(projectile_id, speed)`.
+    // Index this frame's projectile spawns strictly by authoritative `(cast_id, caster, spell_id)`
+    // (when `cast_id != 0`) and record every projectile launch into `ProjectileFlightTracker`.
     let mut frame_projs_by_cast: HashMap<
-        (fnv_sim::FormId, fnv_sim::FormId),
+        (u64, fnv_sim::FormId, fnv_sim::FormId),
         std::collections::VecDeque<(u64, f32)>,
     > = HashMap::new();
     for p in &frame_projs {
         let spd = (p.velocity[0].powi(2) + p.velocity[1].powi(2) + p.velocity[2].powi(2)).sqrt();
         proj_speeds.insert(p.spell_id.0, spd);
-        frame_projs_by_cast
-            .entry((p.caster, p.spell_id))
-            .or_default()
-            .push_back((p.projectile_id, spd));
+        let auth_cid = (p.cast_id != 0).then_some(p.cast_id);
+        flight_tracker.record_launch_with_cast(p.projectile_id, now, spd, auth_cid);
+        if p.cast_id != 0 {
+            frame_projs_by_cast
+                .entry((p.cast_id, p.caster, p.spell_id))
+                .or_default()
+                .push_back((p.projectile_id, spd));
+        }
     }
 
     // Index this frame's projectile impact IDs so each `OblivionMagicImpactEvent` consumes
@@ -2901,14 +2878,13 @@ fn observe_combat_and_spells(
     }
 
     // Precompute real observed distances for this frame's confirmed `OblivionSummonSpawned`
-    // messages and index them FIFO by `(caster, spell_id)`.
+    // completions and index strictly by authoritative `(cast_id, caster, spell_id)` (non-zero only).
     let mut summon_dists: Vec<Option<f32>> = Vec::with_capacity(frame_summons.len());
-    let mut summon_cast_ids: Vec<Option<u64>> = vec![None; frame_summons.len()];
-    let mut frame_summons_by_cast: HashMap<
-        (fnv_sim::FormId, fnv_sim::FormId),
-        std::collections::VecDeque<usize>,
+    let mut confirmed_summons_by_auth_cast: HashMap<
+        (u64, fnv_sim::FormId, fnv_sim::FormId),
+        Option<f32>,
     > = HashMap::new();
-    for (idx, s) in frame_summons.iter().enumerate() {
+    for s in &frame_summons {
         let caster_pos = if s.caster == fnv_sim::FormId::PLAYER_REF {
             player.as_deref().map(|p| p.feet)
         } else {
@@ -2916,43 +2892,51 @@ fn observe_combat_and_spells(
                 .and_then(|st| st.world.peek(s.caster))
                 .map(|v| v.pos)
         };
-        summon_dists.push(observed_summon_distance_units(caster_pos, s.spawn_pos));
-        frame_summons_by_cast
-            .entry((s.caster, s.spell_id))
-            .or_default()
-            .push_back(idx);
+        let dist = observed_summon_distance_units(caster_pos, s.spawn_pos);
+        summon_dists.push(dist);
+        if s.cast_id != 0 {
+            confirmed_summons_by_auth_cast.insert((s.cast_id, s.caster, s.spell_id), dist);
+        }
     }
 
-    // Track same-frame non-projectile cast IDs FIFO by `(caster, spell_id)` for OnSelf/OnTouch impacts.
-    let mut non_proj_cast_ids: HashMap<
-        (fnv_sim::FormId, fnv_sim::FormId),
-        std::collections::VecDeque<u64>,
-    > = HashMap::new();
+    // Track consumed self-effect impacts so each impact matches at most one originating cast.
+    let mut consumed_self_impacts = vec![false; frame_impacts.len()];
 
     // D08: `magic_cast_event` + legacy `spell_cast`.
     for c in &frame_casts {
-        let cast_id = corr.alloc_cast_id();
+        let cast_id = c.cast_id;
         let school = format!("{:?}", c.school);
         let spell_edid = resolve_spell_edid(c.spell_id, magic_rt.as_deref(), sim.as_deref());
-        let matched_proj = frame_projs_by_cast
-            .get_mut(&(c.caster, c.spell_id))
-            .and_then(std::collections::VecDeque::pop_front);
-        let (projectile_id, projectile_speed) = match matched_proj {
-            Some((pid, spd)) => {
-                flight_tracker.record_launch_with_cast(pid, now, spd, Some(cast_id));
-                (Some(pid), Some(spd))
-            }
-            None => {
-                non_proj_cast_ids
-                    .entry((c.caster, c.spell_id))
-                    .or_default()
-                    .push_back(cast_id);
-                (None, proj_speeds.get(&c.spell_id.0).copied())
-            }
+        let matched_proj = if cast_id != 0 {
+            frame_projs_by_cast
+                .get_mut(&(cast_id, c.caster, c.spell_id))
+                .and_then(std::collections::VecDeque::pop_front)
+        } else {
+            None
         };
-        let self_imp = frame_impacts
-            .iter()
-            .find(|i| i.spell_id == c.spell_id && i.target == fnv_sim::FormId::PLAYER_REF);
+        let (projectile_id, projectile_speed) = match matched_proj {
+            Some((pid, spd)) => (Some(pid), Some(spd)),
+            None => (None, proj_speeds.get(&c.spell_id.0).copied()),
+        };
+        // Correlate self-effect impact strictly by `(cast_id, caster, spell_id, target == caster)`.
+        let self_imp = if cast_id != 0 {
+            frame_impacts
+                .iter()
+                .enumerate()
+                .find(|(idx, i)| {
+                    !consumed_self_impacts[*idx]
+                        && i.cast_id == cast_id
+                        && i.caster == c.caster
+                        && i.spell_id == c.spell_id
+                        && i.target == c.caster
+                })
+                .map(|(idx, i)| {
+                    consumed_self_impacts[idx] = true;
+                    i
+                })
+        } else {
+            None
+        };
         let player_hp_delta = self_imp.map_or(0.0, |i| i.outcome.target_health_delta);
         let duration_secs = self_imp.map_or_else(
             || {
@@ -2971,20 +2955,11 @@ fn observe_combat_and_spells(
         let light_effect_active = magic_rt
             .as_deref()
             .is_some_and(|rt| rt.actor.light_radius > 0.0);
-        let matched_summon_idx = frame_summons_by_cast
-            .get_mut(&(c.caster, c.spell_id))
-            .and_then(std::collections::VecDeque::pop_front);
-        let (summon_spawned, summon_spawn_distance_units) = match matched_summon_idx {
-            Some(idx) => {
-                summon_cast_ids[idx] = Some(cast_id);
-                (true, summon_dists[idx])
-            }
-            None => {
-                if c.school == fnv_game::oblivion_magic::MagicSchool::Conjuration {
-                    corr.push_pending_summon(c.caster, c.spell_id, cast_id);
-                }
-                (false, None)
-            }
+        // Correlate confirmed summon strictly by `(cast_id, caster, spell_id)` (non-zero only).
+        let summon_entry = if cast_id != 0 {
+            confirmed_summons_by_auth_cast.remove(&(cast_id, c.caster, c.spell_id))
+        } else {
+            None
         };
         emit_magic_cast_event(&MagicCastTelemetry {
             cast_id,
@@ -2998,8 +2973,8 @@ fn observe_combat_and_spells(
             duration_secs,
             player_hp_delta,
             active_shield_magnitude,
-            summon_spawned,
-            summon_spawn_distance_units,
+            summon_spawned: summon_entry.is_some(),
+            summon_spawn_distance_units: summon_entry.flatten(),
             light_effect_active,
         });
         emit(
@@ -3016,19 +2991,12 @@ fn observe_combat_and_spells(
         );
     }
 
-    // Record any remaining projectile spawns that arrived without a same-frame cast message.
-    for (_, queue) in frame_projs_by_cast {
-        for (pid, spd) in queue {
-            flight_tracker.record_launch_with_cast(pid, now, spd, None);
-        }
-    }
-
     // D08: `magic_summon_event` strictly for confirmed post-spawn `OblivionSummonSpawned` completions.
     for (idx, s) in frame_summons.iter().enumerate() {
-        let cast_id = summon_cast_ids[idx].or_else(|| corr.pop_pending_summon(s.caster, s.spell_id));
+        let auth_cast_id = (s.cast_id != 0).then_some(s.cast_id);
         let spell_edid = resolve_spell_edid(s.spell_id, magic_rt.as_deref(), sim.as_deref());
         emit_magic_summon_event(
-            cast_id,
+            auth_cast_id,
             s.caster.0,
             s.spell_id.0,
             spell_edid.as_deref(),
@@ -3044,19 +3012,14 @@ fn observe_combat_and_spells(
         let pid = frame_proj_ids
             .get_mut(&(imp.spell_id, imp.target, imp.effect_sig))
             .and_then(std::collections::VecDeque::pop_front);
-        let (t_impact, spd, cast_id) = match pid {
+        let (t_impact, spd, tracked_cid) = match pid {
             Some(proj_id) => match flight_tracker.take_on_impact_with_cast(proj_id, now) {
                 Some((t, s, cid)) => (Some(t), s, cid),
                 None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0), None),
             },
-            None => (
-                None,
-                proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0),
-                non_proj_cast_ids
-                    .get_mut(&(imp.caster, imp.spell_id))
-                    .and_then(std::collections::VecDeque::pop_front),
-            ),
+            None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0), None),
         };
+        let cast_id = (imp.cast_id != 0).then_some(imp.cast_id).or(tracked_cid);
         let spell_edid = resolve_spell_edid(imp.spell_id, magic_rt.as_deref(), sim.as_deref());
         emit_magic_impact_event(
             cast_id,
@@ -5224,6 +5187,7 @@ mod tests {
         let spell = fnv_sim::FormId(0x00AA_5001);
         let crea = fnv_sim::FormId(0x00AA_5002);
         app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 101,
             caster: fnv_sim::FormId::PLAYER_REF,
             spell_id: spell,
             school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
@@ -5237,6 +5201,7 @@ mod tests {
         // Emit ONLY a spawn request (simulating a spawn that failed/never completed) —
         // NO `OblivionSummonSpawned` completion message.
         app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawnRequest {
+            cast_id: 101,
             caster: fnv_sim::FormId::PLAYER_REF,
             source_spell: spell,
             target_kind: fnv_game::oblivion_magic::SummonTargetKind::Creature,
@@ -5304,6 +5269,7 @@ mod tests {
         let spell = fnv_sim::FormId(0x00AA_6001);
         let crea = fnv_sim::FormId(0x00AA_6002);
         app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 201,
             caster: fnv_sim::FormId::PLAYER_REF,
             spell_id: spell,
             school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
@@ -5317,6 +5283,7 @@ mod tests {
         // Confirmed post-spawn at an actual displaced position exactly 450.0u away (+X)
         // — proving telemetry reports real observed distance (450.0), NOT nominal 94.25u!
         app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            cast_id: 201,
             caster: fnv_sim::FormId::PLAYER_REF,
             spell_id: spell,
             creature_id: crea,
@@ -5395,8 +5362,9 @@ mod tests {
 
         // Frame 1: two overlapping casts of the SAME Destruction projectile spell (proj 501 & 502)
         // plus a Conjuration summon cast whose confirmed spawn arrives on Frame 2.
-        for pid in [501u64, 502u64] {
+        for (cid, pid) in [(1u64, 501u64), (2u64, 502u64)] {
             app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+                cast_id: cid,
                 caster: fnv_sim::FormId::PLAYER_REF,
                 spell_id: proj_spell,
                 school: fnv_game::oblivion_magic::MagicSchool::Destruction,
@@ -5408,6 +5376,7 @@ mod tests {
                 origin: None,
             });
             app.world_mut().write_message(crate::oblivion_magic::OblivionMagicProjectileSpawn {
+                cast_id: cid,
                 projectile_id: pid,
                 caster: fnv_sim::FormId::PLAYER_REF,
                 spell_id: proj_spell,
@@ -5423,6 +5392,7 @@ mod tests {
             });
         }
         app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 3,
             caster: fnv_sim::FormId::PLAYER_REF,
             spell_id: sum_spell,
             school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
@@ -5436,7 +5406,7 @@ mod tests {
         app.update();
 
         // Frame 2: impacts land in REVERSED order (502 before 501) and the summon completes!
-        for pid in [502u64, 501u64] {
+        for (cid, pid) in [(2u64, 502u64), (1u64, 501u64)] {
             app.world_mut().write_message(crate::oblivion_magic::OblivionMagicProjectileImpact {
                 projectile_id: pid,
                 spell_id: proj_spell,
@@ -5444,6 +5414,7 @@ mod tests {
                 effect_sig: *b"FIDG",
             });
             app.world_mut().write_message(crate::oblivion_magic::OblivionMagicImpactEvent {
+                cast_id: cid,
                 caster: fnv_sim::FormId::PLAYER_REF,
                 target,
                 spell_id: proj_spell,
@@ -5458,6 +5429,7 @@ mod tests {
             });
         }
         app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            cast_id: 3,
             caster: fnv_sim::FormId::PLAYER_REF,
             spell_id: sum_spell,
             creature_id: crea_id,
@@ -5495,6 +5467,264 @@ mod tests {
         assert_eq!(summons[0]["cast_id"], 3);
         assert!((summons[0]["summon_spawn_distance_units"].as_f64().unwrap() - 125.0).abs() < 1e-3);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w7_r4_d08_delayed_summon_a_during_cast_b_and_failed_a_then_b_correlate_strictly_by_cast_id() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w7_r4_summon_auth_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("summon_auth.jsonl");
+        init(Some(&log_path));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.insert_resource(nvf_play::player::Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 120.0,
+            feet: [0.0, 0.0, 0.0],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        });
+        app.add_message::<crate::oblivion_magic::OblivionSpellCastRequest>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>();
+        app.add_message::<crate::oblivion_magic::OblivionSummonSpawned>();
+        app.add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let spell = fnv_sim::FormId(0x00AA_9001);
+        let crea = fnv_sim::FormId(0x00AA_9002);
+
+        // (1) Delayed summon A (cast_id=10) completes during cast B (cast_id=11) of the SAME spell/caster.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 10,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 30.0,
+            origin: None,
+        });
+        app.update();
+
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 11,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 30.0,
+            origin: None,
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            cast_id: 10,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            creature_id: crea,
+            summon_ref: None,
+            spawn_pos: bevy::prelude::Vec3::new(0.0, 220.0, 0.0),
+        });
+        app.update();
+
+        // (2) Failed summon C (cast_id=20, never spawns) followed by successful summon D (cast_id=21).
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 20,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 30.0,
+            origin: None,
+        });
+        app.update();
+
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 21,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 30.0,
+            origin: None,
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            cast_id: 21,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            creature_id: crea,
+            summon_ref: None,
+            spawn_pos: bevy::prelude::Vec3::new(0.0, 310.0, 0.0),
+        });
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read summon_auth.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let casts: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_cast_event").collect();
+        let summons: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_summon_event").collect();
+        assert_eq!(casts.len(), 4);
+        assert_eq!(summons.len(), 2);
+
+        // Cast B (cast_id=11) must NOT steal delayed summon A (cast_id=10)!
+        assert_eq!(casts[1]["cast_id"], 11);
+        assert_eq!(casts[1]["summon_spawned"], false);
+        assert!(casts[1]["summon_spawn_distance_units"].is_null());
+        assert_eq!(summons[0]["cast_id"], 10);
+        assert!((summons[0]["summon_spawn_distance_units"].as_f64().unwrap() - 220.0).abs() < 1e-3);
+
+        // Failed cast C (cast_id=20) leaves zero stale state; summon D attaches strictly to cast_id=21!
+        assert_eq!(casts[2]["cast_id"], 20);
+        assert_eq!(casts[2]["summon_spawned"], false);
+        assert_eq!(casts[3]["cast_id"], 21);
+        assert_eq!(casts[3]["summon_spawned"], true);
+        assert!((casts[3]["summon_spawn_distance_units"].as_f64().unwrap() - 310.0).abs() < 1e-3);
+        assert_eq!(summons[1]["cast_id"], 21);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w7_r4_d08_self_effects_isolate_cross_caster_and_overlapping_same_caster_casts() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w7_r4_self_eff_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("self_eff.jsonl");
+        init(Some(&log_path));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.add_message::<crate::oblivion_magic::OblivionSpellCastRequest>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>();
+        app.add_message::<crate::oblivion_magic::OblivionSummonSpawned>();
+        app.add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let heal_spell = fnv_sim::FormId(0x00AA_9101);
+        let npc_caster = fnv_sim::FormId(0x0001_2345);
+
+        // (1) Cross-caster same-spell self-effect: NPC heals +10.0 in same frame as player casts
+        //     with no impact -> NPC's impact must NEVER populate player's magic_cast_event!
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 30,
+            caster: npc_caster,
+            spell_id: heal_spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::ThirdPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 12.0,
+            origin: None,
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionMagicImpactEvent {
+            cast_id: 30,
+            caster: npc_caster,
+            target: npc_caster,
+            spell_id: heal_spell,
+            position: [0.0; 3],
+            effect_sig: *b"REHE",
+            school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+            nif_path: String::new(),
+            efsh: None,
+            hit_sound_path: String::new(),
+            area_sound_path: String::new(),
+            outcome: fnv_game::oblivion_magic::EffectExecOutcome {
+                target_health_delta: 10.0,
+                duration_secs: 5.0,
+                ..Default::default()
+            },
+        });
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            cast_id: 31,
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: heal_spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 12.0,
+            origin: None,
+        });
+        app.update();
+
+        // (2) Overlapping same-spell self-effects by player: cast 40 (+8.0) and cast 41 (+2.0)
+        //     -> each cast receives ONLY its own cast_id's impact!
+        for (cid, hp) in [(40u64, 8.0f32), (41u64, 2.0f32)] {
+            app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+                cast_id: cid,
+                caster: fnv_sim::FormId::PLAYER_REF,
+                spell_id: heal_spell,
+                school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+                delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+                perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+                clip_path: "",
+                cast_sound_path: String::new(),
+                magicka_cost: 12.0,
+                origin: None,
+            });
+            app.world_mut().write_message(crate::oblivion_magic::OblivionMagicImpactEvent {
+                cast_id: cid,
+                caster: fnv_sim::FormId::PLAYER_REF,
+                target: fnv_sim::FormId::PLAYER_REF,
+                spell_id: heal_spell,
+                position: [0.0; 3],
+                effect_sig: *b"REHE",
+                school: fnv_game::oblivion_magic::MagicSchool::Restoration,
+                nif_path: String::new(),
+                efsh: None,
+                hit_sound_path: String::new(),
+                area_sound_path: String::new(),
+                outcome: fnv_game::oblivion_magic::EffectExecOutcome {
+                    target_health_delta: hp,
+                    duration_secs: hp,
+                    ..Default::default()
+                },
+            });
+        }
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read self_eff.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let casts: Vec<&serde_json::Value> = parsed.iter().filter(|v| v["event"] == "magic_cast_event").collect();
+        assert_eq!(casts.len(), 4);
+        assert_eq!(casts[0]["cast_id"], 30);
+        assert!((casts[0]["player_hp_delta"].as_f64().unwrap() - 10.0).abs() < 1e-3);
+        assert_eq!(casts[1]["cast_id"], 31);
+        assert!((casts[1]["player_hp_delta"].as_f64().unwrap() - 0.0).abs() < 1e-3);
+        assert_eq!(casts[2]["cast_id"], 40);
+        assert!((casts[2]["player_hp_delta"].as_f64().unwrap() - 8.0).abs() < 1e-3);
+        assert_eq!(casts[3]["cast_id"], 41);
+        assert!((casts[3]["player_hp_delta"].as_f64().unwrap() - 2.0).abs() < 1e-3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

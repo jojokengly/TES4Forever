@@ -722,6 +722,7 @@ fn destruction_projectile_speed_and_results_emit_hp_delta() {
     app.insert_resource(runner);
     let spell_id = FormId(0x000A_97E0);
     app.world_mut().write_message(OblivionSpellCastRequest {
+        cast_id: 1,
         caster: FormId::PLAYER_REF,
         spell_id,
         school: MagicSchool::Destruction,
@@ -733,6 +734,7 @@ fn destruction_projectile_speed_and_results_emit_hp_delta() {
         origin: None,
     });
     app.world_mut().write_message(OblivionMagicImpactEvent {
+        cast_id: 1,
         caster: FormId::PLAYER_REF,
         target: FormId(0x5555),
         spell_id,

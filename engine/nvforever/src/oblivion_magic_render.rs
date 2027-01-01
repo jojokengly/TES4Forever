@@ -1165,6 +1165,7 @@ fn restore_magic_presentation_on_load(
                     allied_to_caster: true,
                 });
                 summons_out.write(OblivionSummonSpawnRequest {
+                    cast_id: 0,
                     caster,
                     source_spell: sum.source_spell,
                     target_kind: sum.target_kind,
@@ -1391,6 +1392,7 @@ fn consume_summon_spawns(
         active.insert(key, ActiveSummonEntry { entity, remaining_secs: dur });
         stats.summons_spawned = stats.summons_spawned.saturating_add(1);
         spawned_out.write(OblivionSummonSpawned {
+            cast_id: msg.cast_id,
             caster: msg.caster,
             spell_id: msg.source_spell,
             creature_id: msg.target_form_id,
@@ -2390,6 +2392,7 @@ mod b122_cast_tests {
 
         // Send a replacement request for `npc_caster` while `SimState` is absent (no caster pose).
         app.world_mut().write_message(OblivionSummonSpawnRequest {
+            cast_id: 901,
             caster: npc_caster,
             source_spell: spell,
             target_kind: SummonTargetKind::Creature,
