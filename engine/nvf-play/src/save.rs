@@ -212,6 +212,43 @@ pub fn run_reset_hooks(world: &mut World) {
     }
 }
 
+/// Apply every registered [`SaveHook::remap`] closure once to matching entries in
+/// `extra` when a save was loaded under a different plugin order.
+pub fn remap_engine_extra_hooks(
+    extra: &mut BTreeMap<String, serde_json::Value>,
+    hooks: &[SaveHook],
+    order: Option<&OrderChange>,
+) {
+    let Some(order) = order else {
+        return;
+    };
+    for h in hooks {
+        if let (Some(remap), Some(v)) = (h.remap, extra.get_mut(h.key)) {
+            remap(v, &order.remap);
+        }
+    }
+}
+
+/// Read a save and materialize all load-order remaps — including registered
+/// [`SaveHook::remap`] payloads and [`SaveHeader::place`] — so callers that re-stamp
+/// `header.plugins` to `current` and re-serialize (such as split-screen generated saves)
+/// produce saves whose subsequent identity loads hold up-to-date FormIDs.
+pub fn read_remapped_for_current_plugins(
+    path: &std::path::Path,
+    current: &[PluginEntry],
+    active_game: fnv_save::SaveGameKind,
+    hooks: &[SaveHook],
+) -> Result<(SaveHeader, SaveBody), String> {
+    let (mut header, mut body, order) = read_for_load(path, current)?;
+    check_save_game_kind(path, &header, body.game_kind, active_game)?;
+    if let Some(o) = &order {
+        remap_engine_extra_hooks(&mut body.engine.extra, hooks, Some(o));
+        header.place.world = header.place.world.and_then(|id| o.remap.map(id));
+        header.place.interior = header.place.interior.and_then(|id| o.remap.map(id));
+    }
+    Ok((header, body))
+}
+
 pub fn add_save_hook(app: &mut App, h: SaveHook) {
     app.init_resource::<SaveHooks>();
     app.world_mut().resource_mut::<SaveHooks>().0.push(h);
@@ -3171,6 +3208,172 @@ mod tests {
                 "by_id": { "0x01005678": 20 }
             }))
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_remapped_for_current_plugins_remaps_hooks_once_before_identity_reload() {
+        use fnv_save::SaveGameKind as K;
+
+        fn remap_hex_str(v: &serde_json::Value, r: &fnv_save::PluginRemap) -> Option<serde_json::Value> {
+            let s = v.as_str()?;
+            let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+            let id = u32::from_str_radix(hex, 16).ok()?;
+            r.map(id).map(|m| serde_json::Value::String(format!("0x{m:08X}")))
+        }
+
+        const AI_PROGRESS_HOOK: SaveHook = SaveHook {
+            key: "ai_progress",
+            save: |_| None,
+            load: |_, _| {},
+            remap: Some(|v, r| {
+                let Some(arr) = v.as_array_mut() else { return };
+                arr.retain_mut(|entry| {
+                    let (Some(actor), Some(pkg)) = (
+                        entry.get("actor").and_then(|x| remap_hex_str(x, r)),
+                        entry.get("package").and_then(|x| remap_hex_str(x, r)),
+                    ) else {
+                        return false;
+                    };
+                    entry["actor"] = actor;
+                    entry["package"] = pkg;
+                    true
+                });
+            }),
+        };
+
+        const CORPSES_HOOK: SaveHook = SaveHook {
+            key: "corpses",
+            save: |_| None,
+            load: |_, _| {},
+            remap: Some(|v, r| {
+                let Some(arr) = v.as_array_mut() else { return };
+                arr.retain_mut(|entry| {
+                    let Some(actor) = entry.get("actor").and_then(|x| remap_hex_str(x, r)) else {
+                        return false;
+                    };
+                    entry["actor"] = actor;
+                    true
+                });
+            }),
+        };
+
+        let dir = std::env::temp_dir().join(format!("nvf-split-gen-remap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let host_path = dir.join("host.nvfsave");
+
+        let saved_plugins = vec![
+            PluginEntry { name: "FalloutNV.esm".into(), size: 10 },
+            PluginEntry { name: "Alpha.esp".into(), size: 20 },
+            PluginEntry { name: "Beta.esp".into(), size: 30 },
+        ];
+        let mut engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+        engine.extra.insert(
+            "ai_progress".into(),
+            serde_json::json!([
+                {"actor": "0x01001111", "package": "0x01001112", "point": 1},
+                {"actor": "0x02002222", "package": "0x02002223", "point": 2}
+            ]),
+        );
+        engine.extra.insert(
+            "corpses".into(),
+            serde_json::json!([
+                {"actor": "0x01003333"},
+                {"actor": "0x02004444"}
+            ]),
+        );
+        let st = ScriptState::over_no_plugins();
+        let body = new_save_body(st.rt.as_ref().unwrap().game.snapshot(), engine, K::Fnv);
+        let mut hdr = SaveHeader::new(SaveKind::Manual).with_game_kind(K::Fnv);
+        hdr.plugins = saved_plugins;
+        hdr.place.world = Some(0x0200_0001);
+        hdr.place.interior = Some(0x0100_0002);
+        fnv_save::write(
+            &host_path,
+            &hdr,
+            &[],
+            &fnv_game::snapshot_serde::save_body_to_vec(&body).unwrap(),
+            false,
+        )
+        .unwrap();
+
+        let hooks = [AI_PROGRESS_HOOK, CORPSES_HOOK];
+
+        // 1. Reordered plugins: Alpha (01) <-> Beta (02) remaps once before stamping current plugins and identity reload.
+        let reordered = vec![
+            PluginEntry { name: "FalloutNV.esm".into(), size: 10 },
+            PluginEntry { name: "Beta.esp".into(), size: 30 },
+            PluginEntry { name: "Alpha.esp".into(), size: 20 },
+        ];
+        let (mut gen_hdr, gen_body) =
+            read_remapped_for_current_plugins(&host_path, &reordered, K::Fnv, &hooks).unwrap();
+        assert_eq!(gen_hdr.place.world, Some(0x0100_0001));
+        assert_eq!(gen_hdr.place.interior, Some(0x0200_0002));
+        gen_hdr.plugins = reordered.clone();
+        let gen_reordered = dir.join("Premade - Reordered.nvfsave");
+        fnv_save::write(
+            &gen_reordered,
+            &gen_hdr,
+            &[],
+            &fnv_game::snapshot_serde::save_body_to_vec(&gen_body).unwrap(),
+            false,
+        )
+        .unwrap();
+        let (_, reloaded, order) = read_for_load(&gen_reordered, &reordered).unwrap();
+        assert!(order.is_none(), "generated save must reload as identity");
+        assert_eq!(
+            reloaded.engine.extra.get("ai_progress"),
+            Some(&serde_json::json!([
+                {"actor": "0x02001111", "package": "0x02001112", "point": 1},
+                {"actor": "0x01002222", "package": "0x01002223", "point": 2}
+            ]))
+        );
+        assert_eq!(
+            reloaded.engine.extra.get("corpses"),
+            Some(&serde_json::json!([
+                {"actor": "0x02003333"},
+                {"actor": "0x01004444"}
+            ]))
+        );
+
+        // 2. Removed plugin: Alpha (01) drops; Beta (02) shifts once to 01; removed interior place clears.
+        let removed = vec![
+            PluginEntry { name: "FalloutNV.esm".into(), size: 10 },
+            PluginEntry { name: "Beta.esp".into(), size: 30 },
+        ];
+        let (mut gen_hdr, gen_body) =
+            read_remapped_for_current_plugins(&host_path, &removed, K::Fnv, &hooks).unwrap();
+        assert_eq!(gen_hdr.place.world, Some(0x0100_0001));
+        assert_eq!(gen_hdr.place.interior, None);
+        gen_hdr.plugins = removed.clone();
+        let gen_removed = dir.join("Premade - Removed.nvfsave");
+        fnv_save::write(
+            &gen_removed,
+            &gen_hdr,
+            &[],
+            &fnv_game::snapshot_serde::save_body_to_vec(&gen_body).unwrap(),
+            false,
+        )
+        .unwrap();
+        let (_, reloaded, order) = read_for_load(&gen_removed, &removed).unwrap();
+        assert!(order.is_none(), "generated save must reload as identity");
+        assert_eq!(
+            reloaded.engine.extra.get("ai_progress"),
+            Some(&serde_json::json!([
+                {"actor": "0x01002222", "package": "0x01002223", "point": 2}
+            ]))
+        );
+        assert_eq!(
+            reloaded.engine.extra.get("corpses"),
+            Some(&serde_json::json!([
+                {"actor": "0x01004444"}
+            ]))
+        );
+
+        // 3. Cross-game guard still enforced.
+        assert!(read_remapped_for_current_plugins(&host_path, &removed, K::Oblivion, &hooks).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

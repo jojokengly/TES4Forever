@@ -1347,8 +1347,13 @@ fn p1_watch_focus(mut p1: ResMut<P1>, windows: Query<&Window, With<PrimaryWindow
 }
 
 /// Player 1's session: hosting, its window on its half, player 2's game, the files.
-/// What starting player 2 reads from player 1's game: its scripts, world and lobby.
-type GameParts<'w> = (Option<Res<'w, nvf_play::script::ScriptState>>, Option<Res<'w, nvf_play::PlayWorld>>, Option<ResMut<'w, crate::coop::Coop>>);
+/// What starting player 2 reads from player 1's game: its scripts, world, save hooks and lobby.
+type GameParts<'w> = (
+    Option<Res<'w, nvf_play::script::ScriptState>>,
+    Option<Res<'w, nvf_play::PlayWorld>>,
+    Option<Res<'w, nvf_play::save::SaveHooks>>,
+    Option<ResMut<'w, crate::coop::Coop>>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn p1_session(
@@ -1359,7 +1364,7 @@ fn p1_session(
     mut windows: Query<(&mut Window, Option<&RawHandleWrapper>), With<PrimaryWindow>>,
     monitors: Query<&Monitor, With<PrimaryMonitor>>,
     mut saved: MessageReader<nvf_play::save::SaveDone>,
-    (script, play, mut coop): GameParts,
+    (script, play, save_hooks, mut coop): GameParts,
     (mut split, mut save_asks, layout): (ResMut<SplitScreen>, MessageWriter<nvf_play::save::SaveRequest>, Res<SplitLayout>),
     mut corner: Option<ResMut<nvf_play::corner_messages::CornerMessages>>,
     (reaper, handoff): (Res<P2Reaper>, Option<Res<crate::handoff::Handoff>>),
@@ -1487,7 +1492,8 @@ fn p1_session(
                             let location = opening.outside.map(|o| nvf_play::console::place_name(&play.0, o.cell.0));
                             // The four premades, and what code mods registered beside them (#9735).
                             let premades = fnv_game::split_premade::offered(script.as_deref().and_then(|s| s.rt.as_ref()).map_or(&[], |rt| &rt.game.split_premades));
-                            Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), opening, location, premades })
+                            let save_hooks = save_hooks.as_deref().map(|h| h.0.clone()).unwrap_or_default();
+                            Some(PremadeData { data, forms: sim.forms, plugins: nvf_play::save::plugin_list(&play.0), save_hooks, opening, location, premades })
                         }
                         _ => None,
                     };
@@ -1653,6 +1659,7 @@ struct PremadeData {
     data: &'static fnv_game::GameData,
     forms: &'static fnv_sim::FormStore,
     plugins: Vec<fnv_save::PluginEntry>,
+    save_hooks: Vec<nvf_play::save::SaveHook>,
     /// Doc Mitchell's opening done, for the premades' defaults.
     opening: fnv_game::split_premade::Opening,
     /// The name of the place outside Doc Mitchell's house, for the load list.
@@ -1978,7 +1985,7 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
     let saves = p2_home.join("saves");
     let Some(game) = game else { return Err("the game's data is not loaded yet".to_string().into()) };
     // The base of them all: this game's newest save, read once.
-    let b = read_base(host_saves, &game.plugins)?;
+    let b = read_base(host_saves, &game.plugins, &game.save_hooks)?;
     let mut made = Vec::new();
     let mut out = Vec::new();
     for (n, p) in game.premades.iter().enumerate() {
@@ -2030,12 +2037,22 @@ struct Base {
     body: nvf_play::save::SaveBody,
 }
 
-/// This game's newest save, remapped to the load order running now.
-fn read_base(host_saves: &Path, plugins: &[fnv_save::PluginEntry]) -> Result<Base, String> {
+/// This game's newest save, remapped to the load order running now (including
+/// registered [`nvf_play::save::SaveHook::remap`] payloads, because generated saves
+/// stamp the current plugin list on their headers and later load as identity).
+fn read_base(
+    host_saves: &Path,
+    plugins: &[fnv_save::PluginEntry],
+    save_hooks: &[nvf_play::save::SaveHook],
+) -> Result<Base, String> {
     let path = newest_save(host_saves).ok_or("no save for player 2's characters yet: save once first")?;
     let shot = fnv_save::read(&path).map(|f| f.shot).unwrap_or_default();
-    let (header, body, _) = nvf_play::save::read_for_load(&path, plugins)?;
-    nvf_play::save::check_save_game_kind(&path, &header, body.game_kind, nvf_play::save::active_save_game_kind())?;
+    let (header, body) = nvf_play::save::read_remapped_for_current_plugins(
+        &path,
+        plugins,
+        nvf_play::save::active_save_game_kind(),
+        save_hooks,
+    )?;
     Ok(Base { header, shot, body })
 }
 
