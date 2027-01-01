@@ -26,6 +26,7 @@ pub(super) struct Actions {
     pub(super) slept: bool,
     bound: Option<FormId>,
     wheel_drawn: bool,
+    tome_error: Option<String>,
 }
 
 fn aim(world: &mut World, id: FormId) {
@@ -119,6 +120,7 @@ impl Actions {
         id: &str,
         tick: u16,
         interventions: &mut Vec<String>,
+        prepared_book: Option<(FormId, Option<FormId>, i32)>,
     ) {
         if id.starts_with("hotkey") && tick == 4 {
             use crate::oblivion_menu::hotkey_wheel::{
@@ -145,25 +147,25 @@ impl Actions {
         }
         if matches!(id, "book" | "scroll") {
             if tick == 1 {
-                let want_scroll = id == "scroll";
-                let min_len = if want_scroll { 1 } else { 401 };
-                let generic_book = world
-                    .get_resource::<nvf_play::PlayWorld>()
-                    .and_then(|pw| super::discover_generic_book(pw.0.lo, want_scroll, min_len, None, false));
-                if let Some(book) = generic_book {
-                    self.book = interactions::live(world, |g| {
-                        let player = FormId::PLAYER_REF;
-                        let before = g.world.item_count(player, book).ok()?;
-                        let reference = if !want_scroll {
-                            let p = g.world.peek(player)?;
-                            Some(g.world.place(book, p.cell, p.pos, [0.; 3], 1).ok()?)
-                        } else {
-                            None
-                        };
-                        g.show_book_menu(book, reference, reference.is_some())
-                            .then_some((book, before))
-                    })
-                    .flatten();
+                if let Some((book_id, world_ref, before)) = prepared_book {
+                    if let Some(ref_id) = world_ref {
+                        // World book was placed during `Prepare`: aim and activate it
+                        // through the real production activation consumer (`ActivateNext`).
+                        aim(world, ref_id);
+                        if let Some(mut act) =
+                            world.get_resource_mut::<nvf_play::activate::ActivateNext>()
+                        {
+                            act.0 = Some(ref_id.0);
+                        }
+                        self.book = Some((book_id, before));
+                    } else {
+                        // Owned scroll was provisioned during `Prepare`: read it through
+                        // the real production inventory book consumer (`read_inventory_book`).
+                        let opened = interactions::live(world, |g| g.read_inventory_book(book_id));
+                        if matches!(opened, Some(Ok(()))) {
+                            self.book = Some((book_id, before));
+                        }
+                    }
                 }
             }
             if let Some(open) = world
@@ -314,9 +316,10 @@ impl Actions {
                         .min()
                 });
             if let Some(book) = tome_id {
-                interactions::live(world, |g| {
-                    g.equip_events(FormId::PLAYER_REF, book, false);
-                });
+                let res = interactions::live(world, |g| g.read_inventory_book(book));
+                if let Some(Err(err)) = res {
+                    self.tome_error = Some(err);
+                }
             }
         }
         if matches!(id, "greeting" | "portrait") && (4..=24).contains(&tick) {
@@ -519,6 +522,11 @@ impl Actions {
             if self.set {
                 out.insert("click".into(), json!("set"));
                 out.insert("practice".into(), json!(false));
+            }
+        }
+        if id == "dlc_DLCSpellTomes" {
+            if let Some(err) = &self.tome_error {
+                out.insert("tome_error".into(), json!(err));
             }
         }
         if id == "sleep" {
@@ -817,5 +825,64 @@ mod tests {
         assert!(should_toggle_sneak("detected", StepStage::Drive, 1, false));
         assert!(should_toggle_sneak("walk", StepStage::Prepare, 0, true));
         assert!(!should_toggle_sneak("walk", StepStage::Prepare, 0, false));
+    }
+
+    #[test]
+    fn w9_r2_spell_tome_uses_inventory_book_consumer_and_rejects_unowned_or_invalid_book() {
+        use crate::test_fixtures::{base, item};
+        use fnv_sim::forms::{ActorBase, BaseData, ItemKind};
+
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.bases.insert(
+            FormId::PLAYER_BASE,
+            base(
+                FormId::PLAYER_BASE.0,
+                Some("Hero"),
+                BaseData::Actor(ActorBase {
+                    entries: Vec::new(),
+                    attributes: None,
+                }),
+            ),
+        );
+        let fake_tome = FormId(0x0099_4401);
+        forms.bases.insert(
+            fake_tome,
+            base(fake_tome.0, Some("Synth Tome"), item(ItemKind::Book)),
+        );
+        let forms: &'static fnv_sim::forms::FormStore = Box::leak(Box::new(forms));
+        let refs: &'static fnv_sim::refs::RefTable =
+            Box::leak(Box::new(fnv_sim::refs::RefTable::default()));
+
+        let mut world = World::new();
+        world.insert_resource(SimState {
+            forms,
+            refs,
+            world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+        });
+        let ss = ScriptState::over_plugins(&[]);
+        world.insert_resource(ss);
+
+        // Negative control: unowned book must be rejected by real `read_inventory_book` consumer
+        // without recording `used_tomes` or teaching any spell.
+        let res = interactions::live(&mut world, |g| {
+            let r = g.read_inventory_book(fake_tome);
+            let used = g
+                .oblivion_world
+                .dlc
+                .spell_tomes
+                .used_tomes
+                .contains(&fake_tome);
+            (r, used)
+        });
+        if let Some((result, used)) = res {
+            assert!(
+                result.is_err(),
+                "unowned/invalid book must be rejected by read_inventory_book"
+            );
+            assert!(
+                !used,
+                "rejected read_inventory_book must never record used_tomes"
+            );
+        }
     }
 }

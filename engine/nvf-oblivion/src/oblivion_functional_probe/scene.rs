@@ -316,6 +316,46 @@ pub(super) enum PairedDoorState {
     Invalidated,
 }
 
+/// TES4 `CloseCurrentOblivionGate` opcode (`0x10C0`), used to identify real Sigil Stone
+/// gate-closing activators generically by compiled script behavior instead of EditorID text.
+const OPCODE_CLOSE_CURRENT_OBLIVION_GATE: u16 = 0x10C0;
+
+fn stmts_call_opcode(stmts: &[fnv_script::ir::Stmt], opcode: u16) -> bool {
+    use fnv_script::ir::Stmt;
+    stmts.iter().any(|s| match s {
+        Stmt::Call { call } => call.opcode == opcode,
+        Stmt::If { arms, otherwise } => {
+            arms.iter().any(|a| stmts_call_opcode(&a.body, opcode))
+                || otherwise
+                    .as_deref()
+                    .is_some_and(|body| stmts_call_opcode(body, opcode))
+        }
+        _ => false,
+    })
+}
+
+fn program_calls_opcode(program: &fnv_script::ir::Program, opcode: u16) -> bool {
+    program
+        .blocks
+        .iter()
+        .any(|b| stmts_call_opcode(&b.body, opcode))
+}
+
+/// Identifies a real Sigil Stone / gate-closing `ACTI` record generically by checking
+/// that its base signature is `ACTI` and its enabled attached `SCPT` calls
+/// `CloseCurrentOblivionGate` (`0x10C0`) — works across renamed EditorIDs and rejects
+/// decoy activators whose EditorID merely mentions "sigil".
+fn is_gate_closing_activator(data: &fnv_game::data::GameData, base: FormId) -> bool {
+    if data.sig(base) != Some(*b"ACTI") {
+        return false;
+    }
+    let Some(script_id) = data.script_of_base(base) else {
+        return false;
+    };
+    data.enabled_script(script_id)
+        .is_some_and(|compiled| program_calls_opcode(&compiled.program, OPCODE_CLOSE_CURRENT_OBLIVION_GATE))
+}
+
 #[derive(Default)]
 pub(super) struct Survey {
     visible: BTreeSet<FormId>,
@@ -378,6 +418,52 @@ impl Survey {
             self.door = None;
         }
         still_valid
+    }
+
+    /// Steps the `daily` package rollover observation against an observed NPC snapshot
+    /// `(actor_id, authoritative_package_id, completed_daily_packages)`.
+    /// Returns `true` when the caller should advance the calendar across midnight (`tick == 31`).
+    /// Never manufactures `same_day_repeat == Some(false)` or `next_day_eligible == Some(true)`
+    /// without a genuinely observed actor + completed daily package subject.
+    fn step_daily_with_snapshot(
+        &mut self,
+        tick: u16,
+        npcs: &[(FormId, Option<FormId>, &BTreeSet<FormId>)],
+    ) -> bool {
+        if tick <= 30 {
+            if self.daily_subject.is_none() {
+                for &(aid, _, completed) in npcs {
+                    if let Some(&pkg) = completed.iter().next() {
+                        self.daily_subject = Some((aid, pkg));
+                        self.daily_same_day_repeat = Some(false);
+                        break;
+                    }
+                }
+            } else if let Some((aid, pkg)) = self.daily_subject {
+                if let Some(&(_, auth_pkg, completed)) = npcs.iter().find(|(id, _, _)| *id == aid)
+                {
+                    if auth_pkg == Some(pkg) && !completed.contains(&pkg) {
+                        self.daily_same_day_repeat = Some(true);
+                    }
+                }
+            }
+            false
+        } else if tick == 31 {
+            self.daily_subject.is_some()
+        } else if tick >= 35 {
+            if let Some((aid, pkg)) = self.daily_subject {
+                if npcs
+                    .iter()
+                    .find(|(id, _, _)| *id == aid)
+                    .is_some_and(|(_, _, completed)| !completed.contains(&pkg))
+                {
+                    self.daily_next_day_eligible = Some(true);
+                }
+            }
+            false
+        } else {
+            false
+        }
     }
 
     pub(super) fn tick(&mut self, world: &mut World, id: &str, tick: u16) {
@@ -646,27 +732,23 @@ impl Survey {
             }
         }
         if id == "daily" {
-            if tick <= 30 {
-                if let Some(ai) = world.get_resource::<crate::ai::OblivionAiSystemState>() {
-                    if self.daily_subject.is_none() {
-                        for (&aid, npc) in &ai.npcs {
-                            if let Some(&pkg) = npc.completed_daily_packages.iter().next() {
-                                self.daily_subject = Some((aid, pkg));
-                                self.daily_same_day_repeat = Some(false);
-                                break;
-                            }
-                        }
-                    } else if let Some((aid, pkg)) = self.daily_subject {
-                        if let Some(npc) = ai.npcs.get(&aid) {
-                            if npc.authoritative_package_id == Some(pkg)
-                                && !npc.completed_daily_packages.contains(&pkg)
-                            {
-                                self.daily_same_day_repeat = Some(true);
-                            }
-                        }
-                    }
-                }
-            } else if tick == 31 {
+            let should_advance_day = world
+                .get_resource::<crate::ai::OblivionAiSystemState>()
+                .is_some_and(|ai| {
+                    let snap: Vec<(FormId, Option<FormId>, &BTreeSet<FormId>)> = ai
+                        .npcs
+                        .iter()
+                        .map(|(&aid, npc)| {
+                            (
+                                aid,
+                                npc.authoritative_package_id,
+                                &npc.completed_daily_packages,
+                            )
+                        })
+                        .collect();
+                    self.step_daily_with_snapshot(tick, &snap)
+                });
+            if should_advance_day {
                 let next_days = world
                     .get_resource::<ScriptState>()
                     .and_then(|s| s.rt.as_ref())
@@ -679,21 +761,6 @@ impl Survey {
                     world,
                     Capture::Console(format!("set GameDaysPassed to {next_days:.2}")),
                 );
-            } else if tick >= 35 {
-                if let Some(ai) = world.get_resource::<crate::ai::OblivionAiSystemState>() {
-                    if let Some((aid, pkg)) = self.daily_subject {
-                        if ai
-                            .npcs
-                            .get(&aid)
-                            .is_some_and(|npc| !npc.completed_daily_packages.contains(&pkg))
-                        {
-                            self.daily_next_day_eligible = Some(true);
-                        }
-                    } else if ai.npcs.values().all(|n| n.completed_daily_packages.is_empty()) {
-                        self.daily_same_day_repeat.get_or_insert(false);
-                        self.daily_next_day_eligible = Some(true);
-                    }
-                }
             }
         }
         if id == "gate" && (tick == 1 || tick == 20 || tick == 40) {
@@ -764,16 +831,11 @@ impl Survey {
                         .filter_map(|&rid| {
                             let r = sim.refs.get(rid)?;
                             if !rt.game.present(rid)
-                                || sim.forms.sig(r.base) != Some(*b"ACTI")
+                                || !is_gate_closing_activator(rt.game.data, r.base)
                             {
                                 return None;
                             }
-                            let is_sigil = sim.forms.get(r.base).is_some_and(|b| {
-                                b.edid
-                                    .as_deref()
-                                    .is_some_and(|e| e.to_ascii_lowercase().contains("sigilstone"))
-                            });
-                            is_sigil.then(|| (feet.distance_squared(r.pos.into()), rid, r.pos))
+                            Some((feet.distance_squared(r.pos.into()), rid, r.pos))
                         })
                         .min_by(|a, b| a.0.total_cmp(&b.0))
                         .map(|(_, rid, pos)| (rid, pos))
@@ -985,11 +1047,15 @@ impl Survey {
             }
         }
         if id == "daily" {
-            if let Some(v) = self.daily_same_day_repeat {
-                put!("same_day_repeat", v);
-            }
-            if let Some(v) = self.daily_next_day_eligible {
-                put!("next_day_eligible", v);
+            if self.daily_subject.is_none() {
+                put!("daily_subject_unavailable", true);
+            } else {
+                if let Some(v) = self.daily_same_day_repeat {
+                    put!("same_day_repeat", v);
+                }
+                if let Some(v) = self.daily_next_day_eligible {
+                    put!("next_day_eligible", v);
+                }
             }
         }
         if id == "schedule" {
@@ -2258,5 +2324,114 @@ mod tests {
         let fallback = select_schedule_subject(&unchanged).expect("fallback");
         assert_eq!(fallback.0, FormId(1));
         assert!(!fallback.2);
+    }
+
+    #[test]
+    fn w9_r2_daily_empty_npcs_never_manufactures_success() {
+        let mut survey = Survey::default();
+        let empty: &[(FormId, Option<FormId>, &BTreeSet<FormId>)] = &[];
+        assert!(!survey.step_daily_with_snapshot(1, empty));
+        assert!(!survey.step_daily_with_snapshot(31, empty));
+        assert!(!survey.step_daily_with_snapshot(40, empty));
+        assert!(survey.daily_subject.is_none());
+        assert_eq!(survey.daily_same_day_repeat, None);
+        assert_eq!(survey.daily_next_day_eligible, None);
+
+        let mut world = World::new();
+        let mut out = Map::new();
+        survey.report(&mut world, "daily", &mut out);
+        assert_eq!(out.get("daily_subject_unavailable"), Some(&json!(true)));
+        assert!(!out.contains_key("same_day_repeat"));
+        assert!(!out.contains_key("next_day_eligible"));
+    }
+
+    #[test]
+    fn w9_r2_daily_no_completed_package_never_manufactures_success() {
+        let mut survey = Survey::default();
+        let empty_set = BTreeSet::new();
+        let npcs = [(FormId(0x1001), Some(FormId(0x2001)), &empty_set)];
+        assert!(!survey.step_daily_with_snapshot(5, &npcs));
+        assert!(!survey.step_daily_with_snapshot(31, &npcs));
+        assert!(!survey.step_daily_with_snapshot(40, &npcs));
+        assert!(survey.daily_subject.is_none());
+        assert_eq!(survey.daily_same_day_repeat, None);
+        assert_eq!(survey.daily_next_day_eligible, None);
+    }
+
+    #[test]
+    fn w9_r2_daily_observed_subject_tracks_same_day_and_next_day_rollover() {
+        let mut survey = Survey::default();
+        let pkg = FormId(0x3001);
+        let completed_day_d = BTreeSet::from([pkg]);
+        let day_d = [(FormId(0x1001), Some(FormId(0x3002)), &completed_day_d)];
+        assert!(!survey.step_daily_with_snapshot(5, &day_d));
+        assert_eq!(survey.daily_subject, Some((FormId(0x1001), pkg)));
+        assert_eq!(survey.daily_same_day_repeat, Some(false));
+        // On tick 31 with an observed subject, requests midnight calendar rollover.
+        assert!(survey.step_daily_with_snapshot(31, &day_d));
+        // After midnight rollover clears completed_daily_packages, next_day_eligible becomes true.
+        let cleared_day_d1 = BTreeSet::new();
+        let day_d1 = [(FormId(0x1001), Some(pkg), &cleared_day_d1)];
+        assert!(!survey.step_daily_with_snapshot(40, &day_d1));
+        assert_eq!(survey.daily_next_day_eligible, Some(true));
+    }
+
+    #[test]
+    fn w9_r2_sigil_activator_matches_renamed_edid_and_rejects_decoy_without_gate_close_opcode() {
+        use fnv_script::ir::{Block, Call, Program, Stmt};
+
+        // Positive control: program containing TES4 CloseCurrentOblivionGate (0x10C0) inside an
+        // OnActivate block matches regardless of EditorID.
+        let real_prog = Program {
+            script_name: true,
+            blocks: vec![Block {
+                event: 0x0004, // OnActivate
+                params: None,
+                body: vec![Stmt::Call {
+                    call: Call {
+                        on: None,
+                        opcode: OPCODE_CLOSE_CURRENT_OBLIVION_GATE,
+                        args: Vec::new(),
+                        has_params: false,
+                    },
+                }],
+            }],
+            top: Vec::new(),
+        };
+        assert!(
+            program_calls_opcode(&real_prog, OPCODE_CLOSE_CURRENT_OBLIVION_GATE),
+            "activator script calling CloseCurrentOblivionGate (0x10C0) must match"
+        );
+
+        // Negative control: decoy activator script calling a different opcode must NOT match.
+        let decoy_prog = Program {
+            script_name: true,
+            blocks: vec![Block {
+                event: 0x0004,
+                params: None,
+                body: vec![Stmt::Call {
+                    call: Call {
+                        on: None,
+                        opcode: 0x1001,
+                        args: Vec::new(),
+                        has_params: false,
+                    },
+                }],
+            }],
+            top: Vec::new(),
+        };
+        assert!(
+            !program_calls_opcode(&decoy_prog, OPCODE_CLOSE_CURRENT_OBLIVION_GATE),
+            "decoy activator script without 0x10C0 must NOT match"
+        );
+
+        // Verify GameData check rejects an activator lacking a gate-closing script.
+        let ss = ScriptState::over_plugins(&[]);
+        if let Some(rt) = ss.rt.as_ref() {
+            assert!(
+                !is_gate_closing_activator(rt.game.data, FormId(0x0099_7701)),
+                "decoy ACTI without 0x10C0 script must NOT match"
+            );
+        }
     }
 }
