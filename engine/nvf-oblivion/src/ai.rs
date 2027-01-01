@@ -1039,6 +1039,9 @@ pub struct OblivionAiSystemState {
     pub loaded_exterior_cells: BTreeSet<u32>,
     pub player_pos: [f32; 3],
     pub player_sneaking: bool,
+    /// True when any player control group is locked (`DisablePlayerControls` /
+    /// `DisablePlayerControlsAlt`), gating the same-cell walk-up greet anti-softlock timeout.
+    pub player_controls_disabled: bool,
     pub world_initialized: bool,
     pub wander_tick_counter: u64,
     pub clock: Clock,
@@ -9175,9 +9178,10 @@ fn step_scripted_ai_with_planner(
 
         // Script `StartConversation` walk-up greet (`Game::walk_up_greets`): briskly
         // walk the speaker to the player regardless of passive Sleep/Sandbox packages,
-        // and fire `walk_up_arrivals` once within `WALK_UP_REACH` (300u) or after a
-        // 6s same-cell furniture/door timeout so `DisablePlayerControls` force-greets
-        // (e.g. `Dark08Whodunit` stage 15 `000279A2`) never softlock.
+        // and fire `walk_up_arrivals` once within `WALK_UP_REACH` (300u). Only when
+        // player controls are locked (`DisablePlayerControls`) does the 6s same-cell
+        // fail-safe fire so scripted cutscenes never softlock while free-roam speakers
+        // never trigger conversation remotely from across a dungeon.
         if npc.walk_up_greet_active && same_cell_as_player && npc.unconscious_timer <= 0.0 {
             clear_melee_windup(npc);
             if dt.is_finite() && dt > 0.0 {
@@ -9187,7 +9191,8 @@ fn step_scripted_ai_with_planner(
             const WALK_UP_FALLBACK_SECS: f32 = 6.0;
             if npc.active_drop.is_none()
                 && ((p_dist_sq.is_finite() && p_dist_sq <= WALK_UP_REACH_SQ)
-                    || npc.walk_up_greet_elapsed >= WALK_UP_FALLBACK_SECS)
+                    || (state.player_controls_disabled
+                        && npc.walk_up_greet_elapsed >= WALK_UP_FALLBACK_SECS))
             {
                 npc.walk_up_greet_active = false;
                 npc.walk_up_greet_elapsed = 0.0;
@@ -10108,6 +10113,16 @@ fn step_scripted_ai_with_planner(
                     && npc.package_target_ref.is_none()
                 {
                     // [design] Do not fabricate OnPackageDone when UseItemAt has no PTDT ref.
+                } else if active_pkg == Some(OblivionPackageType::Find)
+                    && (npc.package_flags & fnv_game::package::flags::MUST_COMPLETE == 0)
+                    && npc.package_target_ref.is_some_and(|target| {
+                        actor_lookup.contains_key(&target)
+                            || state.package_actor_targets.contains(&target)
+                    })
+                {
+                    // [design] Non-mandatory `Find` targeting a living actor (e.g. hunting
+                    // creatures by base ObjectId) stays active until combat/scripts resolve
+                    // the target or no living matching actors remain.
                 } else if let Some(pkg_id) = npc.authoritative_package_id {
                     if (follow_done || active_pkg.is_some_and(package_has_done_state))
                         && npc.reported_goal_met_pkg != Some(pkg_id)
@@ -11379,7 +11394,185 @@ fn active_combat_target(game: &fnv_game::Game<'_>, actor: FormId) -> Option<Form
         })
 }
 
+/// Resolves a TES4 `PackageType::Find` package targeting a `CREA` or `NPC_` base
+/// (`TargetKind::ObjectId(Some(base))`) to the nearest living, present, non-self
+/// placed actor matching `base` within the package's authored location (or the
+/// actor's current cell when `PLDT` is absent).
+pub fn resolve_tes4_find_actor_target(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::World<'_>,
+    actor_id: FormId,
+    actor_cell: u32,
+    actor_pos: [f32; 3],
+    def: &fnv_game::package::PackageDef,
+) -> Option<FormId> {
+    use fnv_game::package::{LocationKind, PackageType, TargetKind};
+    if !game.is_oblivion() || def.ty != PackageType::Find {
+        return None;
+    }
+    let Some(TargetKind::ObjectId(Some(base))) = def.target.map(|t| t.kind) else {
+        return None;
+    };
+    if !matches!(world.forms.sig(base).as_ref(), Some(b"CREA" | b"NPC_")) {
+        return None;
+    }
+    let pose = |r: FormId| match world.peek(r) {
+        Some(s) => Some((s.cell?, s.pos, s.base)),
+        None => world
+            .placed
+            .get(r)
+            .and_then(|p| Some((p.cell?, p.pos, p.base))),
+    };
+    let actor_pose = || -> Option<(FormId, [f32; 3])> {
+        let cell = if actor_cell != 0 {
+            Some(FormId(actor_cell))
+        } else {
+            pose(actor_id).map(|(c, _, _)| c)
+        }?;
+        let pos = if actor_pos.iter().all(|v| v.is_finite()) {
+            actor_pos
+        } else {
+            pose(actor_id)?.1
+        };
+        pos.iter().all(|v| v.is_finite()).then_some((cell, pos))
+    };
+    let (search_cell, anchor_pos, radius_limit) = match def.location {
+        None => {
+            let (cell, pos) = actor_pose()?;
+            let limit = world.placed.world_of(cell).map(|_| fnv_world::CELL_SIZE);
+            (cell, pos, limit)
+        }
+        Some(loc) => {
+            let explicit_radius = (loc.radius > 0).then(|| (loc.radius as f32).min(fnv_world::CELL_SIZE));
+            match loc.kind {
+                LocationKind::InCell(Some(c)) => {
+                    let pos = actor_pose().map_or([0.0; 3], |(_, p)| p);
+                    (c, pos, explicit_radius)
+                }
+                LocationKind::NearReference(Some(r)) => {
+                    if world.peek(r).is_some_and(|s| s.deleted()) {
+                        return None;
+                    }
+                    let (c, p, _) = pose(r)?;
+                    if !p.iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    let limit = explicit_radius
+                        .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
+                    (c, p, limit)
+                }
+                LocationKind::NearLinked => {
+                    let r = game.linked_ref(actor_id)?;
+                    if world.peek(r).is_some_and(|s| s.deleted()) {
+                        return None;
+                    }
+                    let (c, p, _) = pose(r)?;
+                    if !p.iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    let limit = explicit_radius
+                        .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
+                    (c, p, limit)
+                }
+                LocationKind::NearEditor => {
+                    let placed = world.placed.get(actor_id)?;
+                    let c = placed.cell?;
+                    let p = placed.pos;
+                    if !p.iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    let limit = explicit_radius
+                        .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
+                    (c, p, limit)
+                }
+                LocationKind::NearCurrent => {
+                    let (c, p) = actor_pose()?;
+                    let limit = explicit_radius
+                        .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
+                    (c, p, limit)
+                }
+                _ => return None,
+            }
+        }
+    };
+    let space = world.placed.world_of(search_cell);
+    let mut cells = vec![search_cell];
+    if let Some(w) = space {
+        if let Some(&persistent) = world.placed.world_persistent.get(&w) {
+            cells.push(persistent);
+        }
+        if let Some(grid) = world.placed.world_grid.get(&w) {
+            let (gx, gy) = fnv_world::cell_of(anchor_pos[0], anchor_pos[1]);
+            for ix in gx.saturating_sub(1)..=gx.saturating_add(1) {
+                for iy in gy.saturating_sub(1)..=gy.saturating_add(1) {
+                    if let Some(&c) = grid.get(&(ix, iy)) {
+                        cells.push(c);
+                    }
+                }
+            }
+        }
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    let mut ids = Vec::new();
+    for c in cells {
+        if let Some(placed) = world.placed.by_cell.get(&c) {
+            ids.extend(
+                placed
+                    .iter()
+                    .copied()
+                    .filter(|&r| world.placed.get(r).is_some_and(|p| p.base == base)),
+            );
+        }
+        world.changed_in_cell(c, &mut ids);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let anchor_vec = bevy::math::Vec3::from(anchor_pos);
+    let radius_sq = radius_limit.map(|r| r * r);
+    ids.into_iter()
+        .filter_map(|cand| {
+            if cand == actor_id || !world.present(cand) || game.is_dead(cand) {
+                return None;
+            }
+            if world.peek(cand).is_some_and(|s| s.deleted()) {
+                return None;
+            }
+            let (cand_cell, cand_pos, cand_base) = pose(cand)?;
+            if cand_base != base || !cand_pos.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let same_space = cand_cell == search_cell
+                || (space.is_some() && world.placed.world_of(cand_cell) == space);
+            if !same_space {
+                return None;
+            }
+            let dist_sq = anchor_vec.distance_squared(cand_pos.into());
+            if !dist_sq.is_finite() || radius_sq.is_some_and(|max_sq| dist_sq > max_sq) {
+                return None;
+            }
+            Some((dist_sq, cand))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, cand)| cand)
+}
+
+/// Synchronize live actor AI packages, faction hostility, and NPC-vs-NPC combat state
+/// without physics LOS filtering (headless tests and non-physics callers).
 pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAiSystemState) {
+    sync_actor_packages_with_los(game, state, |_, _| true);
+}
+
+/// Synchronize live actor AI packages, faction hostility, and NPC-vs-NPC combat state,
+/// consulting `los_clear(from, to)` before acquiring hostile targets or assisting a
+/// non-self ally so NPCs do not aggro through solid dungeon walls or closed doors.
+pub fn sync_actor_packages_with_los<F>(
+    game: &mut fnv_game::Game<'_>,
+    state: &mut OblivionAiSystemState,
+    mut los_clear: F,
+) where
+    F: FnMut([f32; 3], [f32; 3]) -> bool,
+{
     if !game.is_oblivion() {
         return;
     }
@@ -11416,7 +11609,26 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
     for actor in game.packaged_actors() {
         let Some(pkg) = game.extra.get(&actor).and_then(|e| e.current_package) else { continue };
         let Some(def) = game.package_def(&pkg) else { continue };
-        let Some(target) = game.package_interaction_target_in(&game.world, actor, def) else { continue };
+        let actor_pose = state
+            .npcs
+            .get(&actor)
+            .map(|n| (n.cell_id, n.pos))
+            .unwrap_or((0, [0.0; 3]));
+        let Some(target) = game
+            .package_interaction_target_in(&game.world, actor, def)
+            .or_else(|| {
+                resolve_tes4_find_actor_target(
+                    game,
+                    &game.world,
+                    actor,
+                    actor_pose.0,
+                    actor_pose.1,
+                    def,
+                )
+            })
+        else {
+            continue;
+        };
         if actor_target(game, target) {
             state.package_actor_targets.insert(target);
         } else if def.has(fnv_game::package::flags::MUST_COMPLETE)
@@ -11530,14 +11742,16 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
                     if link.is_some_and(|value| value >= 0) {
                         return None;
                     }
-                    let hostile = n.aggression > PASSIVE_AGGRESSION_MAX && link.is_some_and(|reaction| {
+                    let hostile_candidate = n.aggression > PASSIVE_AGGRESSION_MAX && link.is_some_and(|reaction| {
                         let base = fnv_game::oblivion_scripts::effective_disposition(game, id, other.form_id);
                         f64::from(n.aggression) > (base + f64::from(reaction)).max(0.0)
                     });
-                    let attacks_ally = other_target.is_some_and(|victim| {
-                        victim == id
-                            || state.npcs.get(&victim).is_some_and(|ally| {
-                                ally.factions.iter().any(|(f, _)| {
+                    let attacks_self = other_target == Some(id);
+                    let attacked_ally_pos = other_target.filter(|&victim| victim != id).and_then(|victim| {
+                        state.npcs.get(&victim).and_then(|ally| {
+                            ally.factions
+                                .iter()
+                                .any(|(f, _)| {
                                     n.factions.iter().any(|(a, _)| {
                                         a == f
                                             || state
@@ -11546,9 +11760,19 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
                                                 .is_some_and(|v| *v > 0)
                                     })
                                 })
-                            })
+                                .then_some(ally.pos)
+                        })
                     });
-                    (hostile || attacks_ally).then_some((distance, other.form_id))
+                    let engage = if attacks_self {
+                        true
+                    } else if hostile_candidate {
+                        los_clear(n.pos, other.pos)
+                    } else if let Some(ally_pos) = attacked_ally_pos {
+                        los_clear(n.pos, other.pos) || los_clear(n.pos, ally_pos)
+                    } else {
+                        false
+                    };
+                    engage.then_some((distance, other.form_id))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((_, target)) = target {
@@ -18096,5 +18320,407 @@ mod w2_lane_b_tests {
         record_replan_outcome(&mut npc, true, true, key, false);
         assert_eq!(npc.failed_replan_cooldown, 0.0);
         assert_eq!(npc.failed_replan_key, None);
+    }
+
+    #[test]
+    fn tes4_npc_vs_npc_combat_requires_los_except_direct_self_defense() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let schema = fnv_esm::Schema::load_dir(root.join("schemas/oblivion")).unwrap();
+        let table = fnv_script::FunctionTable::builtin().unwrap();
+        let functions: serde_json::Value =
+            serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+
+        let sub = |sig: &[u8; 4], data: &[u8]| {
+            let mut v = Vec::with_capacity(6 + data.len());
+            v.extend_from_slice(sig);
+            v.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            v.extend_from_slice(data);
+            v
+        };
+        let rec = |sig: &[u8; 4], id: u32, flags: u32, body: &[u8]| {
+            let mut v = Vec::with_capacity(20 + body.len());
+            v.extend_from_slice(sig);
+            v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            v.extend_from_slice(&flags.to_le_bytes());
+            v.extend_from_slice(&id.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        let grup = |label: [u8; 4], gtype: u32, body: &[u8]| {
+            let mut v = Vec::with_capacity(20 + body.len());
+            v.extend_from_slice(b"GRUP");
+            v.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+            v.extend_from_slice(&label);
+            v.extend_from_slice(&gtype.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        let pos_data = |pos: [f32; 3]| {
+            let mut d = [0u8; 24];
+            for (i, v) in pos.iter().enumerate() {
+                d[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d
+        };
+
+        let cell = FormId(0x2001);
+        let fac_guild = FormId(0x1001);
+        let fac_hostile = FormId(0x1002);
+        let base_npc = FormId(0x1010);
+        let base_foe = FormId(0x1011);
+        let npc_a = FormId(0x3001);
+        let npc_b = FormId(0x3002);
+        let foe = FormId(0x3003);
+
+        let mut hed = Vec::new();
+        hed.extend_from_slice(&0.8f32.to_le_bytes());
+        hed.extend_from_slice(&10u32.to_le_bytes());
+        hed.extend_from_slice(&0x9000u32.to_le_bytes());
+        let mut bytes = rec(b"TES4", 0, 0, &sub(b"HEDR", &hed));
+        bytes.extend(grup(
+            *b"NPC_",
+            0,
+            &rec(b"NPC_", base_npc.0, 0, &sub(b"EDID", b"SynthGuildNpc\0")),
+        ));
+        bytes.extend(grup(
+            *b"CREA",
+            0,
+            &rec(b"CREA", base_foe.0, 0, &sub(b"EDID", b"SynthCavernFoe\0")),
+        ));
+        let mut refs_payload = Vec::new();
+        for (sig, id, base, pos) in [
+            (b"ACHR", npc_a, base_npc, [0.0, 0.0, 0.0]),
+            (b"ACHR", npc_b, base_npc, [120.0, 0.0, 0.0]),
+            (b"ACRE", foe, base_foe, [1100.0, 0.0, -350.0]),
+        ] {
+            refs_payload.extend(rec(
+                sig,
+                id.0,
+                0,
+                &[sub(b"NAME", &base.0.to_le_bytes()), sub(b"DATA", &pos_data(pos))].concat(),
+            ));
+        }
+        let mut cell_rec = rec(b"CELL", cell.0, 0, &sub(b"EDID", b"SynthCavern\0"));
+        cell_rec.extend(grup(
+            cell.0.to_le_bytes(),
+            6,
+            &grup(cell.0.to_le_bytes(), 8, &refs_payload),
+        ));
+        bytes.extend(grup(*b"CELL", 0, &cell_rec));
+
+        let plugins = [fnv_esm::Plugin::parse(&bytes, "SynthLos.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let forms = fnv_sim::FormStore::build(&lo, &schema);
+        let refs = fnv_sim::RefTable::build(&lo, &schema);
+        let data = fnv_game::GameData::build(&lo, &schema, table, &functions, &refs);
+        nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(
+            &data,
+            fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
+            fnv_game::GameConfig::default(),
+        );
+        game.new_game();
+
+        let mut state = OblivionAiSystemState::default();
+        state.faction_reactions.insert((fac_hostile, fac_guild), -100);
+        state.faction_reactions.insert((fac_guild, fac_hostile), -100);
+        let space = Some(fnv_nav::Space::Interior(cell.0));
+        state.npcs.insert(
+            npc_a,
+            OblivionNpcAiState {
+                form_id: npc_a,
+                cell_id: cell.0,
+                space,
+                pos: [0.0, 0.0, 0.0],
+                aggression: 5,
+                hp_ratio: 1.0,
+                factions: vec![(fac_guild, 0)],
+                ..Default::default()
+            },
+        );
+        state.npcs.insert(
+            npc_b,
+            OblivionNpcAiState {
+                form_id: npc_b,
+                cell_id: cell.0,
+                space,
+                pos: [120.0, 0.0, 0.0],
+                aggression: 5,
+                hp_ratio: 1.0,
+                factions: vec![(fac_guild, 0)],
+                ..Default::default()
+            },
+        );
+        state.npcs.insert(
+            foe,
+            OblivionNpcAiState {
+                form_id: foe,
+                cell_id: cell.0,
+                space,
+                pos: [1100.0, 0.0, -350.0],
+                aggression: 10,
+                hp_ratio: 1.0,
+                factions: vec![(fac_hostile, 0)],
+                ..Default::default()
+            },
+        );
+
+        // 1. Blocked LOS (e.g. solid rock wall / lower cavern floor): neither hostile
+        // acquisition nor ally-assist triggers within HOSTILE_DETECT_RANGE.
+        sync_actor_packages_with_los(&mut game, &mut state, |_, _| false);
+        assert_eq!(game.combat_target_of(foe), None);
+        assert_eq!(game.combat_target_of(npc_a), None);
+        assert_eq!(game.combat_target_of(npc_b), None);
+
+        // 2. Direct attacker targeting npc_a: npc_a must defend itself even if LOS callback
+        // returns false, while occluded ally npc_b stays out of combat until LOS opens.
+        game.start_combat(foe, npc_a);
+        sync_actor_packages_with_los(&mut game, &mut state, |_, _| false);
+        assert_eq!(game.combat_target_of(npc_a), Some(foe));
+        assert_eq!(game.combat_target_of(npc_b), None);
+
+        // 3. Once LOS clears between npc_b and ally npc_a (even if foe is still obscured),
+        // npc_b assists the visible ally.
+        sync_actor_packages_with_los(&mut game, &mut state, |from, to| {
+            (from[0] - to[0]).abs() <= 200.0
+        });
+        assert_eq!(game.combat_target_of(npc_b), Some(foe));
+
+        // 4. Fresh clear-LOS encounter: hostile foe acquires closest visible target.
+        let mut game2 = fnv_game::Game::new(
+            &data,
+            fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
+            fnv_game::GameConfig::default(),
+        );
+        game2.new_game();
+        sync_actor_packages_with_los(&mut game2, &mut state, |_, _| true);
+        assert_eq!(game2.combat_target_of(foe), Some(npc_b));
+    }
+
+    #[test]
+    fn tes4_find_actor_object_id_selects_nearest_living_target_and_advances_on_death() {
+        use fnv_game::package::{Location, LocationKind, PackageDef, PackageType, Target, TargetKind};
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let schema = fnv_esm::Schema::load_dir(root.join("schemas/oblivion")).unwrap();
+        let table = fnv_script::FunctionTable::builtin().unwrap();
+        let functions: serde_json::Value =
+            serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+
+        let sub = |sig: &[u8; 4], data: &[u8]| {
+            let mut v = Vec::with_capacity(6 + data.len());
+            v.extend_from_slice(sig);
+            v.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            v.extend_from_slice(data);
+            v
+        };
+        let rec = |sig: &[u8; 4], id: u32, flags: u32, body: &[u8]| {
+            let mut v = Vec::with_capacity(20 + body.len());
+            v.extend_from_slice(sig);
+            v.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            v.extend_from_slice(&flags.to_le_bytes());
+            v.extend_from_slice(&id.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        let grup = |label: [u8; 4], gtype: u32, body: &[u8]| {
+            let mut v = Vec::with_capacity(20 + body.len());
+            v.extend_from_slice(b"GRUP");
+            v.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+            v.extend_from_slice(&label);
+            v.extend_from_slice(&gtype.to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(body);
+            v
+        };
+        let pos_data = |pos: [f32; 3]| {
+            let mut d = [0u8; 24];
+            for (i, v) in pos.iter().enumerate() {
+                d[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d
+        };
+
+        let cell_a = FormId(0x2100);
+        let cell_b = FormId(0x2101);
+        let base_hunter = FormId(0x1120);
+        let base_prey = FormId(0x1121);
+        let base_other = FormId(0x1122);
+        let hunter = FormId(0x3110);
+        let prey_near = FormId(0x3130);
+        let prey_far = FormId(0x3131);
+        let prey_disabled = FormId(0x3132);
+        let prey_other_cell = FormId(0x3133);
+        let wrong_base = FormId(0x3134);
+        let pkg_id = FormId(0x4140);
+
+        let mut hed = Vec::new();
+        hed.extend_from_slice(&0.8f32.to_le_bytes());
+        hed.extend_from_slice(&12u32.to_le_bytes());
+        hed.extend_from_slice(&0x9000u32.to_le_bytes());
+        let mut bytes = rec(b"TES4", 0, 0, &sub(b"HEDR", &hed));
+        bytes.extend(grup(
+            *b"NPC_",
+            0,
+            &rec(b"NPC_", base_hunter.0, 0, &sub(b"EDID", b"SynthHunter\0")),
+        ));
+        let creas = [
+            rec(b"CREA", base_prey.0, 0, &sub(b"EDID", b"SynthPrey\0")),
+            rec(b"CREA", base_other.0, 0, &sub(b"EDID", b"SynthOtherCrea\0")),
+        ]
+        .concat();
+        bytes.extend(grup(*b"CREA", 0, &creas));
+
+        let mut refs_a = Vec::new();
+        for (sig, id, base, pos, disabled) in [
+            (b"ACHR", hunter, base_hunter, [0.0, 0.0, 0.0], false),
+            (b"ACRE", prey_near, base_prey, [500.0, 0.0, 0.0], false),
+            (b"ACRE", prey_far, base_prey, [1200.0, 0.0, 0.0], false),
+            (b"ACRE", prey_disabled, base_prey, [100.0, 0.0, 0.0], true),
+            (b"ACRE", wrong_base, base_other, [60.0, 0.0, 0.0], false),
+        ] {
+            let flags = if disabled { 0x0000_0800 } else { 0 };
+            refs_a.extend(rec(
+                sig,
+                id.0,
+                flags,
+                &[sub(b"NAME", &base.0.to_le_bytes()), sub(b"DATA", &pos_data(pos))].concat(),
+            ));
+        }
+        let mut cell_a_rec = rec(b"CELL", cell_a.0, 0, &sub(b"EDID", b"SynthHuntCellA\0"));
+        cell_a_rec.extend(grup(
+            cell_a.0.to_le_bytes(),
+            6,
+            &grup(cell_a.0.to_le_bytes(), 8, &refs_a),
+        ));
+
+        let refs_b = rec(
+            b"ACRE",
+            prey_other_cell.0,
+            0,
+            &[
+                sub(b"NAME", &base_prey.0.to_le_bytes()),
+                sub(b"DATA", &pos_data([50.0, 0.0, 0.0])),
+            ]
+            .concat(),
+        );
+        let mut cell_b_rec = rec(b"CELL", cell_b.0, 0, &sub(b"EDID", b"SynthHuntCellB\0"));
+        cell_b_rec.extend(grup(
+            cell_b.0.to_le_bytes(),
+            6,
+            &grup(cell_b.0.to_le_bytes(), 8, &refs_b),
+        ));
+        bytes.extend(grup(*b"CELL", 0, &[cell_a_rec, cell_b_rec].concat()));
+
+        let plugins = [fnv_esm::Plugin::parse(&bytes, "SynthFind.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let forms = fnv_sim::FormStore::build(&lo, &schema);
+        let refs = fnv_sim::RefTable::build(&lo, &schema);
+        let mut data = fnv_game::GameData::build(&lo, &schema, table, &functions, &refs);
+        nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(
+            &data,
+            fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
+            fnv_game::GameConfig::default(),
+        );
+        game.new_game();
+
+        let def = PackageDef {
+            ty: PackageType::Find,
+            flags: fnv_game::package::flags::ALWAYS_RUN,
+            location: None,
+            target: Some(Target {
+                kind: TargetKind::ObjectId(Some(base_prey)),
+                count_distance: 10,
+            }),
+            ..Default::default()
+        };
+
+        // 1. Selects nearest living, present matching CREA in current cell; skips disabled,
+        // other-cell, and wrong-base actors.
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
+            Some(prey_near)
+        );
+
+        // 2. After killing nearest target, advances cleanly to the next living target.
+        game.extra.entry(prey_near).or_default().dead = true;
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
+            Some(prey_far)
+        );
+
+        // 3. Respects authored LocationKind::InCell override.
+        let in_cell_b = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::InCell(Some(cell_b)),
+                radius: 0,
+            }),
+            ..def.clone()
+        };
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &in_cell_b),
+            Some(prey_other_cell)
+        );
+
+        // 4. Returns None once all matching actors in the cell are dead.
+        game.extra.entry(prey_far).or_default().dead = true;
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
+            None
+        );
+
+        // 5. Non-Oblivion game returns None (zero sibling-game impact).
+        drop(game);
+        data.header_format = fnv_esm::raw::HeaderFormat::Fallout;
+        let fnv_game = fnv_game::Game::new(
+            &data,
+            fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
+            fnv_game::GameConfig::default(),
+        );
+        assert_eq!(
+            resolve_tes4_find_actor_target(&fnv_game, &fnv_game.world, hunter, cell_a.0, [0.0; 3], &def),
+            None
+        );
+
+        // 6. Arriving at a living Find actor target without MUST_COMPLETE must not prematurely
+        // emit pending_completed_packages.
+        let mut state = OblivionAiSystemState::default();
+        state.player_cell_id = cell_a.0;
+        state.package_actor_targets.insert(prey_far);
+        state.npcs.insert(
+            hunter,
+            OblivionNpcAiState {
+                form_id: hunter,
+                cell_id: cell_a.0,
+                pos: [1200.0, 0.0, 0.0],
+                current_package: Some(OblivionPackageType::Find),
+                authoritative_package_id: Some(pkg_id),
+                package_target_ref: Some(prey_far),
+                package_target_cell: Some(cell_a.0),
+                package_target_pos: Some([1200.0, 0.0, 0.0]),
+                package_flags: fnv_game::package::flags::ALWAYS_RUN,
+                path_waypoints: vec![[1200.0, 0.0, 0.0]],
+                waypoint_idx: 0,
+                ..Default::default()
+            },
+        );
+        step_scripted_ai(&mut state, 0.1, |_| (false, false));
+        let out = consume_pending_ai_outputs(&mut state);
+        assert!(
+            out.completed_packages.is_empty(),
+            "non-MUST_COMPLETE Find targeting a living actor must not prematurely complete"
+        );
     }
 }

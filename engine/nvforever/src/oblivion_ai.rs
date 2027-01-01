@@ -84,8 +84,12 @@ fn reconcile_npc_package_from_game(
 ) {
     if let Some(extra) = rt.game.extra.get(&fid) {
         if let Some(pid) = extra.current_package {
-            if !only_if_changed || entry.authoritative_package_id != Some(pid)
-                || entry.current_package == Some(OblivionPackageType::UseItemAt)
+            if !only_if_changed
+                || entry.authoritative_package_id != Some(pid)
+                || matches!(
+                    entry.current_package,
+                    Some(OblivionPackageType::UseItemAt | OblivionPackageType::Find)
+                )
             {
                 if let Some(def) = rt.game.package_def(&pid) {
                     let mapped = map_package_type(def.ty);
@@ -178,7 +182,11 @@ fn resolve_package_target(
 ) -> ResolvedPackageTarget {
     use fnv_game::package::LocationKind;
     let world = sim.map_or(&rt.game.world, |s| &s.world);
-    let target_ref = rt.game.package_interaction_target_in(world, actor_id, def);
+    let target_ref = rt.game.package_interaction_target_in(world, actor_id, def).or_else(|| {
+        nvf_oblivion::ai::resolve_tes4_find_actor_target(
+            &rt.game, world, actor_id, actor_cell, actor_pos, def,
+        )
+    });
     let (loc_ref, loc_cell, loc_pos_override) = match def.location.as_ref().map(|l| l.kind) {
         Some(LocationKind::NearReference(Some(r))) => (Some(r), None, None),
         Some(LocationKind::InCell(Some(c))) => (None, Some(c.0), None),
@@ -556,12 +564,15 @@ fn tick_oblivion_ai(
         }
     }
 
+    state.player_controls_disabled = false;
     if let (Some(rt), Some(sim_mut)) = (
         script.as_deref_mut().and_then(|s| s.rt.as_mut()),
         sim.as_deref_mut(),
     ) {
         let changed = nvf_play::script::with_world(rt, sim_mut, |rt| {
             state.player_bounty = rt.game.oblivion_scripts.crime_gold;
+            state.player_controls_disabled =
+                rt.game.controls_locked().iter().any(|&locked| locked);
             nvf_oblivion::ai::sync_linked_pathpoints_with_world_grids(
                 &rt.game,
                 &mut state,
@@ -864,7 +875,9 @@ fn tick_oblivion_ai(
                     sync_loaded_actor_profile(&rt.game, entry, base, guard);
                 }
             }
-            sync_actor_packages(&mut rt.game, &mut state);
+            sync_actor_packages_with_los(&mut rt.game, &mut state, |from, to| {
+                npc_combat_has_clear_los(phys.as_deref_mut(), from, to)
+            });
             suppress_non_resisting_guard_combat(&mut state);
             // Re-evaluate scheduled AI packages across integer hour boundaries (e.g.
             // 18:00 -> 01:00 Sleep packages) so clock ticks and GameHour jumps take effect.
@@ -2077,6 +2090,25 @@ pub(crate) fn ally_has_clear_assist_los(
     actor_has_clear_los(phys, victim_pos, ally_pos)
 }
 
+/// Checks unobstructed eye-level LOS between two NPCs before NPC-vs-NPC combat acquisition
+/// or ally assist so actors behind solid dungeon rock, floors, or closed doors do not
+/// omni-aggro. When `phys` is loaded, uses the 3D static geometry raycast directly so open
+/// outdoor elevation differences still engage; headless callers without physics fall back to
+/// [`ally_has_clear_assist_los`].
+pub(crate) fn npc_combat_has_clear_los(
+    phys: Option<&mut PhysState>,
+    from_pos: [f32; 3],
+    to_pos: [f32; 3],
+) -> bool {
+    if !(from_pos.iter().all(|v| v.is_finite()) && to_pos.iter().all(|v| v.is_finite())) {
+        return false;
+    }
+    match phys {
+        Some(p) => actor_has_clear_los(Some(p), from_pos, to_pos),
+        None => ally_has_clear_assist_los(None, from_pos, to_pos),
+    }
+}
+
 fn actor_has_clear_los(
     phys: Option<&mut PhysState>,
     victim_pos: [f32; 3],
@@ -2112,6 +2144,9 @@ mod b127_assist_los_tests {
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [100.0, 0.0, 320.0]));
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0]));
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0]));
+        assert!(npc_combat_has_clear_los(None, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]));
+        assert!(!npc_combat_has_clear_los(None, [0.0, 0.0, 0.0], [1100.0, 0.0, -350.0]));
+        assert!(!npc_combat_has_clear_los(None, [f32::NAN, 0.0, 0.0], [100.0, 0.0, 0.0]));
     }
 
     #[test]

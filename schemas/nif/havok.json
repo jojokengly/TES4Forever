@@ -136,7 +136,7 @@
       ]
     },
     "hkpMoppCode1001": {
-      "note": "Legacy NetImmerse 10.0.1.0 MOPP code layout where data_size includes the 16-byte offset vec4 (observed: 2006 GOG GOTY Oblivion - Meshes.bsa, single ungrdltraphingedoor.nif mesh) [hypothesis].",
+      "note": "Legacy NetImmerse 10.0.1.0..=10.0.1.2 MOPP code layout where data_size includes the 16-byte offset vec4 (observed: 2006 GOG GOTY Oblivion - Meshes.bsa 10.0.1.0 and 10.0.1.2 Havok meshes).",
       "fields": [
         {"name": "data_size", "type": "u32"},
         {"name": "offset", "type": "vec4"},
@@ -379,9 +379,9 @@
       "note": "nif.xml <niobject name=\"bhkWorldObject\">.",
       "fields": [
         {"name": "shape", "type": "ref"},
-        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.2"},
         {"name": "havok_filter", "type": "HavokFilter"},
-        {"name": "world_object_info", "type": "bhkWorldObjectCInfo", "since": "10.0.1.2"}
+        {"name": "world_object_info", "type": "bhkWorldObjectCInfo", "since": "10.1.0.101"}
       ]
     },
     "bhkPhantom": {"abstract": true, "inherit": "bhkWorldObject", "note": "nif.xml <niobject name=\"bhkPhantom\">."},
@@ -399,15 +399,15 @@
       "inherit": "bhkWorldObject",
       "note": "nif.xml <niobject name=\"bhkEntity\">.",
       "fields": [
-        {"name": "entity_info", "type": "bhkEntityCInfo", "since": "10.0.1.2"}
+        {"name": "entity_info", "type": "bhkEntityCInfo", "since": "10.1.0.101"}
       ]
     },
     "bhkRigidBody": {
       "inherit": "bhkEntity",
       "note": "nif.xml <niobject name=\"bhkRigidBody\">; the 550/660 body info applies to every bs_version in this corpus.",
       "fields": [
-        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo1001", "until": "10.0.1.0"},
-        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo550_660", "since": "10.0.1.2"},
+        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo1001", "until": "10.0.1.2"},
+        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo550_660", "since": "10.1.0.101"},
         {"name": "num_constraints", "type": "u32"},
         {"name": "constraints", "type": "ref", "length": "num_constraints"},
         {"name": "body_flags", "type": "u32"}
@@ -659,11 +659,11 @@
       "inherit": "bhkBvTreeShape",
       "note": "nif.xml <niobject name=\"bhkMoppBvTreeShape\">.",
       "fields": [
-        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.2"},
         {"name": "unused_01", "type": "bytes", "length": 12},
-        {"name": "scale", "type": "f32", "since": "10.0.1.2"},
-        {"name": "mopp_code", "type": "hkpMoppCode1001", "until": "10.0.1.0"},
-        {"name": "mopp_code", "type": "hkpMoppCode", "since": "10.0.1.2"}
+        {"name": "scale", "type": "f32", "since": "10.1.0.101"},
+        {"name": "mopp_code", "type": "hkpMoppCode1001", "until": "10.0.1.2"},
+        {"name": "mopp_code", "type": "hkpMoppCode", "since": "10.1.0.101"}
       ]
     },
     "bhkShapeCollection": {"abstract": true, "inherit": "bhkShape", "note": "nif.xml <niobject name=\"bhkShapeCollection\">."},

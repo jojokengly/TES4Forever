@@ -572,18 +572,58 @@ pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
     missing_texture_twin(&path, &exists).unwrap_or(path)
 }
 
-/// Resolve missing-file normal-map suffix aliases for TES4 (`_dark_n.dds` -> `_n.dds`)
-/// when the requested file does not exist in the load order's archives/data.
+/// Resolve missing-file suffix aliases for TES4 (`_dark_n.dds` -> `_n.dds`, and unnumbered
+/// `<stem>.dds` / `<stem>_n.dds` -> `<stem>01.dds` / `<stem>01_n.dds`) strictly when the
+/// requested file does not exist in the load order's archives/data.
 fn oblivion_texture_alias(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
     if exists(path) {
         return None;
     }
-    let suffix = "_dark_n.dds";
-    let split = path.len().checked_sub(suffix.len())?;
-    if path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(suffix) {
-        let base = format!("{}_n.dds", &path[..split]);
-        if exists(&base) {
-            return Some(base);
+    let dark_suffix = "_dark_n.dds";
+    if let Some(split) = path.len().checked_sub(dark_suffix.len()) {
+        if path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(dark_suffix) {
+            let base = format!("{}_n.dds", &path[..split]);
+            if exists(&base) {
+                return Some(base);
+            }
+        }
+    }
+    let normal_suffix = "_n.dds";
+    if let Some(split) = path.len().checked_sub(normal_suffix.len()) {
+        if path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(normal_suffix) {
+            let stem = &path[..split];
+            let file = stem.rsplit(['\\', '/']).next().unwrap_or(stem);
+            if !file.is_empty()
+                && !file.bytes().last().is_some_and(|b| b.is_ascii_digit() || b == b'_')
+            {
+                let numbered = format!("{stem}01_n.dds");
+                if exists(&numbered) {
+                    return Some(numbered);
+                }
+            }
+            return None;
+        }
+    }
+    let dds_suffix = ".dds";
+    if let Some(split) = path.len().checked_sub(dds_suffix.len()) {
+        if path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(dds_suffix) {
+            let stem = &path[..split];
+            let file = stem.rsplit(['\\', '/']).next().unwrap_or(stem);
+            let has_map_suffix = file.len() >= 2
+                && file.is_char_boundary(file.len() - 2)
+                && matches!(
+                    file[file.len() - 2..].to_ascii_lowercase().as_str(),
+                    "_n" | "_g" | "_e" | "_p" | "_m" | "_d" | "_s"
+                );
+            if !file.is_empty()
+                && !has_map_suffix
+                && !file.bytes().last().is_some_and(|b| b.is_ascii_digit() || b == b'_')
+            {
+                let numbered = format!("{stem}01.dds");
+                if exists(&numbered) {
+                    return Some(numbered);
+                }
+            }
         }
     }
     None
@@ -4806,7 +4846,14 @@ mod kept_level_tests {
 
     #[test]
     fn oblivion_texture_aliases_resolve_only_when_missing() {
-        let real = [r"textures\landscape\sample_n.dds", r"textures\landscape\café_n.dds"];
+        let real = [
+            r"textures\landscape\sample_n.dds",
+            r"textures\landscape\café_n.dds",
+            r"textures\architecture\samplewall01.dds",
+            r"textures\architecture\samplewall01_n.dds",
+            r"textures\architecture\samplewall0201.dds",
+            r"textures\architecture\samplewall_g01.dds",
+        ];
         assert_eq!(
             oblivion_texture_alias(r"textures\landscape\sample_dark_n.dds", |p| real.contains(&p)).as_deref(),
             Some(r"textures\landscape\sample_n.dds")
@@ -4814,6 +4861,28 @@ mod kept_level_tests {
         assert_eq!(
             oblivion_texture_alias(r"textures\landscape\café_dark_n.dds", |p| real.contains(&p)).as_deref(),
             Some(r"textures\landscape\café_n.dds")
+        );
+        // Generic unnumbered diffuse and matching normal-map fallback when exact file is absent.
+        assert_eq!(
+            oblivion_texture_alias(r"textures\architecture\samplewall.dds", |p| real.contains(&p)).as_deref(),
+            Some(r"textures\architecture\samplewall01.dds")
+        );
+        assert_eq!(
+            oblivion_texture_alias(r"textures\architecture\samplewall_n.dds", |p| real.contains(&p)).as_deref(),
+            Some(r"textures\architecture\samplewall01_n.dds")
+        );
+        // Negative controls: exact override wins; digit-ending stems and other map suffixes are not rewritten.
+        assert_eq!(
+            oblivion_texture_alias(r"textures\architecture\samplewall.dds", |_| true),
+            None
+        );
+        assert_eq!(
+            oblivion_texture_alias(r"textures\architecture\samplewall02.dds", |p| real.contains(&p)),
+            None
+        );
+        assert_eq!(
+            oblivion_texture_alias(r"textures\architecture\samplewall_g.dds", |p| real.contains(&p)),
+            None
         );
         // Non-ASCII path whose `len - suffix.len()` byte offset falls inside a multibyte UTF-8
         // character must return None cleanly without panicking.

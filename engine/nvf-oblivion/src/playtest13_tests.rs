@@ -182,14 +182,16 @@ fn t264_a1_dialogue_package_and_walk_up_greet_arrives_without_softlock() {
         "speaker should have walked within greeting reach, got dist={dist:.1}"
     );
 
-    // Fallback: if the speaker cannot physically close the gap in the same cell, the 6s
-    // timeout still delivers `walk_up_arrivals` so `DisablePlayerControls` never deadlocks.
+    // Fallback: if the speaker cannot physically close the gap in the same cell while
+    // `DisablePlayerControls` holds input, the 6s timeout still delivers `walk_up_arrivals`
+    // so scripted cutscenes never deadlock.
     let mut stuck_state = OblivionAiSystemState::default();
     stuck_state.player_pos = [0.0, 0.0, 0.0];
     stuck_state.player_cell_id = cell;
+    stuck_state.player_controls_disabled = true;
     npc.pos = [5000.0, 0.0, 0.0];
     npc.walk_up_greet_elapsed = 0.0;
-    stuck_state.npcs.insert(speaker, npc);
+    stuck_state.npcs.insert(speaker, npc.clone());
 
     let mut timed_out_arrival = false;
     for _ in 0..130 {
@@ -202,7 +204,42 @@ fn t264_a1_dialogue_package_and_walk_up_greet_arrives_without_softlock() {
     }
     assert!(
         timed_out_arrival,
-        "same-cell walk-up greet must fail-safe arrive after 6s instead of holding controls forever"
+        "same-cell walk-up greet must fail-safe arrive after 6s when player controls are disabled"
+    );
+
+    // Negative control: when player controls are NOT disabled, a distant same-cell speaker
+    // must walk into reach rather than firing conversation remotely from across a dungeon.
+    let mut free_state = OblivionAiSystemState::default();
+    free_state.player_pos = [0.0, 0.0, 0.0];
+    free_state.player_cell_id = cell;
+    free_state.player_controls_disabled = false;
+    npc.pos = [2200.0, 0.0, 0.0];
+    npc.walk_up_greet_elapsed = 0.0;
+    free_state.npcs.insert(speaker, npc);
+
+    for _ in 0..140 {
+        // 7.0s > 6.0s fallback timeout; speaker covers ~1120u so still > 1000u away.
+        step_scripted_ai(&mut free_state, 0.05, |_| (false, false));
+        let out = consume_pending_ai_outputs(&mut free_state);
+        assert!(
+            out.walk_up_arrivals.is_empty(),
+            "free-roam StartConversation speaker must not fire remotely before entering 300u reach"
+        );
+    }
+    let mut walked_arrival = false;
+    for _ in 0..200 {
+        step_scripted_ai(&mut free_state, 0.05, |_| (false, false));
+        let out = consume_pending_ai_outputs(&mut free_state);
+        if out.walk_up_arrivals.contains(&speaker) {
+            walked_arrival = true;
+            break;
+        }
+    }
+    assert!(walked_arrival, "free-roam speaker must still arrive once within 300u reach");
+    let final_dist = free_state.npcs[&speaker].pos[0].hypot(free_state.npcs[&speaker].pos[1]);
+    assert!(
+        final_dist <= 305.0,
+        "free-roam speaker must fire within 300u reach, got dist={final_dist:.1}"
     );
 }
 

@@ -600,3 +600,74 @@ fn oblivion_10_0_1_0_bhk_rigid_body_t_round_trips_and_rejects_bad_count() {
     let err = NifFile::parse(&bad, Some(&s)).expect_err("reject implausible constraint count").to_string();
     assert!(err.contains("implausible element count"), "unexpected error: {err}");
 }
+
+#[test]
+fn oblivion_10_0_1_2_bhk_mopp_and_rigid_body_round_trip_and_reject_bad_count() {
+    let s = schema();
+    let build = |layer: u32, num_constraints: u32| {
+        let mut mopp = W::default();
+        mopp.i32(-1); // shape ref
+        mopp.u32(0); // bhkMoppBvTreeShape.legacy_unused (<= 10.0.1.2)
+        mopp.u32(0).u32(0).u32(0); // unused_01 (12 bytes)
+        mopp.u32(20); // hkpMoppCode1001.data_size (16-byte origin+scale + 4 MOPP bytes)
+        mopp.f(&[-1.5, -2.5, -3.5]); // origin
+        mopp.f(&[128.0]); // scale
+        mopp.u8(0x11).u8(0x22).u8(0x33).u8(0x44); // mopp_data
+
+        let mut rb = W::default();
+        rb.i32(0); // shape -> block 0 (bhkMoppBvTreeShape)
+        rb.u32(0); // bhkWorldObject.legacy_unused (<= 10.0.1.2)
+        rb.u32(layer); // havok_filter
+        rb.u32(0).u32(0).u32(0); // property
+        rb.u32(0).u32(0x8000_0000); // legacy_pad_1
+        rb.u8(1).u8(0).u16(0xFFFF); // collision_response, unused_03, delay
+        rb.u32(0); // unused_04
+        rb.f(&[0.0, 0.0, 0.0, 0.0]); // translation
+        rb.f(&[0.0, 0.0, 0.0, 1.0]); // rotation
+        rb.f(&[0.0; 4]); // linear_velocity
+        rb.f(&[0.0; 4]); // angular_velocity
+        rb.f(&[0.0; 12]); // inertia_tensor
+        rb.f(&[0.0; 4]); // center
+        rb.f(&[0.0, 0.1, 0.05, 0.3, 0.3]); // mass=0 (static), damping, friction, restitution
+        rb.u8(7).u8(1).u8(1).u8(1); // motion_system=fixed, deactivator, solver, quality
+        rb.u32(0).u32(0).u32(0); // unused_05 (12 bytes)
+        rb.u32(num_constraints);
+        rb.u32(0); // body_flags
+        assert_eq!(rb.0.len(), 212);
+
+        let mut co = W::default();
+        co.i32(-1).u16(1).i32(1); // target, flags, body -> block 1
+        assert_eq!(co.0.len(), 10);
+
+        let mut f = W::default();
+        f.0.extend_from_slice(b"NetImmerse File Format, Version 10.0.1.2\n");
+        f.u32(0x0A00_0102).u32(3); // version, num_blocks=3 (no user_version in 10.0.1.2)
+        f.u32(3).export("tester").export("e1").export("e2"); // BSHeader (bs_version=3)
+        f.u16(3)
+            .sized("bhkMoppBvTreeShape")
+            .sized("bhkRigidBody")
+            .sized("bhkCollisionObject");
+        f.u16(0).u16(1).u16(2).u32(0); // block_type_indices, num_groups=0
+        f.0.extend_from_slice(&mopp.0);
+        f.0.extend_from_slice(&rb.0);
+        f.0.extend_from_slice(&co.0);
+        f.u32(1).i32(2); // roots
+        f.0
+    };
+
+    let bytes = build(1, 0);
+    let parsed = NifFile::parse(&bytes, Some(&s)).expect("parse 10.0.1.2 Havok NIF");
+    for i in 0..3 {
+        assert_eq!(parsed.reencode_block(&s, &bytes, i), Ok(true), "block {i}");
+    }
+    let mopp = parsed.decode_block(&s, &bytes, 0).expect("decode bhkMoppBvTreeShape");
+    let code = mopp.strukt("mopp_code").expect("mopp_code");
+    assert_eq!(code.int("data_size"), Some(20));
+    let rb = parsed.decode_block(&s, &bytes, 1).expect("decode bhkRigidBody");
+    assert_eq!(rb.strukt("havok_filter").and_then(|hf| hf.int("layer")), Some(1));
+    assert_eq!(rb.strukt("rigid_body_info").and_then(|ri| ri.int("motion_system")), Some(7));
+
+    let bad = build(1, 0x6567_6E61);
+    let err = NifFile::parse(&bad, Some(&s)).expect_err("reject implausible 10.0.1.2 constraint count").to_string();
+    assert!(err.contains("implausible element count"), "unexpected error: {err}");
+}
