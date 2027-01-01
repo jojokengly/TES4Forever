@@ -1734,6 +1734,19 @@ fn step_probe_world(world: &mut World) {
                 "door_collision" => 180,
                 "schedule" => 150,
                 "persuade" => 18,
+                "portrait"
+                    if world
+                        .get_resource::<nvf_play::script::ScriptState>()
+                        .and_then(|s| s.rt.as_ref())
+                        .is_none_or(|rt| {
+                            rt.game
+                                .dialogue
+                                .as_ref()
+                                .is_none_or(|d| d.choices.is_empty())
+                        }) =>
+                {
+                    90
+                }
                 "greeting" | "portrait" => 30,
                 "travel" => 60,
                 "level" => 24,

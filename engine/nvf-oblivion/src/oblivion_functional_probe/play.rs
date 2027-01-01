@@ -541,6 +541,7 @@ fn should_toggle_sneak(id: &str, stage: StepStage, ticks: u16, sneaking: bool) -
 
 pub(super) fn sneak_keys(
     r: Option<Res<ProbeRunner>>,
+    player_control: Option<Res<nvf_play::control::PlayerControl>>,
     controls: Option<Res<nvf_play::player::Controls>>,
     bindings: Option<Res<nvf_play::bindings::Bindings>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -558,7 +559,10 @@ pub(super) fn sneak_keys(
         .get(r.cursor)
         .map(|s| s.id.as_str())
         .unwrap_or("");
-    let sneaking = controls.is_some_and(|c| c.sneaking);
+    let sneaking = player_control
+        .as_deref()
+        .map(|c| c.sneak)
+        .unwrap_or_else(|| controls.is_some_and(|c| c.sneaking));
     if should_toggle_sneak(id, r.stage, r.ticks, sneaking) {
         let sneak_key = bindings
             .as_deref()

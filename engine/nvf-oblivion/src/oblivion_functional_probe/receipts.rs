@@ -35,6 +35,20 @@ pub(super) struct Sample {
     pub(super) feet: Option<[f32; 3]>,
 }
 
+/// Exact monotonic game-hours computed from the Gregorian calendar `(year, month, day, hour)`
+/// using `fnv_sim::clock::days_in_month`, avoiding midnight/day-rollover jumps when `days_passed`
+/// and `hour` advance independently.
+fn monotonic_calendar_hours(c: fnv_sim::clock::Calendar) -> f64 {
+    let year = c.year.floor() as i64;
+    let month = (c.month.floor() as i64).clamp(0, 11);
+    let day = c.day.floor() as i64;
+    let mut days = year * 365 + (day - 1);
+    for m in 0..month {
+        days += fnv_sim::clock::days_in_month(year, m);
+    }
+    days as f64 * 24.0 + f64::from(c.hour)
+}
+
 impl Sample {
     pub(super) fn read(world: &mut World) -> Self {
         let mut s = Self {
@@ -55,11 +69,7 @@ impl Sample {
             s.reverb = world
                 .get_resource::<nvf_play::reverb::RoomReverb>()
                 .map(|r| r.changes);
-            s.hours = sim
-                .world
-                .calendar()
-                .ok()
-                .map(|c| f64::from(c.days_passed) * 24.);
+            s.hours = sim.world.calendar().ok().map(monotonic_calendar_hours);
             if let Some(inv) = sim
                 .world
                 .peek(FormId::PLAYER_REF)
@@ -297,8 +307,16 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
         put!("grounded", c.grounded);
         put!("swimming", c.swimming);
     }
-    if let Some(c) = world.get_resource::<nvf_play::player::Controls>() {
-        put!("sneaking", c.sneaking);
+    let sneaking = world
+        .get_resource::<nvf_play::control::PlayerControl>()
+        .map(|c| c.sneak)
+        .or_else(|| {
+            world
+                .get_resource::<nvf_play::player::Controls>()
+                .map(|c| c.sneaking)
+        });
+    if let Some(sneaking) = sneaking {
+        put!("sneaking", sneaking);
     }
     if id == "goodsprings" {
         return;
@@ -1094,4 +1112,59 @@ fn repair_enchanted_emits_zero_delta_when_conditions_unchanged() {
     let mut out = Map::new();
     before.deltas(&after, "repair_enchanted", &mut out);
     assert_eq!(out["condition_delta"], 0.);
+}
+
+#[test]
+fn w8_monotonic_calendar_hours_handles_midnight_month_and_year_rollovers() {
+    use fnv_sim::clock::Calendar;
+    let before_midnight = Calendar {
+        year: 433.0,
+        month: 7.0,
+        day: 27.0,
+        hour: 23.5,
+        days_passed: 1.0,
+    };
+    let after_midnight = Calendar {
+        year: 433.0,
+        month: 7.0,
+        day: 28.0,
+        hour: 0.5,
+        days_passed: 2.0,
+    };
+    let delta = monotonic_calendar_hours(after_midnight) - monotonic_calendar_hours(before_midnight);
+    assert!((delta - 1.0).abs() < 1e-6, "1h wait across midnight got {delta}");
+
+    // Month rollover (Feb 28 23:00 -> Mar 1 00:00).
+    let feb28 = Calendar {
+        year: 433.0,
+        month: 1.0,
+        day: 28.0,
+        hour: 23.0,
+        days_passed: 10.0,
+    };
+    let mar1 = Calendar {
+        year: 433.0,
+        month: 2.0,
+        day: 1.0,
+        hour: 0.0,
+        days_passed: 11.0,
+    };
+    assert!((monotonic_calendar_hours(mar1) - monotonic_calendar_hours(feb28) - 1.0).abs() < 1e-6);
+
+    // Year rollover (Dec 31 23:00 -> Jan 1 00:00).
+    let dec31 = Calendar {
+        year: 433.0,
+        month: 11.0,
+        day: 31.0,
+        hour: 23.0,
+        days_passed: 50.0,
+    };
+    let jan1 = Calendar {
+        year: 434.0,
+        month: 0.0,
+        day: 1.0,
+        hour: 0.0,
+        days_passed: 51.0,
+    };
+    assert!((monotonic_calendar_hours(jan1) - monotonic_calendar_hours(dec31) - 1.0).abs() < 1e-6);
 }

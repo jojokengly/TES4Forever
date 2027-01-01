@@ -290,7 +290,10 @@ impl Survey {
             }
         }
         if matches!(id, "closed" | "opened" | "door_collision") {
-            if tick == 1 {
+            let allow_fresh_retry = id == "closed"
+                && self.paired_state == PairedDoorState::Fresh
+                && (1..=12).contains(&tick);
+            if tick == 1 || allow_fresh_retry {
                 let space_id = world
                     .get_resource::<nvf_play::Location>()
                     .map(|l| l.interior.unwrap_or(l.world));
@@ -338,8 +341,8 @@ impl Survey {
                                 }
                             }
                             self.door = Some(d);
-                        } else {
-                            // Failed initial selection (no candidate door or missing Location):
+                        } else if id != "closed" || tick >= 12 {
+                            // Failed initial selection after cell settle window:
                             // invalidate immediately so paired follow-up steps cannot pair with
                             // a late-streaming door or drive forward traversal without a subject.
                             self.paired_state = PairedDoorState::Invalidated;
@@ -351,7 +354,7 @@ impl Survey {
                 self.revalidate_active_door(world);
             }
             if let Some(d) = &self.door {
-                if tick == 1 || (id == "closed" && self.closed != Some(true) && tick == 2) {
+                if self.closed.is_none() || (id == "closed" && self.closed != Some(true)) {
                     self.closed = Some(!d.open(world) && d.blocked(world));
                 }
                 if tick == 70 {

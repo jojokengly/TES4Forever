@@ -39,7 +39,7 @@ fn collect_probe_known_spells(script: Option<&nvf_play::script::ScriptState>) ->
     ids
 }
 
-/// Select a playable spell in `school` generically by `(10..=60)` cost and lowest cost.
+/// Select a playable spell in `school` generically by lowest positive cost.
 /// In zero-bypass mode (`allow_unknown == false`), strictly filters to spells in `known`
 /// so an unknown spell is never assigned to `active_spell`; only diagnostic mode
 /// (`allow_unknown == true`) falls back to an unknown school spell.
@@ -53,7 +53,7 @@ fn select_probe_spell<'a>(
         if !allow_unknown && !known.contains(&s.form_id) {
             return false;
         }
-        (10..=60).contains(&s.cost)
+        s.cost > 0
             && s.spell_type == fnv_game::oblivion_magic::SpellType::Spell
             && s.effects
                 .first()
@@ -208,6 +208,49 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 }
             },
         );
+        // In default zero-bypass mode, equip any bow and ammo the player ALREADY owns in
+        // inventory (never injecting or granting items) via the real `GameWorld::equip` consumer.
+        let lo = world
+            .get_resource::<nvf_play::PlayWorld>()
+            .map(|pw| pw.0.lo);
+        super::interactions::live(world, |g| {
+            let player = FormId::PLAYER_REF;
+            let owned: Vec<(FormId, bool)> = g
+                .world
+                .peek(player)
+                .and_then(|r| r.inventory.as_ref())
+                .map(|inv| {
+                    inv.groups()
+                        .filter(|(_, _, c)| *c > 0)
+                        .map(|(k, ex, _)| (k, ex.equipped))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_bow = |k: FormId| {
+                lo.is_some_and(|lo| {
+                    matches!(
+                        crate::oblivion_combat::decode_tes4_weapon(lo, k),
+                        Some((fnv_combat::oblivion::OblivionWeaponKind::Bow, ..))
+                    )
+                })
+            };
+            if !owned.iter().any(|(k, eq)| *eq && is_bow(*k)) {
+                if let Some((bow, _)) = owned.iter().find(|(k, _)| is_bow(*k)) {
+                    let _ = g.world.equip(player, *bow);
+                }
+            }
+            if !owned
+                .iter()
+                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"AMMO"))
+            {
+                if let Some((ammo, _)) = owned
+                    .iter()
+                    .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"AMMO"))
+                {
+                    let _ = g.world.equip(player, *ammo);
+                }
+            }
+        });
         if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
             ctrl.pov = nvf_play::control::Pov::First;
             ctrl.weapon_out = true;
