@@ -2806,6 +2806,7 @@ fn observe_actors_and_ecology(
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     ai_state: Option<bevy::prelude::Res<crate::ai::OblivionAiSystemState>>,
+    leveled: Option<bevy::prelude::Res<crate::world::OblivionLeveledWorldState>>,
     mut actor_accum: bevy::prelude::Local<f32>,
     mut eco_accum: bevy::prelude::Local<f32>,
     mut eco_census: bevy::prelude::Local<ExteriorEcologyRouteCensus>,
@@ -2995,6 +2996,11 @@ fn observe_actors_and_ecology(
                         seen.insert(fid);
                     }
                 }
+                if let Some(lev) = leveled.as_deref() {
+                    for &fid in &lev.lvlc_spawn_refs {
+                        seen.insert(fid);
+                    }
+                }
                 for fid in seen {
                     if fid == fnv_sim::FormId::PLAYER_REF {
                         continue;
@@ -3024,7 +3030,7 @@ fn observe_actors_and_ecology(
                             .forms
                             .sig(st.base)
                             .is_some_and(|sig| &sig == b"CREA" || &sig == b"LVLC");
-                    if !is_crea || !is_lvlc_origin_actor(sim, fid, st.base) {
+                    if !is_crea || !is_lvlc_origin_actor(sim, leveled.as_deref(), fid, st.base) {
                         continue;
                     }
                     let d = ((st.pos[0] - p.feet[0]).powi(2) + (st.pos[1] - p.feet[1]).powi(2)).sqrt();
@@ -3049,18 +3055,22 @@ fn observe_actors_and_ecology(
 }
 
 /// Returns `true` iff actor reference `fid` originated from a leveled creature (`LVLC`)
-/// placement in the winning ESM load order (checking `placed.base` signature == `b"LVLC"`,
-/// or `resolved_base` signature == `b"LVLC"`). Excludes static non-`LVLC` `ACRE` placements
-/// purely by record origin with zero creature name strings or hardcoded FormIDs.
+/// placement (either tracked dynamically in `OblivionLeveledWorldState::lvlc_spawn_refs`,
+/// or an ESM `REFR` whose original `placed.base` or `resolved_base` has signature `b"LVLC"`).
+/// Excludes static non-`LVLC` `ACRE` placements purely by record origin with zero creature
+/// name strings or hardcoded FormIDs.
 fn is_lvlc_origin_actor(
     sim: &nvf_play::sim::SimState,
+    leveled: Option<&crate::world::OblivionLeveledWorldState>,
     fid: fnv_sim::FormId,
     resolved_base: fnv_sim::FormId,
 ) -> bool {
-    sim.refs
-        .get(fid)
-        .and_then(|placed| sim.forms.sig(placed.base))
-        .is_some_and(|sig| &sig == b"LVLC")
+    leveled.is_some_and(|l| l.is_lvlc_spawn_ref(fid))
+        || sim
+            .refs
+            .get(fid)
+            .and_then(|placed| sim.forms.sig(placed.base))
+            .is_some_and(|sig| &sig == b"LVLC")
         || sim.forms.sig(resolved_base).is_some_and(|sig| &sig == b"LVLC")
 }
 
@@ -7419,6 +7429,7 @@ mod tests {
         );
         lvlc_form.sig = *b"LVLC";
         forms.bases.insert(lvlc_base, lvlc_form);
+        forms.sigs.insert(lvlc_base, *b"LVLC");
 
         let mut resolved_crea = base(
             resolved_crea_base.0,
@@ -7430,6 +7441,7 @@ mod tests {
         );
         resolved_crea.sig = *b"CREA";
         forms.bases.insert(resolved_crea_base, resolved_crea);
+        forms.sigs.insert(resolved_crea_base, *b"CREA");
 
         let mut static_crea = base(
             static_crea_base.0,
@@ -7441,6 +7453,7 @@ mod tests {
         );
         static_crea.sig = *b"CREA";
         forms.bases.insert(static_crea_base, static_crea);
+        forms.sigs.insert(static_crea_base, *b"CREA");
 
         let mut refs = RefTable::default();
         let mut p_lvlc = placed(lvlc_ref.0, lvlc_base.0, cell_id);
@@ -7459,16 +7472,26 @@ mod tests {
             world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
         };
 
-        // Positive control: placed ACRE whose original ESM base is LVLC is included
+        let mut leveled = crate::world::OblivionLeveledWorldState::default();
+        let dynamic_lvlc_ref = FormId(0xFF00_0042);
+        leveled.lvlc_spawn_refs.insert(dynamic_lvlc_ref);
+
+        // Positive control 1: placed ACRE whose original ESM base is LVLC is included
         // even after runtime resolves its live `st.base` to a concrete CREA.
         assert!(
-            is_lvlc_origin_actor(&sim, lvlc_ref, resolved_crea_base),
+            is_lvlc_origin_actor(&sim, Some(&leveled), lvlc_ref, resolved_crea_base),
             "LVLC-origin placed ref must be included in exterior ecology census"
+        );
+        // Positive control 2: dynamic LVLC spawn tracked in OblivionLeveledWorldState::lvlc_spawn_refs
+        // (not in static RefTable) is included.
+        assert!(
+            is_lvlc_origin_actor(&sim, Some(&leveled), dynamic_lvlc_ref, resolved_crea_base),
+            "dynamic LVLC spawn ref must be included in exterior ecology census"
         );
         // Negative control: static non-LVLC ACRE (base sig == CREA) is excluded purely
         // by record origin without checking any creature name.
         assert!(
-            !is_lvlc_origin_actor(&sim, static_ref, static_crea_base),
+            !is_lvlc_origin_actor(&sim, Some(&leveled), static_ref, static_crea_base),
             "static non-LVLC CREA ACRE must be excluded from exterior ecology census"
         );
     }
