@@ -1064,7 +1064,9 @@ pub fn emit_lodged_arrow_event(
 /// Structured D08 `magic_cast_event` payload.
 #[derive(Debug, Clone)]
 pub struct MagicCastTelemetry<'a> {
+    pub caster: u32,
     pub spell_id: u32,
+    pub spell_edid: Option<&'a str>,
     pub school: &'a str,
     pub magicka_cost: f32,
     pub projectile_speed: Option<f32>,
@@ -1084,7 +1086,9 @@ pub fn emit_magic_cast_event(m: &MagicCastTelemetry<'_>) {
     emit(
         "magic_cast_event",
         serde_json::json!({
-            "spell_id": format!("{:08X}", m.spell_id),
+            "caster": format!("0x{:08X}", m.caster),
+            "spell_id": format!("0x{:08X}", m.spell_id),
+            "spell_edid": m.spell_edid,
             "school": m.school,
             "magicka_cost": m.magicka_cost,
             "projectile_speed": m.projectile_speed,
@@ -1094,6 +1098,36 @@ pub fn emit_magic_cast_event(m: &MagicCastTelemetry<'_>) {
             "summon_spawned": m.summon_spawned,
             "summon_spawn_distance_units": m.summon_spawn_distance_units,
             "light_effect_active": m.light_effect_active,
+        }),
+    );
+}
+
+/// Emit D08 `magic_summon_event` strictly after a confirmed [`crate::oblivion_magic::OblivionSummonSpawned`]
+/// completion with the real observed world position and caster-to-summon Euclidean distance.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_magic_summon_event(
+    caster: u32,
+    spell_id: u32,
+    spell_edid: Option<&str>,
+    creature_id: u32,
+    summon_ref: Option<u32>,
+    spawn_pos: [f32; 3],
+    summon_spawn_distance_units: Option<f32>,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "magic_summon_event",
+        serde_json::json!({
+            "caster": format!("0x{caster:08X}"),
+            "spell_id": format!("0x{spell_id:08X}"),
+            "spell_edid": spell_edid,
+            "creature_id": format!("0x{creature_id:08X}"),
+            "summon_ref": summon_ref.map(|r| format!("0x{r:08X}")),
+            "summon_spawned": true,
+            "summon_spawn_distance_units": summon_spawn_distance_units,
+            "spawn_pos": spawn_pos,
         }),
     );
 }
@@ -1139,7 +1173,9 @@ impl ProjectileFlightTracker {
 
 /// Emit D08 `magic_impact_event` (omits `t_impact_secs` when no matching launch timestamp exists).
 pub fn emit_magic_impact_event(
+    caster: u32,
     spell_id: u32,
+    spell_edid: Option<&str>,
     t_impact_secs: Option<f32>,
     target_hp_delta: f32,
     projectile_speed: f32,
@@ -1148,7 +1184,9 @@ pub fn emit_magic_impact_event(
         return;
     }
     let mut payload = serde_json::json!({
-        "spell_id": format!("{spell_id:08X}"),
+        "caster": format!("0x{caster:08X}"),
+        "spell_id": format!("0x{spell_id:08X}"),
+        "spell_edid": spell_edid,
         "target_hp_delta": target_hp_delta,
         "projectile_speed": projectile_speed,
     });
@@ -2040,9 +2078,9 @@ struct ScreenOptionsLocal {
     last_obl_options_open: bool,
 }
 
-/// Active exterior ecology census radius in game units (~1.5 cells, matching 2006 local
-/// active biome ring `[400, 6000]` so distant dungeon-entrance actors 8-16k units away
-/// never pollute local exterior biome distributions).
+/// Telemetry neighborhood sampling radius in game units (`6_000.0` units around the
+/// player in the current exterior worldspace) used to summarize local exterior creature
+/// spawns without pulling in distant cells.
 const EXTERIOR_ECOLOGY_CENSUS_RADIUS_UNITS: f32 = 6_000.0;
 
 /// Returns `true` iff `actor_cell` belongs to exterior worldspace `current_world`
@@ -2088,26 +2126,39 @@ fn poll_and_emit_disk_options_persisted(
     false
 }
 
-/// Computes the 3D Euclidean distance from the caster to a newly spawned summon creature.
-/// Prefers the placed reference position in `sim.world` when present; otherwise resolves
-/// the live summon spawn position via `crate::magic_render::summon_spawn_position` using
-/// the caster's live world pose (`caster_pos`, `caster_heading`), matching
-/// `consume_summon_spawns`. Returns `None` if caster pose is unavailable (fail-closed).
-fn compute_summon_spawn_distance_units(
+/// Computes the real observed 3D Euclidean distance from `caster_pos` to the actual
+/// post-spawn world position `actual_spawn_pos` reported by `OblivionSummonSpawned`.
+/// Never reconstructs or predicts placement from a formula; returns `None` if `caster_pos`
+/// is unavailable or non-finite.
+fn observed_summon_distance_units(
     caster_pos: Option<[f32; 3]>,
-    caster_heading: Option<f32>,
-    placed_summon_pos: Option<[f32; 3]>,
+    actual_spawn_pos: bevy::prelude::Vec3,
 ) -> Option<f32> {
     let origin = caster_pos?;
-    let target = placed_summon_pos.or_else(|| {
-        let heading = caster_heading?;
-        Some(crate::magic_render::summon_spawn_position(origin, heading))
-    })?;
-    let dx = target[0] - origin[0];
-    let dy = target[1] - origin[1];
-    let dz = target[2] - origin[2];
+    let dx = actual_spawn_pos.x - origin[0];
+    let dy = actual_spawn_pos.y - origin[1];
+    let dz = actual_spawn_pos.z - origin[2];
     let dist = (dx * dx + dy * dy + dz * dz).sqrt();
     dist.is_finite().then_some(dist)
+}
+
+/// Resolves a loaded spell's canonical `EDID` from runtime magic data or `SimState::forms`.
+fn resolve_spell_edid(
+    spell_id: fnv_sim::FormId,
+    magic_rt: Option<&crate::oblivion_magic::OblivionMagicRuntime>,
+    sim: Option<&nvf_play::sim::SimState>,
+) -> Option<String> {
+    magic_rt
+        .and_then(|rt| rt.data.as_ref())
+        .and_then(|d| d.spells.get(&spell_id))
+        .map(|sp| sp.edid.as_str())
+        .filter(|e| !e.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            sim.and_then(|s| s.forms.get(spell_id))
+                .and_then(|f| f.edid.clone())
+                .filter(|e| !e.is_empty())
+        })
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2745,7 +2796,7 @@ fn observe_combat_and_spells(
     mut projs: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicProjectileSpawn>,
     mut proj_impacts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicProjectileImpact>,
     mut impacts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicImpactEvent>,
-    mut summons: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSummonSpawnRequest>,
+    mut spawned_summons: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSummonSpawned>,
     magic_rt: Option<bevy::prelude::Res<crate::oblivion_magic::OblivionMagicRuntime>>,
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
@@ -2774,25 +2825,31 @@ fn observe_combat_and_spells(
             .push_back(pi.projectile_id);
     }
 
-    // Capture summon spawns this frame with real Euclidean distance from caster to the
-    // spawned summon world position (placed ref if present, else live `summon_spawn_position`).
-    let mut summon_by_spell: HashMap<u32, Option<f32>> = HashMap::new();
-    for s in summons.read() {
-        let (caster_pos, caster_heading) = if s.caster == fnv_sim::FormId::PLAYER_REF {
-            (
-                player.as_deref().map(|p| p.feet),
-                player.as_deref().map(|p| p.heading),
-            )
+    // Capture ONLY confirmed post-spawn `OblivionSummonSpawned` completions correlated by
+    // `(caster, spell_id)` against the caster's real world position. Requests that never
+    // complete spawning are never marked `summon_spawned` or assigned a predicted distance.
+    let mut confirmed_summon_by_cast: HashMap<(fnv_sim::FormId, fnv_sim::FormId), Option<f32>> =
+        HashMap::new();
+    for s in spawned_summons.read() {
+        let caster_pos = if s.caster == fnv_sim::FormId::PLAYER_REF {
+            player.as_deref().map(|p| p.feet)
         } else {
-            let r = sim.as_deref().and_then(|st| st.world.peek(s.caster));
-            (r.map(|v| v.pos), r.map(|v| v.rot[2]))
+            sim.as_deref()
+                .and_then(|st| st.world.peek(s.caster))
+                .map(|v| v.pos)
         };
-        let placed_pos = sim
-            .as_deref()
-            .and_then(|st| st.world.peek(s.target_form_id))
-            .map(|r| r.pos);
-        let dist = compute_summon_spawn_distance_units(caster_pos, caster_heading, placed_pos);
-        summon_by_spell.insert(s.source_spell.0, dist);
+        let dist = observed_summon_distance_units(caster_pos, s.spawn_pos);
+        confirmed_summon_by_cast.insert((s.caster, s.spell_id), dist);
+        let spell_edid = resolve_spell_edid(s.spell_id, magic_rt.as_deref(), sim.as_deref());
+        emit_magic_summon_event(
+            s.caster.0,
+            s.spell_id.0,
+            spell_edid.as_deref(),
+            s.creature_id.0,
+            s.summon_ref.map(|r| r.0),
+            [s.spawn_pos.x, s.spawn_pos.y, s.spawn_pos.z],
+            dist,
+        );
     }
 
     // Collect impacts this frame (also used to enrich OnSelf casts with player_hp_delta / duration_secs).
@@ -2801,6 +2858,7 @@ fn observe_combat_and_spells(
     // D08: `magic_cast_event` + legacy `spell_cast`.
     for c in casts.read() {
         let school = format!("{:?}", c.school);
+        let spell_edid = resolve_spell_edid(c.spell_id, magic_rt.as_deref(), sim.as_deref());
         let projectile_speed = proj_speeds.get(&c.spell_id.0).copied();
         let self_imp = frame_impacts
             .iter()
@@ -2823,9 +2881,11 @@ fn observe_combat_and_spells(
         let light_effect_active = magic_rt
             .as_deref()
             .is_some_and(|rt| rt.actor.light_radius > 0.0);
-        let summon_entry = summon_by_spell.get(&c.spell_id.0).copied();
+        let summon_entry = confirmed_summon_by_cast.get(&(c.caster, c.spell_id)).copied();
         emit_magic_cast_event(&MagicCastTelemetry {
+            caster: c.caster.0,
             spell_id: c.spell_id.0,
+            spell_edid: spell_edid.as_deref(),
             school: &school,
             magicka_cost: c.magicka_cost,
             projectile_speed,
@@ -2839,8 +2899,9 @@ fn observe_combat_and_spells(
         emit(
             "spell_cast",
             serde_json::json!({
-                "caster": format!("{:08X}", c.caster.0),
-                "spell_id": format!("{:08X}", c.spell_id.0),
+                "caster": format!("0x{:08X}", c.caster.0),
+                "spell_id": format!("0x{:08X}", c.spell_id.0),
+                "spell_edid": spell_edid.as_deref(),
                 "magicka_cost": c.magicka_cost,
                 "school": school,
             }),
@@ -2857,8 +2918,11 @@ fn observe_combat_and_spells(
             Some((t, s)) => (Some(t), s),
             None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0)),
         };
+        let spell_edid = resolve_spell_edid(imp.spell_id, magic_rt.as_deref(), sim.as_deref());
         emit_magic_impact_event(
+            imp.caster.0,
             imp.spell_id.0,
+            spell_edid.as_deref(),
             t_impact,
             imp.outcome.target_health_delta,
             spd,
@@ -3957,7 +4021,9 @@ mod tests {
         emit_bow_shot_event(Some(true), 0.95, 1750.0, 20.0);
         emit_lodged_arrow_event(0x0000_8801, 0x0000_8802, true, true, false, 24, 25);
         emit_magic_cast_event(&MagicCastTelemetry {
+            caster: fnv_sim::FormId::PLAYER_REF.0,
             spell_id: 0x0000_3456,
+            spell_edid: Some("SynthFlare"),
             school: "Destruction",
             magicka_cost: 12.0,
             projectile_speed: Some(900.0),
@@ -3968,7 +4034,14 @@ mod tests {
             summon_spawn_distance_units: None,
             light_effect_active: false,
         });
-        emit_magic_impact_event(0x0000_3456, Some(0.45), -15.0, 900.0);
+        emit_magic_impact_event(
+            fnv_sim::FormId::PLAYER_REF.0,
+            0x0000_3456,
+            Some("SynthFlare"),
+            Some(0.45),
+            -15.0,
+            900.0,
+        );
         emit_potion_consume_event("SynthPotion", false, true, false, 1, -1, 20.0, 0.0, 0.0, Some(true));
         emit_inventory_action_event("drop", 0x0000_9901, Some(0x0000_9902), true, true, 5, 4);
         emit_craft_action_event("alchemy", -2, 1, 0.0, true, false, 0, false);
@@ -4975,22 +5048,170 @@ mod tests {
     }
 
     #[test]
-    fn w7_d08_summon_spawn_distance_uses_placed_pos_or_live_spawn_geometry_and_fails_closed() {
-        // Placed summon reference in sim.world: exact 3D Euclidean distance.
-        let placed = compute_summon_spawn_distance_units(
-            Some([100.0, 200.0, 10.0]),
-            Some(0.0),
-            Some([160.0, 280.0, 10.0]),
+    fn w7_r2_d08_failed_summon_request_without_confirmed_spawn_never_reports_spawned() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w7_r2_failed_summon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("failed_summon.jsonl");
+        init(Some(&log_path));
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.insert_resource(nvf_play::player::Player {
+            heading: 0.5,
+            pitch: 0.0,
+            eye_height: 120.0,
+            feet: [100.0, 200.0, 10.0],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        });
+        app.add_message::<crate::oblivion_magic::OblivionSpellCastRequest>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>();
+        app.add_message::<crate::oblivion_magic::OblivionSummonSpawnRequest>();
+        app.add_message::<crate::oblivion_magic::OblivionSummonSpawned>();
+        app.add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let spell = fnv_sim::FormId(0x00AA_5001);
+        let crea = fnv_sim::FormId(0x00AA_5002);
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 35.0,
+            origin: None,
+        });
+        // Emit ONLY a spawn request (simulating a spawn that failed/never completed) —
+        // NO `OblivionSummonSpawned` completion message.
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawnRequest {
+            caster: fnv_sim::FormId::PLAYER_REF,
+            source_spell: spell,
+            target_kind: fnv_game::oblivion_magic::SummonTargetKind::Creature,
+            target_form_id: crea,
+            target_edid: "SynthSummon".to_string(),
+            nif_path: String::new(),
+            anim_folder: String::new(),
+            kf_clips: Vec::new(),
+            allied_to_caster: true,
+            duration_secs: 30.0,
+        });
+
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read failed_summon.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let cast_ev = parsed
+            .iter()
+            .find(|v| v["event"] == "magic_cast_event")
+            .expect("magic_cast_event emitted");
+        assert_eq!(cast_ev["spell_id"], "0x00AA5001");
+        assert_eq!(cast_ev["caster"], "0x00000014");
+        assert_eq!(cast_ev["summon_spawned"], false);
+        assert!(cast_ev["summon_spawn_distance_units"].is_null());
+        assert!(
+            parsed.iter().all(|v| v["event"] != "magic_summon_event"),
+            "failed spawn request must never emit magic_summon_event"
         );
-        assert!((placed.expect("placed dist") - 100.0).abs() < 1e-4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
-        // Live Bevy-spawned summon without sim.world ref: matches `summon_spawn_position`.
-        let live = compute_summon_spawn_distance_units(Some([100.0, 200.0, 10.0]), Some(1.2), None)
-            .expect("live summon dist");
-        assert!(live > 50.0 && live < 200.0, "expected realistic summon offset, got {live}");
+    #[test]
+    fn w7_r2_d08_displaced_confirmed_summon_reports_real_observed_distance_not_formula() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w7_r2_displaced_summon_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("displaced_summon.jsonl");
+        init(Some(&log_path));
 
-        // Missing caster pose fails closed (`None`).
-        assert_eq!(compute_summon_spawn_distance_units(None, Some(0.0), None), None);
-        assert_eq!(compute_summon_spawn_distance_units(Some([0.0; 3]), None, None), None);
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.insert_resource(nvf_play::player::Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 120.0,
+            feet: [100.0, 200.0, 10.0],
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        });
+        app.add_message::<crate::oblivion_magic::OblivionSpellCastRequest>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileSpawn>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicProjectileImpact>();
+        app.add_message::<crate::oblivion_magic::OblivionMagicImpactEvent>();
+        app.add_message::<crate::oblivion_magic::OblivionSummonSpawned>();
+        app.add_systems(bevy::prelude::Update, observe_combat_and_spells);
+
+        let spell = fnv_sim::FormId(0x00AA_6001);
+        let crea = fnv_sim::FormId(0x00AA_6002);
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSpellCastRequest {
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            school: fnv_game::oblivion_magic::MagicSchool::Conjuration,
+            delivery: fnv_game::oblivion_magic::CastDelivery::OnSelf,
+            perspective: fnv_combat::oblivion::AnimPerspective::FirstPerson,
+            clip_path: "",
+            cast_sound_path: String::new(),
+            magicka_cost: 35.0,
+            origin: None,
+        });
+        // Confirmed post-spawn at an actual displaced position exactly 450.0u away (+X)
+        // — proving telemetry reports real observed distance (450.0), NOT nominal 94.25u!
+        app.world_mut().write_message(crate::oblivion_magic::OblivionSummonSpawned {
+            caster: fnv_sim::FormId::PLAYER_REF,
+            spell_id: spell,
+            creature_id: crea,
+            summon_ref: None,
+            spawn_pos: bevy::prelude::Vec3::new(550.0, 200.0, 10.0),
+        });
+
+        app.update();
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read displaced_summon.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect();
+        let cast_ev = parsed
+            .iter()
+            .find(|v| v["event"] == "magic_cast_event")
+            .expect("magic_cast_event emitted");
+        assert_eq!(cast_ev["summon_spawned"], true);
+        let cast_dist = cast_ev["summon_spawn_distance_units"].as_f64().expect("distance");
+        assert!((cast_dist - 450.0).abs() < 1e-3, "expected 450.0, got {cast_dist}");
+
+        let summon_ev = parsed
+            .iter()
+            .find(|v| v["event"] == "magic_summon_event")
+            .expect("magic_summon_event emitted");
+        assert_eq!(summon_ev["spell_id"], "0x00AA6001");
+        assert_eq!(summon_ev["creature_id"], "0x00AA6002");
+        assert_eq!(summon_ev["caster"], "0x00000014");
+        assert_eq!(summon_ev["summon_spawned"], true);
+        let sum_dist = summon_ev["summon_spawn_distance_units"].as_f64().expect("distance");
+        assert!((sum_dist - 450.0).abs() < 1e-3, "expected 450.0, got {sum_dist}");
+
+        // Missing caster pose still fails closed (`None`).
+        assert_eq!(
+            observed_summon_distance_units(None, bevy::prelude::Vec3::new(550.0, 200.0, 10.0)),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

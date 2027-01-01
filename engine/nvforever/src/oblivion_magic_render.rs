@@ -25,9 +25,11 @@ use nvf_oblivion::oblivion_magic::{
     OblivionBoundEquipRequest, OblivionBoundExpireRequest, OblivionEfshVisualRequest,
     OblivionMagicActorEffects, OblivionMagicImpactEvent, OblivionMagicProjectileSpawn,
     OblivionMagicRuntime, OblivionMagicSfxRequest, OblivionSpellCastRequest,
-    OblivionSummonDespawnRequest, OblivionSummonSpawnRequest, RuntimeCastError,
+    OblivionSummonDespawnRequest, OblivionSummonSpawnRequest, OblivionSummonSpawned,
+    RuntimeCastError,
 };
 use nvf_play::phys::PhysState;
+use nvf_play::sim::SimState;
 use nvf_oblivion::oblivion_menu::OblivionMenuState;
 use nvf_play::player::{MoveIntent, Player};
 use nvf_play::script::ScriptState;
@@ -108,6 +110,7 @@ impl Plugin for OblivionMagicRenderPlugin {
             .init_resource::<OblivionSpellLightState>()
             .init_resource::<OblivionTelekinesisState>()
             .init_resource::<OblivionMagicRenderStats>()
+            .add_message::<OblivionSummonSpawned>()
             .add_systems(
                 Update,
                 live_cast_and_summon_hotkeys.run_if(nvf_oblivion::world_unheld)
@@ -1214,8 +1217,10 @@ fn consume_summon_spawns(
     mut actor_parts: Option<ResMut<ActorParts>>,
     mut models: ModelCtx,
     player: Option<Res<Player>>,
+    sim: Option<Res<SimState>>,
     world_root: Query<Entity, With<WorldRoot>>,
     mut stats: ResMut<OblivionMagicRenderStats>,
+    mut spawned_out: MessageWriter<OblivionSummonSpawned>,
 ) {
     let root = world_root.iter().next();
     let in_world_root = root.is_some();
@@ -1229,9 +1234,22 @@ fn consume_summon_spawns(
             commands.entity(prev).try_despawn();
         }
 
-        let (spawn_pos, heading) = player.as_deref().map_or(([0.0; 3], 0.0), |p| {
-            (summon_spawn_position(p.feet, p.heading), p.heading + std::f32::consts::PI)
-        });
+        let Some((caster_feet, caster_heading)) = (if msg.caster == FormId::PLAYER_REF {
+            player.as_deref().map(|p| (p.feet, p.heading))
+        } else {
+            sim.as_deref()
+                .and_then(|s| s.world.peek(msg.caster))
+                .map(|r| (r.pos, r.rot[2]))
+        }) else {
+            warn!(
+                "oblivion magic render: skipping summon {} (caster 0x{:08X} pose unavailable)",
+                msg.target_edid,
+                msg.caster.0
+            );
+            continue;
+        };
+        let spawn_pos = summon_spawn_position(caster_feet, caster_heading);
+        let heading = caster_heading + std::f32::consts::PI;
         let rot = Quat::from_rotation_z(-heading);
         let place = place_transform(spawn_pos, rot, in_world_root);
         crate::__nvf_fast_log_info!(
@@ -1373,6 +1391,13 @@ fn consume_summon_spawns(
 
         active.insert(key, ActiveSummonEntry { entity, remaining_secs: dur });
         stats.summons_spawned = stats.summons_spawned.saturating_add(1);
+        spawned_out.write(OblivionSummonSpawned {
+            caster: msg.caster,
+            spell_id: msg.source_spell,
+            creature_id: msg.target_form_id,
+            summon_ref: None,
+            spawn_pos: Vec3::from(spawn_pos),
+        });
     }
 }
 

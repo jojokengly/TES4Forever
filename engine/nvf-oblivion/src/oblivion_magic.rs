@@ -274,6 +274,18 @@ pub struct OblivionSummonSpawnRequest {
     pub duration_secs: f32,
 }
 
+/// Confirmed post-spawn notification emitted ONLY AFTER a Conjuration summon entity has
+/// actually been spawned in the world, carrying its real observed game-space world position.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct OblivionSummonSpawned {
+    pub caster: FormId,
+    pub spell_id: FormId,
+    pub creature_id: FormId,
+    pub summon_ref: Option<FormId>,
+    /// Observed world position of the spawned summon entity in native game units.
+    pub spawn_pos: Vec3,
+}
+
 /// Requests despawning an expired or replaced Conjuration summon.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionSummonDespawnRequest {
@@ -3664,6 +3676,7 @@ impl Plugin for OblivionMagicPlugin {
             .add_message::<OblivionMagicImpactEvent>()
             .add_message::<OblivionEfshVisualRequest>()
             .add_message::<OblivionSummonSpawnRequest>()
+            .add_message::<OblivionSummonSpawned>()
             .add_message::<OblivionSummonDespawnRequest>()
             .add_message::<OblivionBoundEquipRequest>()
             .add_message::<OblivionBoundExpireRequest>()
