@@ -2139,10 +2139,22 @@ fn take_confirmed_witnessed_crimes() -> Vec<ConfirmedWitnessedCrime> {
         .unwrap_or_default()
 }
 
+/// Snapshot of `travel::Pending::last_completed().seq` captured synchronously at the last
+/// save/reload reset boundary so retained arrival records are never re-emitted in the new
+/// session while brand-new Session 1 or Session 2 trips (even on frame 0) still emit cleanly.
+static TELEMETRY_FT_RESET_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// Save/load/new-game session reset hook registered via [`nvf_play::save::add_reset_hook`]:
-/// advances the session epoch and clears cross-session telemetry queues so all observers
-/// re-baseline cleanly without emitting spurious transitions or suppressing real events.
-pub fn reset_telemetry_observers(_world: &mut bevy::prelude::World) {
+/// advances the session epoch, snapshots any retained `travel::Pending` arrival sequence,
+/// and clears cross-session telemetry queues so all observers re-baseline cleanly without
+/// emitting spurious transitions or suppressing real events.
+pub fn reset_telemetry_observers(world: &mut bevy::prelude::World) {
+    let retained_ft_seq = world
+        .get_resource::<nvf_play::pipboy::data::travel::Pending>()
+        .and_then(|p| p.last_completed())
+        .map_or(0, |r| r.seq);
+    TELEMETRY_FT_RESET_SEQ.store(retained_ft_seq, std::sync::atomic::Ordering::Release);
     TELEMETRY_SESSION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     if let Ok(mut q) = DRAINED_BLOCKED_BLOWS.lock() {
         q.clear();
@@ -3505,8 +3517,10 @@ fn observe_crime_and_travel(
     let now = time.elapsed_secs_f64();
     let session_epoch = current_telemetry_session_epoch();
     if local.session_epoch != session_epoch {
+        let baseline_ft_seq = TELEMETRY_FT_RESET_SEQ.load(std::sync::atomic::Ordering::Acquire);
         *local = CrimeTravelLocal {
             session_epoch,
+            last_ft_seq: baseline_ft_seq,
             ..Default::default()
         };
     }
@@ -7045,6 +7059,199 @@ mod tests {
             ),
             FastTravelConfirmation::Confirmed { hours: Some(4.0) }
         );
+    }
+
+    #[test]
+    fn w8_r4_reload_for_pilot_does_not_reemit_retained_fast_travel_and_emits_new_trip() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("tes4_w8_r4_ft_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("ft_reload_r4.jsonl");
+        init(Some(&log_path));
+
+        struct OblivionModeGuard(bool);
+        impl Drop for OblivionModeGuard {
+            fn drop(&mut self) {
+                nvf_assets::data::set_oblivion_game(self.0);
+            }
+        }
+        let _oblivion_guard = OblivionModeGuard(nvf_assets::data::oblivion_game());
+        nvf_assets::data::set_oblivion_game(true);
+
+        let lo: &'static fnv_esm::LoadOrder<'static> =
+            Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).expect("lo")));
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::default()));
+        let index: &'static fnv_world::WorldIndex =
+            Box::leak(Box::new(fnv_world::WorldIndex::default()));
+        let sim = nvf_play::sim::SimState::new_with_mod_roots(lo, schema, index, &[]);
+
+        let mate_ref = 0x0009_1234u32;
+        let dest_world = 0x3Cu32;
+        let mate_feet = [1000.0_f32, 2000.0, 100.0];
+        let expected_landing = nvf_play::pipboy::data::travel::landing_beside(mate_feet, 0.0);
+
+        let mut app = bevy::prelude::App::new();
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
+        app.insert_resource(bevy::prelude::Time::<bevy::prelude::Virtual>::default());
+        app.insert_resource(bevy::prelude::State::new(nvf_play::PlayState::Playing));
+        app.init_resource::<nvf_play::pause::Paused>();
+        app.insert_resource(sim);
+        app.insert_resource(nvf_play::script::ScriptState::over_plugins(&[]));
+        app.add_plugins(nvf_play::softlock::SoftlockPlugin);
+        app.init_resource::<nvf_play::phys::PhysState>();
+        app.init_resource::<nvf_play::pipboy::data::travel::Pending>();
+        app.insert_resource(nvf_play::Location {
+            world: dest_world,
+            interior: None,
+        });
+        app.insert_resource(nvf_play::player::Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: nvf_play::player::EYE_HEIGHT,
+            feet: expected_landing,
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        });
+        app.insert_resource(nvf_play::coop_mates::SocialMates {
+            me: Some(0),
+            interior: false,
+            mates: vec![nvf_play::coop_mates::Mate {
+                id: 1,
+                name: "SynthTravelAnchor".to_string(),
+                reference: mate_ref,
+                here: true,
+                feet: mate_feet,
+                yaw: 0.0,
+                down: false,
+                body: None,
+                lost: false,
+                interior: None,
+                world: dest_world,
+                combat: false,
+                no_travel: false,
+                loading: false,
+            }],
+        });
+        app.add_message::<nvf_play::pipboy::data::travel::FastTravelGo>();
+        app.add_message::<nvf_play::menu::MenuInput>();
+        app.add_message::<nvf_play::loading::TravelRequest>();
+        app.add_message::<nvf_play::save::SaveRequest>();
+        app.add_message::<nvf_play::wait::HourPassed>();
+        app.add_message::<nvf_play::RefChanged>();
+        app.add_message::<nvf_play::ui_sounds::UiSound>();
+        app.add_message::<nvf_play::crime::WitnessedCrimeEvent>();
+        nvf_play::save::add_reset_hook(&mut app, reset_telemetry_observers);
+        use bevy::prelude::IntoScheduleConfigs;
+        app.add_systems(
+            bevy::prelude::Update,
+            (
+                nvf_play::pipboy::data::travel::go,
+                nvf_play::pipboy::data::travel::depart,
+                observe_crime_and_travel,
+            )
+                .chain(),
+        );
+
+        let count_ft_events = |path: &std::path::Path| -> usize {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| l.strip_prefix(TELEMETRY_PREFIX))
+                .filter_map(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+                .filter(|v| v["event"] == "fast_travel_event")
+                .count()
+        };
+
+        // Session 1: complete a real fast-travel trip -> emits exactly 1 fast_travel_event.
+        app.world_mut()
+            .write_message(nvf_play::pipboy::data::travel::FastTravelGo(mate_ref));
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<nvf_play::pipboy::data::travel::Pending>()
+                .last_completed()
+                .map(|r| r.seq),
+            Some(1)
+        );
+        assert_eq!(
+            count_ft_events(&log_path),
+            1,
+            "Session 1 completed trip must emit 1 fast_travel_event"
+        );
+
+        // Reload via real `reload_for_pilot` into the SAME destination with the SAME `Pending`
+        // resource (retaining seq=1). Must emit ZERO repeated fast_travel_events!
+        let game_snap = app
+            .world()
+            .resource::<nvf_play::script::ScriptState>()
+            .rt
+            .as_ref()
+            .unwrap()
+            .game
+            .snapshot();
+        let load = nvf_play::save::PendingLoad {
+            path: dir.join("ft_reload.nvfsave"),
+            body: fnv_save::SaveBody::new(game_snap, fnv_save::EngineSnapshot::new()),
+            code_mod_versions: Vec::new(),
+            order: None,
+        };
+        let play_data = nvf_play::PlayData {
+            lo,
+            schema,
+            index,
+            world: dest_world,
+            interior: None,
+            eye: [
+                expected_landing[0],
+                expected_landing[1],
+                expected_landing[2] + nvf_play::player::EYE_HEIGHT,
+            ],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        };
+        nvf_play::save::reload_for_pilot(app.world_mut(), load, play_data)
+            .expect("reload_for_pilot must succeed");
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<nvf_play::pipboy::data::travel::Pending>()
+                .last_completed()
+                .map(|r| r.seq),
+            Some(1),
+            "retained travel::Pending record persists across reload"
+        );
+        assert_eq!(
+            count_ft_events(&log_path),
+            1,
+            "reloading into the same destination with retained Pending(seq=1) must NOT re-emit"
+        );
+
+        // Session 2: complete a genuinely new fast-travel trip (seq=2) -> emits exactly 1 new event.
+        app.world_mut()
+            .write_message(nvf_play::pipboy::data::travel::FastTravelGo(mate_ref));
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<nvf_play::pipboy::data::travel::Pending>()
+                .last_completed()
+                .map(|r| r.seq),
+            Some(2)
+        );
+        assert_eq!(
+            count_ft_events(&log_path),
+            2,
+            "genuinely new Session 2 fast-travel trip must emit exactly 1 new event"
+        );
+
+        disable();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

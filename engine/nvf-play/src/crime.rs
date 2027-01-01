@@ -270,7 +270,7 @@ fn show_notes(
                 }
             }
             Note::Crime { kind, victim, seen_by, hostile, .. } => {
-                if !seen_by.is_empty() {
+                if nvf_assets::data::oblivion_game() && !seen_by.is_empty() {
                     witnessed_crimes.write(WitnessedCrimeEvent {
                         kind: kind.name(),
                         victim,
@@ -481,5 +481,48 @@ End)"#, Default::default()).unwrap();
         tell(&mut app, &[RefChanged::new(IN_THE_SAVE)]);
         app.update();
         assert_eq!(judged(&mut app), (1, 1));
+    }
+
+    #[test]
+    fn w8_r4_witnessed_crime_event_is_oblivion_only() {
+        struct OblivionModeGuard(bool);
+        impl Drop for OblivionModeGuard {
+            fn drop(&mut self) {
+                nvf_assets::data::set_oblivion_game(self.0);
+            }
+        }
+        let _guard = OblivionModeGuard(nvf_assets::data::oblivion_game());
+
+        let run_once = |oblivion: bool| -> Vec<WitnessedCrimeEvent> {
+            nvf_assets::data::set_oblivion_game(oblivion);
+            let mut app = App::new();
+            let mut script = ScriptState::over_no_plugins();
+            let witness = FormId(0x0000_5001);
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.run_source(
+                "SendTrespassAlarm",
+                fnv_game::game::RunCtx { self_ref: Some(witness), ..Default::default() },
+            )
+            .unwrap();
+            app.insert_resource(sim(vec![], vec![]))
+                .insert_resource(script)
+                .init_resource::<CrimeStats>()
+                .add_message::<PlaySound>()
+                .add_message::<WitnessedCrimeEvent>()
+                .add_systems(Update, show_notes);
+            app.update();
+            let mut msgs = app.world_mut().resource_mut::<Messages<WitnessedCrimeEvent>>();
+            msgs.drain().collect()
+        };
+
+        // Negative control (FNV / non-Oblivion): zero WitnessedCrimeEvent emitted.
+        assert!(
+            run_once(false).is_empty(),
+            "non-Oblivion games must never emit WitnessedCrimeEvent"
+        );
+        // Positive control (Oblivion): confirmed witnessed Note::Crime emits WitnessedCrimeEvent.
+        let emitted = run_once(true);
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].witnesses, vec![FormId(0x0000_5001)]);
     }
 }
