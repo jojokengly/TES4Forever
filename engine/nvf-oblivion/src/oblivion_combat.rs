@@ -5699,4 +5699,96 @@ mod w5_block_idle_tests {
 
         nvf_assets::data::set_oblivion_game(prev_obl);
     }
+
+    #[test]
+    fn w9_shield_block_mitigation_curve_matches_2006_skill_scaling() {
+        // Verify 2006 Oblivion shield block mitigation scaling across Block skills
+        // 5, 25, 50, 75, and 100 (capped at fBlockMax = 0.75) with zero armor so
+        // `final_damage` directly reflects block mitigation.
+        let cases: [(u8, f32); 5] = [
+            (5, 0.05),
+            (25, 0.25),
+            (50, 0.50),
+            (75, 0.75),
+            (100, 0.75),
+        ];
+        let incoming = 100.0_f32;
+        for (skill, expected_frac) in cases {
+            let mut state = OblivionCombatState::default();
+            state.skills.block = skill;
+            state.blocking = true;
+            state.weapon = Some(EquippedOblivionWeapon {
+                form_id: FormId(0x1001),
+                kind: OblivionWeaponKind::Blade1H,
+                material: OblivionWeaponMaterial::Normal,
+                base_damage: 10.0,
+                weapon_weight: 10.0,
+                condition: 1.0,
+                max_health: 200,
+                enchanted: false,
+                unbreakable: true,
+                poison: None,
+            });
+            state.shield = Some(EquippedOblivionShield {
+                form_id: FormId(0x2001),
+                heavy: true,
+                base_ar: 0.0,
+                condition: 1.0,
+                max_health: 300,
+                unbreakable: true,
+                enchanted: false,
+            });
+
+            let res = state.resolve_incoming_hit(
+                incoming,
+                50,
+                false,
+                OblivionWeaponMaterial::Normal,
+                OblivionWeaponKind::Blade1H,
+                0.0,
+                0.99,
+            );
+            assert!(res.blocked, "skill {skill}: active shield block must register");
+            assert!(res.attacker_recoils, "skill {skill}: normal shield block must recoil attacker");
+            assert!(res.shield_spark, "skill {skill}: shield block must emit shield spark");
+            let observed_frac = ((incoming - res.final_damage) / incoming).clamp(0.0, 1.0);
+            assert!(
+                (observed_frac - expected_frac).abs() < 1e-4,
+                "skill {skill}: expected mitigation {expected_frac}, got {observed_frac} (final_damage={})",
+                res.final_damage
+            );
+        }
+
+        // Negative control 1: not blocking takes full incoming damage.
+        let mut unblocked = OblivionCombatState::default();
+        unblocked.skills.block = 75;
+        unblocked.blocking = false;
+        let res_unblocked = unblocked.resolve_incoming_hit(
+            incoming,
+            50,
+            false,
+            OblivionWeaponMaterial::Normal,
+            OblivionWeaponKind::Blade1H,
+            0.0,
+            0.99,
+        );
+        assert!(!res_unblocked.blocked);
+        assert!((res_unblocked.final_damage - incoming).abs() < 1e-4);
+
+        // Negative control 2: bare hands cannot block an armed melee strike.
+        let mut bare_hands = OblivionCombatState::default();
+        bare_hands.skills.block = 75;
+        bare_hands.blocking = true;
+        let res_bare = bare_hands.resolve_incoming_hit(
+            incoming,
+            50,
+            false,
+            OblivionWeaponMaterial::Normal,
+            OblivionWeaponKind::Blade1H,
+            0.0,
+            0.99,
+        );
+        assert!(!res_bare.blocked);
+        assert!((res_bare.final_damage - incoming).abs() < 1e-4);
+    }
 }

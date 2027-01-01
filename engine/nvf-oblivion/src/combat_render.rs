@@ -31,15 +31,15 @@ pub const MAX_SHIELD_SPARK_BRIGHTNESS: f32 = 0.25;
 pub const OBLIVION_BOW_GRIP_OFFSET: Vec3 = Vec3::new(6.505, 1.369, -2.411);
 
 /// First-person Oblivion shield rest local transform (`B45`): positions the shield cleanly
-/// along the distal forearm (`+X`) so it covers the wrist/forearm on the left side of the
-/// viewport without exposing a bare fist in front of it, while shifting away from the near
-/// camera plane (`-Y`) and slightly down (`-Z`) so it never clips the camera.
+/// along the distal forearm (`+X`) so its rim stays visible on the left side of the
+/// viewport at rest without exposing a bare fist in front of it, while staying clear of
+/// the near camera plane (`-Y`).
 pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
-    let tilt = Quat::from_euler(EulerRot::XYZ, 0.08, -0.12, -0.06);
+    let tilt = Quat::from_euler(EulerRot::XYZ, 0.06, -0.10, -0.04);
     Transform {
-        translation: base.translation + Vec3::new(1.5, -2.4, -1.2),
+        translation: base.translation + Vec3::new(1.8, -1.6, 0.4),
         rotation: base.rotation * tilt,
-        scale: base.scale * 0.86,
+        scale: base.scale * 0.94,
     }
 }
 
@@ -48,22 +48,90 @@ pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
 /// posture matching 2006 Oblivion while staying clear of the near plane (`-Y`) and center
 /// crosshair sight line.
 ///
-/// Provenance: iterative first-person view-model framing adjustment in `onehandblockidle.kf`
-/// bone space, empirically verified against 1280×720 1P block captures (`[design]`; not
-/// copied from any game binary or third-party table).
+/// Provenance: iterative first-person view-model framing adjustment in `blockidle.kf` /
+/// `onehandblockidle.kf` bone space, empirically verified against 1280×720 1P block
+/// captures (`[design]`; not copied from any game binary or third-party table).
 pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transform {
     if !blocking {
         return rest;
     }
     // Angle the shield face slightly forward/inward across the left ~30-35% guard plane
-    // alongside `onehandblockidle.kf`, keeping the center crosshair and right-hand 1H
-    // weapon unobstructed.
-    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.06, 0.20, 0.10);
+    // alongside left-arm `blockidle.kf` blending, keeping the center crosshair and
+    // right-hand 1H weapon unobstructed.
+    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.06, 0.22, 0.12);
     Transform {
-        translation: rest.translation + Vec3::new(2.2, -1.0, 1.1),
+        translation: rest.translation + Vec3::new(2.4, -0.8, 1.8),
         rotation: rest.rotation * guard_rot,
         scale: rest.scale,
     }
+}
+
+/// Returns `true` when first-person left-arm shield blending (`_1stperson/blockidle.kf`
+/// over `Bip01 L Clavicle` descendants) should be applied on top of the active 1H melee
+/// idle/block clip (`142-ref_33`).
+///
+/// Negative control: 1H melee without an active shield MUST NOT blend shield-arm tracks.
+pub const fn should_blend_1p_shield_left_arm(shield_active: bool, has_1h_melee: bool) -> bool {
+    shield_active && has_1h_melee
+}
+
+/// Blends left-arm hierarchy tracks (`Bip01 L Clavicle` and descendants) from a shield
+/// block clip (`_1stperson/blockidle.kf`) onto `a` while preserving the right-hand 1H
+/// weapon pose and spine orientation. Uses full weight (`1.0`) when actively blocking and
+/// a rest-guard lift (`0.60`) at rest so the shield rim stays visible on the left side of
+/// the 1P viewport (`142-ref_33`).
+pub fn blend_1p_shield_left_arm_pose(
+    a: &mut nvf_assets::anim_blend::Animator,
+    clip: &nvf_assets::anim_play::Clip,
+    seconds: f32,
+    blocking: bool,
+) -> bool {
+    let bones = &a.skel.by_name;
+    let Some(&shoulder) = bones.get("Bip01 L Clavicle") else {
+        return false;
+    };
+    let below = |mut i: usize, parent: usize| {
+        for _ in 0..a.skel.parents.len() {
+            if i == parent {
+                return true;
+            }
+            let Some(next) = a.skel.parents[i] else {
+                break;
+            };
+            i = next;
+        }
+        false
+    };
+    let weight = if blocking { 1.0 } else { 0.60 };
+    let time = clip.start + seconds.rem_euclid(clip.length().max(0.001));
+    let mut applied = false;
+    for (name, track) in &clip.tracks {
+        let Some(&i) = bones.get(name) else {
+            continue;
+        };
+        if !below(i, shoulder) {
+            continue;
+        }
+        if let Some([w, x, y, z]) = track.rotation_at(time) {
+            let target = Quat::from_xyzw(x, y, z, w).normalize();
+            a.locals[i].rotation = if weight >= 0.999 {
+                target
+            } else {
+                a.locals[i].rotation.slerp(target, weight)
+            };
+            applied = true;
+        }
+        if let Some(pos) = track.translation.sample(time) {
+            let target = Vec3::from(pos);
+            a.locals[i].translation = if weight >= 0.999 {
+                target
+            } else {
+                a.locals[i].translation.lerp(target, weight)
+            };
+            applied = true;
+        }
+    }
+    applied
 }
 
 /// Maximum queued `.kf` animation requests retained when no rig consumer drains them.
@@ -619,6 +687,105 @@ mod tests {
         assert!(raised.translation.y < rest.translation.y);
         assert!(raised.translation.z > rest.translation.z);
         assert_eq!(raised.scale, rest.scale);
+    }
+
+    #[test]
+    fn w9_1p_shield_left_arm_blend_positive_and_negative_controls() {
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        // Negative controls: 1H weapon WITHOUT shield must NOT apply shield-arm blending;
+        // shield without 1H weapon uses native blockidle.kf directly.
+        assert!(!should_blend_1p_shield_left_arm(false, true));
+        assert!(!should_blend_1p_shield_left_arm(true, false));
+        assert!(!should_blend_1p_shield_left_arm(false, false));
+        assert!(should_blend_1p_shield_left_arm(true, true));
+
+        let names = vec![
+            Some("Bip01 Spine2".to_string()),
+            Some("Bip01 L Clavicle".to_string()),
+            Some("Bip01 L ForearmTwist".to_string()),
+            Some("Bip01 R Hand".to_string()),
+        ];
+        let by_name: HashMap<String, usize> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.clone().map(|s| (s, i)))
+            .collect();
+        let skel = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names,
+            parents: vec![None, Some(0), Some(1), Some(0)],
+            locals: vec![
+                Transform::IDENTITY,
+                Transform::from_translation(Vec3::new(-8.0, 2.0, -6.0)),
+                Transform::from_translation(Vec3::new(-4.0, 6.0, -4.0)),
+                Transform::from_translation(Vec3::new(10.0, 12.0, 2.0)),
+            ],
+            by_name,
+            bind_world: Vec::new(),
+            bbx_half_width: None,
+        });
+        let nodes = vec![
+            Entity::from_bits(1),
+            Entity::from_bits(2),
+            Entity::from_bits(3),
+            Entity::from_bits(4),
+        ];
+
+        let mut clip_tracks = Vec::new();
+        for (bone, pos) in [
+            ("Bip01 L Clavicle", [-6.0_f32, 8.0, 2.0]),
+            ("Bip01 L ForearmTwist", [-2.0_f32, 12.0, 6.0]),
+            ("Bip01 R Hand", [99.0_f32, 99.0, 99.0]),
+        ] {
+            let track = fnv_nif::anim::TransformTrack {
+                translation: fnv_nif::anim::Channel::Static(Some(pos)),
+                rotation: fnv_nif::anim::Channel::Static(None),
+                scale: fnv_nif::anim::Channel::Static(None),
+                euler: None,
+                per_cycle: None,
+            };
+            clip_tracks.push((bone.to_string(), Arc::new(track)));
+        }
+        let clip = nvf_assets::anim_play::Clip {
+            name: "BlockIdle".to_string(),
+            start: 0.0,
+            stop: 1.0,
+            frequency: 1.0,
+            cycle_type: 0,
+            tracks: clip_tracks,
+            priorities: vec![0; 3],
+            skipped: 0,
+            accum_root: None,
+            text_keys: Vec::new(),
+            visibility: Vec::new(),
+            emitters: Vec::new(),
+            materials: Vec::new(),
+            free: Vec::new(),
+            free_visibility: Vec::new(),
+            lights: Vec::new(),
+            head_track: None,
+        };
+
+        // Rest blend lifts left arm partially while preserving right-hand 1H weapon bone.
+        let mut anim_rest = nvf_assets::anim_blend::Animator::new(Arc::clone(&skel), nodes.clone(), None);
+        let right_before = anim_rest.locals[3];
+        assert!(blend_1p_shield_left_arm_pose(&mut anim_rest, &clip, 0.25, false));
+        assert!(anim_rest.locals[1].translation.z > -6.0 && anim_rest.locals[1].translation.z < 2.0);
+        assert!(anim_rest.locals[2].translation.z > -4.0 && anim_rest.locals[2].translation.z < 6.0);
+        assert_eq!(anim_rest.locals[3], right_before, "right-hand 1H weapon bone must stay untouched");
+
+        // Blocking blend raises left arm fully into blockidle.kf guard pose.
+        let mut anim_block = nvf_assets::anim_blend::Animator::new(skel, nodes, None);
+        assert!(blend_1p_shield_left_arm_pose(&mut anim_block, &clip, 0.25, true));
+        assert!((anim_block.locals[1].translation - Vec3::new(-6.0, 8.0, 2.0)).length() < 1e-4);
+        assert!((anim_block.locals[2].translation - Vec3::new(-2.0, 12.0, 6.0)).length() < 1e-4);
+        assert_eq!(anim_block.locals[3], right_before, "right-hand 1H weapon bone must stay untouched");
+
+        // Blocking transform raises shield cleanly above rest guard.
+        let rest = oblivion_1p_shield_rest_transform(Transform::IDENTITY);
+        let guard = oblivion_1p_shield_transform(rest, true);
+        assert!(guard.translation.z > rest.translation.z);
     }
 }
 

@@ -870,7 +870,7 @@ fn sync_oblivion_torch_visuals(
     mut transforms: Query<&mut Transform>,
     flames: Query<&MeshMaterial3d<StandardMaterial>, With<OblivionTorchFlameVisual>>,
 ) {
-    use bevy::camera::visibility::RenderLayers;
+    use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
     use nvf_assets::actor::ActorCtx;
     use nvf_oblivion::torch::{clip_path, free_hand};
     let drawn = control.as_deref().is_some_and(|c| c.weapon_out);
@@ -994,7 +994,7 @@ fn sync_oblivion_torch_visuals(
             cmd.insert(layers.clone());
             if first {
                 let material = crate::player_body::arms_material(&mut models.materials, &shape.material);
-                cmd.insert((MeshMaterial3d(material), NotShadowCaster));
+                cmd.insert((MeshMaterial3d(material), NotShadowCaster, NoFrustumCulling));
             }
         }
     } else {
@@ -1016,7 +1016,7 @@ fn sync_oblivion_torch_visuals(
                 ChildOf(parent),
             ));
             if first {
-                part.insert(NotShadowCaster);
+                part.insert((NotShadowCaster, NoFrustumCulling));
             }
         }
     }
@@ -1035,7 +1035,7 @@ fn sync_oblivion_torch_visuals(
         || pm.bounds.map_or(Vec3::ZERO, |(_, high)| Vec3::Y * high.y),
         |at| Vec3::from(at.translation),
     );
-    if !has_flip_flame && !pm.particles {
+    if !has_flip_flame && (first || !pm.particles) {
         let tex = models.textures.get(
             TORCH02_FLAME_TEXTURE,
             true,
@@ -1053,7 +1053,7 @@ fn sync_oblivion_torch_visuals(
             cull_mode: None,
             ..default()
         });
-        commands.spawn((
+        let mut flame = commands.spawn((
             OblivionTorchFlameVisual,
             nvf_assets::model::Billboard {
                 mode: 5,
@@ -1067,6 +1067,9 @@ fn sync_oblivion_torch_visuals(
             NotShadowCaster,
             NotShadowReceiver,
         ));
+        if first {
+            flame.insert(NoFrustumCulling);
+        }
     }
 }
 

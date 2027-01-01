@@ -57,6 +57,69 @@ pub fn clip_path(first: bool, one_hand: bool) -> &'static str {
     }
 }
 
+/// Default vertical FOV (degrees) of the first-person Oblivion camera.
+pub const TORCH_1P_FRUSTUM_FOV_Y_DEG: f32 = 75.0;
+
+/// Standard 16:9 viewport aspect ratio for 1P torch framing checks.
+pub const TORCH_1P_ASPECT: f32 = 16.0 / 9.0;
+
+/// Returns `true` when a camera-relative game-space point (`+X` right, `+Y` forward,
+/// `+Z` up) projects cleanly inside the lower-left quadrant of a perspective frustum
+/// with vertical FOV `fov_y_deg` and width/height ratio `aspect`.
+pub fn is_in_1p_lower_left_frustum(cam_rel: Vec3, fov_y_deg: f32, aspect: f32) -> bool {
+    if cam_rel.y < 12.0 {
+        return false;
+    }
+    let tan_half_y = (fov_y_deg.to_radians() * 0.5).tan();
+    let tan_half_x = tan_half_y * aspect.max(0.5);
+    let nx = cam_rel.x / cam_rel.y;
+    let nz = cam_rel.z / cam_rel.y;
+    nx < 0.0 && nx > -tan_half_x && nz < 0.0 && nz > -tan_half_y
+}
+
+/// Ensures that on first-person rigs (those carrying a `Camera1st` or `Camera01` bone),
+/// the posed `Torch` socket projects cleanly inside the lower-left 75° 1P camera frustum
+/// (`148-ref_39`). Adjusts `a.locals[shoulder].translation` in its parent's frame so the
+/// entire left arm, hand, and attached torch move together as a single connected limb.
+///
+/// Third-person rigs lack `Camera1st`/`Camera01` and are left untouched.
+pub fn frame_1p_torch_socket_in_frustum(
+    a: &mut Animator,
+    shoulder: usize,
+    socket: usize,
+) -> bool {
+    let Some(&cam_idx) = a
+        .skel
+        .by_name
+        .get("Camera1st")
+        .or_else(|| a.skel.by_name.get("Camera01"))
+    else {
+        return false;
+    };
+    let cam_pos = Vec3::from(a.model_space(cam_idx).translation);
+    let torch_pos = Vec3::from(a.model_space(socket).translation);
+    let rel = torch_pos - cam_pos;
+
+    // Comfortable lower-left 1P hold window well inside the 75 deg (16:9) frustum so both
+    // the torch grip and its rising flame billboard are clearly visible without encroaching
+    // on the center crosshair or near clip plane.
+    let target_y = rel.y.clamp(20.0, 36.0);
+    let target_x = rel.x.clamp(-0.62 * target_y, -0.24 * target_y);
+    let target_z = rel.z.clamp(-0.46 * target_y, -0.12 * target_y);
+    let desired = Vec3::new(target_x, target_y, target_z);
+    let delta_model = desired - rel;
+    if delta_model.length_squared() <= 1e-6 {
+        return false;
+    }
+
+    let delta_local = match a.skel.parents[shoulder] {
+        Some(parent) => a.model_space(parent).inverse().transform_vector3(delta_model),
+        None => delta_model,
+    };
+    a.locals[shoulder].translation += delta_local;
+    true
+}
+
 /// The hold clips are full-body idles. Only copy tracks descending
 /// from the left clavicle, preserving locomotion, aim and the main hand.
 pub fn pose(a: &mut Animator, clip: &Clip, seconds: f32) -> Option<Entity> {
@@ -90,5 +153,139 @@ pub fn pose(a: &mut Animator, clip: &Clip, seconds: f32) -> Option<Entity> {
             a.locals[i].translation = pos.into();
         }
     }
+    let _ = frame_1p_torch_socket_in_frustum(a, shoulder, socket);
     a.nodes.get(socket).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn make_torch_clip(shoulder_pos: [f32; 3], hand_pos: [f32; 3]) -> Clip {
+        let mk = |p: [f32; 3]| {
+            Arc::new(fnv_nif::anim::TransformTrack {
+                translation: fnv_nif::anim::Channel::Static(Some(p)),
+                rotation: fnv_nif::anim::Channel::Static(None),
+                scale: fnv_nif::anim::Channel::Static(None),
+                euler: None,
+                per_cycle: None,
+            })
+        };
+        Clip {
+            name: "TorchIdle".to_string(),
+            start: 0.0,
+            stop: 1.0,
+            frequency: 1.0,
+            cycle_type: 0,
+            tracks: vec![
+                ("Bip01 L Clavicle".to_string(), mk(shoulder_pos)),
+                ("Bip01 L Hand".to_string(), mk(hand_pos)),
+            ],
+            priorities: vec![0, 0],
+            skipped: 0,
+            accum_root: None,
+            text_keys: Vec::new(),
+            visibility: Vec::new(),
+            emitters: Vec::new(),
+            materials: Vec::new(),
+            free: Vec::new(),
+            free_visibility: Vec::new(),
+            lights: Vec::new(),
+            head_track: None,
+        }
+    }
+
+    #[test]
+    fn w9_1p_torch_pose_projects_socket_inside_75deg_frustum() {
+        // Synthetic 1P skeleton where Spine2 + torchidle.kf clavicle tracks push the Torch
+        // socket far outside the left edge of the 75 deg 1P frustum (x = -42, y = 14 -> x/y = -3.0).
+        let names = vec![
+            Some("Bip01 Spine2".to_string()),
+            Some("Camera1st".to_string()),
+            Some("Bip01 L Clavicle".to_string()),
+            Some("Bip01 L Hand".to_string()),
+            Some("Torch".to_string()),
+        ];
+        let by_name: HashMap<String, usize> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.clone().map(|s| (s, i)))
+            .collect();
+        let skel = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names,
+            parents: vec![None, Some(0), Some(0), Some(2), Some(3)],
+            locals: vec![
+                Transform::from_translation(Vec3::new(0.0, 0.0, 100.0)),
+                Transform::from_translation(Vec3::new(0.0, 0.0, 18.0)),
+                Transform::from_translation(Vec3::new(-10.0, 0.0, 0.0)),
+                Transform::from_translation(Vec3::new(-10.0, 10.0, -5.0)),
+                Transform::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            by_name,
+            bind_world: Vec::new(),
+            bbx_half_width: None,
+        });
+        let nodes = vec![
+            Entity::from_bits(10),
+            Entity::from_bits(11),
+            Entity::from_bits(12),
+            Entity::from_bits(13),
+            Entity::from_bits(14),
+        ];
+        let clip = make_torch_clip([-28.0, 4.0, -10.0], [-14.0, 6.0, -18.0]);
+        let mut anim = Animator::new(skel, nodes, None);
+
+        let socket = pose(&mut anim, &clip, 0.2).expect("1P torch socket entity");
+        assert_eq!(socket, Entity::from_bits(14));
+
+        let cam_pos = Vec3::from(anim.model_space(1).translation);
+        let torch_pos = Vec3::from(anim.model_space(4).translation);
+        let cam_rel = torch_pos - cam_pos;
+        assert!(
+            is_in_1p_lower_left_frustum(cam_rel, TORCH_1P_FRUSTUM_FOV_Y_DEG, TORCH_1P_ASPECT),
+            "1P Torch socket must project inside 75 deg lower-left frustum, got cam_rel={cam_rel:?}"
+        );
+    }
+
+    #[test]
+    fn w9_3p_torch_pose_leaves_non_1p_skeleton_unclamped() {
+        let names = vec![
+            Some("Bip01 Spine2".to_string()),
+            Some("Bip01 L Clavicle".to_string()),
+            Some("Bip01 L Hand".to_string()),
+            Some("Torch".to_string()),
+        ];
+        let by_name: HashMap<String, usize> = names
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| n.clone().map(|s| (s, i)))
+            .collect();
+        let skel = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names,
+            parents: vec![None, Some(0), Some(1), Some(2)],
+            locals: vec![
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Transform::from_translation(Vec3::new(0.0, 4.0, 0.0)),
+            ],
+            by_name,
+            bind_world: Vec::new(),
+            bbx_half_width: None,
+        });
+        let nodes = vec![
+            Entity::from_bits(20),
+            Entity::from_bits(21),
+            Entity::from_bits(22),
+            Entity::from_bits(23),
+        ];
+        let clip = make_torch_clip([-28.0, 4.0, -10.0], [-14.0, 6.0, -18.0]);
+        let mut anim = Animator::new(skel, nodes, None);
+
+        let socket = pose(&mut anim, &clip, 0.2).expect("3P torch socket entity");
+        assert_eq!(socket, Entity::from_bits(23));
+        assert_eq!(anim.locals[1].translation, Vec3::new(-28.0, 4.0, -10.0));
+    }
 }

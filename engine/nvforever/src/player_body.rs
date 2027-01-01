@@ -3566,17 +3566,7 @@ struct OblivionBodyTelemetryLocal {
 /// Convert a weapon holder's Bevy-space `world_rot` back into native game space
 /// (`+Z` up, `+Y` forward) and compute `(aim_axis, upright_dot, forward_dot)`.
 fn compute_weapon_pose_axes(world_rot: Quat, look_dir: Vec3, is_bow: bool) -> (Vec3, f32, f32) {
-    // `WorldRoot` applies `game_to_bevy()` (`Rx(-90 deg)`), so rotate back
-    // into native game space (`+Z` up) before measuring bow or melee weapon axes.
-    let game_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * world_rot;
-    if is_bow {
-        let aim = (game_rot * Vec3::X).normalize_or(Vec3::Y);
-        let limbs_up = (game_rot * Vec3::Y).normalize_or(Vec3::Z);
-        (aim, limbs_up.dot(Vec3::Z), aim.dot(look_dir))
-    } else {
-        let tip = (game_rot * Vec3::Y).normalize_or(Vec3::Y);
-        (tip, tip.dot(Vec3::Z), tip.dot(look_dir))
-    }
+    nvf_oblivion::player_pose_metrics::compute_weapon_pose_axes(world_rot, look_dir, is_bow)
 }
 
 /// Read-only Wave 3 telemetry observer for D07 live 1P/3P `weapon_pose_sample` (actual parent
@@ -3594,8 +3584,9 @@ fn observe_oblivion_weapon_and_head_telemetry(
     settings_file: Option<Res<nvf_play::settings::SettingsFile>>,
     parents: Query<&ChildOf>,
     transforms: Query<(&Transform, &GlobalTransform)>,
-    head_meshes: Query<(Option<&Name>, &Mesh3d)>,
+    head_meshes: Query<(Option<&Name>, &Mesh3d, Option<&bevy::mesh::skinning::SkinnedMesh>)>,
     meshes: Res<Assets<Mesh>>,
+    inverse_bindposes: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut local: Local<OblivionBodyTelemetryLocal>,
 ) {
     let Some(b) = body.body.as_ref() else {
@@ -3768,8 +3759,13 @@ fn observe_oblivion_weapon_and_head_telemetry(
         });
 
     if race_menu.is_some() || committed_now {
-        let mut skull_candidates: Vec<nvf_oblivion::player_pose_metrics::SkullMeshCandidate<'_>> =
-            Vec::new();
+        type RawSkullEntry<'a> = (
+            &'a str,
+            &'a [[f32; 3]],
+            Option<bevy::math::Affine3A>,
+            Option<(&'a [[u16; 4]], &'a [[f32; 4]], Vec<Mat4>)>,
+        );
+        let mut raw_skulls: Vec<RawSkullEntry<'_>> = Vec::new();
         let mut hair_verts: Vec<[f32; 3]> = Vec::new();
         let mut hair_nif = String::new();
         let rig_inv = transforms
@@ -3780,8 +3776,9 @@ fn observe_oblivion_weapon_and_head_telemetry(
             if !matches!(d.head_kind, HeadPartKind::Skull | HeadPartKind::Hair) {
                 continue;
             }
-            let Ok((name_opt, mesh_h)) = head_meshes.get(d.entity) else { continue };
-            let Some(pts) = extract_mesh_positions(d.cpu_mesh.as_deref(), meshes.get(&mesh_h.0)) else {
+            let Ok((name_opt, mesh_h, skinned_opt)) = head_meshes.get(d.entity) else { continue };
+            let gpu_mesh = meshes.get(&mesh_h.0);
+            let Some(pts) = extract_mesh_positions(d.cpu_mesh.as_deref(), gpu_mesh) else {
                 continue;
             };
             let rel = rig_inv.and_then(|inv| {
@@ -3790,26 +3787,78 @@ fn observe_oblivion_weapon_and_head_telemetry(
                     .ok()
                     .map(|(_, g)| inv * g.affine())
             });
+            let skin_entry = skinned_opt
+                .zip(rig_inv)
+                .and_then(|(sm, inv)| {
+                    let binds = inverse_bindposes.get(&sm.inverse_bindposes)?;
+                    let src_mesh = d.cpu_mesh.as_deref().or(gpu_mesh)?;
+                    let (
+                        Some(bevy::mesh::VertexAttributeValues::Uint16x4(ji)),
+                        Some(bevy::mesh::VertexAttributeValues::Float32x4(jw)),
+                    ) = (
+                        src_mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+                        src_mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+                    )
+                    else {
+                        return None;
+                    };
+                    let mats: Vec<Mat4> = sm
+                        .joints
+                        .iter()
+                        .zip(binds.iter())
+                        .map(|(&joint, inv_bind)| {
+                            transforms.get(joint).map_or(Mat4::IDENTITY, |(_, g)| {
+                                Mat4::from(inv * g.affine()) * *inv_bind
+                            })
+                        })
+                        .collect();
+                    Some((ji.as_slice(), jw.as_slice(), mats))
+                });
             let label = name_opt.map_or("", |n| n.as_str());
             match d.head_kind {
                 HeadPartKind::Hair => {
                     if hair_nif.is_empty() && !label.is_empty() {
                         hair_nif = label.to_string();
                     }
+                    let skin_ref = skin_entry.as_ref().map(|(ji, jw, mats)| {
+                        nvf_oblivion::player_pose_metrics::SkinFrameData {
+                            joint_indices: ji,
+                            joint_weights: jw,
+                            skin_mats: mats,
+                        }
+                    });
                     let aligned =
-                        nvf_oblivion::player_pose_metrics::transform_mesh_positions(pts, rel);
+                        nvf_oblivion::player_pose_metrics::align_mesh_positions_to_common_frame(
+                            pts,
+                            rel,
+                            skin_ref.as_ref(),
+                        );
                     hair_verts.extend_from_slice(&aligned);
                 }
                 HeadPartKind::Skull => {
-                    skull_candidates.push(nvf_oblivion::player_pose_metrics::SkullMeshCandidate {
-                        label,
-                        local_verts: pts,
-                        rel,
-                    });
+                    raw_skulls.push((label, pts, rel, skin_entry));
                 }
                 HeadPartKind::Headgear | HeadPartKind::Other => {}
             }
         }
+        let skull_candidates: Vec<nvf_oblivion::player_pose_metrics::SkullMeshCandidate<'_>> =
+            raw_skulls
+                .iter()
+                .map(|(label, pts, rel, skin_entry)| {
+                    nvf_oblivion::player_pose_metrics::SkullMeshCandidate {
+                        label,
+                        local_verts: pts,
+                        rel: *rel,
+                        skin: skin_entry.as_ref().map(|(ji, jw, mats)| {
+                            nvf_oblivion::player_pose_metrics::SkinFrameData {
+                                joint_indices: ji,
+                                joint_weights: jw,
+                                skin_mats: mats,
+                            }
+                        }),
+                    }
+                })
+                .collect();
         let (primary_label, head_verts, head_aligned_verts) =
             nvf_oblivion::player_pose_metrics::select_primary_skull_metrics(&skull_candidates);
         let head_nif = primary_label.to_string();
@@ -4070,6 +4119,7 @@ fn consume_oblivion_combat_anim_and_attachments(
     mut models: ModelCtx,
     mut shield_holds: Query<(Entity, &mut crate::weapons::ShieldHold), With<crate::oblivion_combat_render::PlayerShield>>,
     mut transforms: Query<&mut Transform>,
+    time: Option<Res<Time>>,
     player: Option<Res<Player>>,
     (bow_mounts, staff_mounts): (
         Query<&nvf_oblivion::equipment_pose::BowMount>,
@@ -4191,6 +4241,30 @@ fn consume_oblivion_combat_anim_and_attachments(
         }
         b.third.animator.cut(TAG_ATTACK);
         *shield_block_loop_active = false;
+    }
+
+    // 1a. When a 1H melee weapon is paired with an active shield in 1P (`142-ref_33`),
+    //     blend `_1stperson/blockidle.kf` tracks onto the left-arm hierarchy
+    //     (`Bip01 L Clavicle` descendants) so the left forearm and shield stay visible
+    //     at rest and rise cleanly into guard on block while preserving the right-hand
+    //     1H weapon pose.
+    if in_hand
+        && nvf_oblivion::combat_render::should_blend_1p_shield_left_arm(shield_active, has_1h_melee)
+    {
+        if let (Some(first), Some(cache)) = (b.first.as_mut(), parts.as_deref_mut()) {
+            let mut ctx = ActorCtx { cache, models: &mut models };
+            if let Some(clip) = ctx.clip(r"meshes\characters\_1stperson\blockidle.kf") {
+                let secs = time.as_deref().map_or(0.0, Time::elapsed_secs);
+                if nvf_oblivion::combat_render::blend_1p_shield_left_arm_pose(
+                    &mut first.animator,
+                    &clip,
+                    secs,
+                    shield_blocking,
+                ) {
+                    first.animator.apply(&mut transforms);
+                }
+            }
+        }
     }
 
     let Some(obl) = combat_state.as_deref() else {
