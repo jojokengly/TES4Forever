@@ -202,6 +202,16 @@ pub fn add_reset_hook(app: &mut App, f: fn(&mut World)) {
     app.world_mut().resource_mut::<ResetHooks>().0.push(f);
 }
 
+/// Invoke every callback registered via [`add_reset_hook`].
+pub fn run_reset_hooks(world: &mut World) {
+    let Some(hooks) = world.get_resource::<ResetHooks>().map(|h| h.0.clone()) else {
+        return;
+    };
+    for f in hooks {
+        f(world);
+    }
+}
+
 pub fn add_save_hook(app: &mut App, h: SaveHook) {
     app.init_resource::<SaveHooks>();
     app.world_mut().resource_mut::<SaveHooks>().0.push(h);
@@ -363,6 +373,9 @@ pub fn reload_for_pilot(world: &mut World, load: PendingLoad, start: crate::Play
     world.resource_mut::<crate::softlock::SoftlockWatch>().reset();
     world.resource_mut::<Messages<crate::loading::TravelRequest>>().clear();
     world.resource_mut::<Messages<SaveRequest>>().clear();
+    if nvf_assets::data::oblivion_game() {
+        run_reset_hooks(world);
+    }
     Ok(())
 }
 
@@ -1815,6 +1828,9 @@ fn apply_engine(world: &mut World) {
     // the console held across a change of state is dropped with the old game (#8482).
     if let Some(mut c) = world.get_resource_mut::<crate::console::Console>() {
         c.clear_line();
+    }
+    if nvf_assets::data::oblivion_game() {
+        run_reset_hooks(world);
     }
     replay_claims(world);
     // The player's tweak: a load turns god mode off [design: docs/design/tweaks.md].

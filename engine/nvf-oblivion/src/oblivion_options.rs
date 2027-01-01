@@ -1900,7 +1900,7 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(
             PostStartup,
             apply_oblivion_install_control_defaults_system
-                .after(nvf_play::bindings::apply_stored)
+                .before(nvf_play::bindings::apply_stored)
                 .run_if(nvf_assets::data::oblivion_game),
         )
         .add_systems(Update, benchmark::poll.before(draw_options))
@@ -6769,5 +6769,102 @@ Toggle POV=002FFFFF
         assert!(!apply_oblivion_install_control_defaults("", "", &mut b));
         assert_eq!(b.get(Control::ReadyItem), ready_before);
         assert_eq!(b.get(Control::TogglePov), pov_before);
+    }
+
+    #[test]
+    fn w8_r3_post_startup_install_defaults_run_before_apply_stored_on_partial_and_settings_only_ini() {
+        let prev_obl = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("tes4f_w8_r3_ctrl_defaults_{stamp}"));
+        let data_dir = root.join("Data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::write(root.join("Oblivion_default.ini"), SYNTH_OBLIVION_DEFAULT_INI).unwrap();
+
+        let vfs = std::sync::Arc::new(fnv_vfs::Vfs::open(&data_dir, &[]).unwrap());
+        let nif_schema_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+        let schema = std::sync::Arc::new(fnv_nif::Schema::load_dir(&nif_schema_dir).unwrap());
+        let game_data = GameData::new(vfs, schema);
+
+        // (a) Existing settings-only TES4Forever.ini (has [Settings], NO [Controls]):
+        //     apply_oblivion_install_control_defaults_system runs BEFORE apply_stored, so live
+        //     Bindings AND the backfilled INI both get Ready Item=F and Toggle POV=R + MiddleMouse!
+        let ini_a = root.join("TES4Forever_settings_only.ini");
+        std::fs::write(&ini_a, "[Settings]\nfirst-person-body = true\n").unwrap();
+        {
+            let mut app = App::new();
+            app.insert_resource(game_data.clone())
+                .insert_resource(nvf_play::settings::SettingsFile(Some(ini_a.clone())))
+                .init_resource::<Bindings>()
+                .add_systems(
+                    PostStartup,
+                    (
+                        apply_oblivion_install_control_defaults_system
+                            .before(nvf_play::bindings::apply_stored)
+                            .run_if(nvf_assets::data::oblivion_game),
+                        nvf_play::bindings::apply_stored,
+                    ),
+                );
+            app.update();
+
+            let b = app.world().resource::<Bindings>();
+            assert_eq!(
+                b.get(Control::ReadyItem),
+                bindings::Binding { key: Some(KeyCode::KeyF), mouse: None },
+                "settings-only INI must receive Ready Item=KeyF from Oblivion_default.ini"
+            );
+            assert_eq!(
+                b.get(Control::TogglePov),
+                bindings::Binding { key: Some(KeyCode::KeyR), mouse: Some(MouseButton::Middle) },
+                "settings-only INI must receive Toggle POV=KeyR+MiddleMouse from Oblivion_default.ini"
+            );
+            let backfilled = std::fs::read_to_string(&ini_a).unwrap();
+            assert_eq!(ini_controls_value(&backfilled, "Ready Item"), Some("F"));
+            assert_eq!(ini_controls_value(&backfilled, "Toggle POV"), Some("R, Middle Mouse"));
+        }
+
+        // (b) Existing partial INI with ONLY explicit Ready Item=G (no Toggle POV):
+        //     live Bindings AND backfilled INI keep Ready Item=G while setting Toggle POV=R, Middle Mouse!
+        let ini_b = root.join("TES4Forever_partial_controls.ini");
+        std::fs::write(&ini_b, "[Controls]\nReady Item = G\n").unwrap();
+        {
+            let mut app = App::new();
+            app.insert_resource(game_data)
+                .insert_resource(nvf_play::settings::SettingsFile(Some(ini_b.clone())))
+                .init_resource::<Bindings>()
+                .add_systems(
+                    PostStartup,
+                    (
+                        apply_oblivion_install_control_defaults_system
+                            .before(nvf_play::bindings::apply_stored)
+                            .run_if(nvf_assets::data::oblivion_game),
+                        nvf_play::bindings::apply_stored,
+                    ),
+                );
+            app.update();
+
+            let b = app.world().resource::<Bindings>();
+            assert_eq!(
+                b.get(Control::ReadyItem),
+                bindings::Binding { key: Some(KeyCode::KeyG), mouse: None },
+                "explicit Ready Item=G in user INI must be preserved"
+            );
+            assert_eq!(
+                b.get(Control::TogglePov),
+                bindings::Binding { key: Some(KeyCode::KeyR), mouse: Some(MouseButton::Middle) },
+                "omitted Toggle POV must still come from Oblivion_default.ini"
+            );
+            let backfilled = std::fs::read_to_string(&ini_b).unwrap();
+            assert_eq!(ini_controls_value(&backfilled, "Ready Item"), Some("G"));
+            assert_eq!(ini_controls_value(&backfilled, "Toggle POV"), Some("R, Middle Mouse"));
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+        nvf_assets::data::set_oblivion_game(prev_obl);
     }
 }

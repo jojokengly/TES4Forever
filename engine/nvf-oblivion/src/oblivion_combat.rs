@@ -5443,4 +5443,260 @@ mod w5_block_idle_tests {
             Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_FIRST)))
         );
     }
+
+    #[test]
+    fn w8_r3_reload_for_pilot_dispatches_reset_hooks_in_oblivion_and_skips_in_fnv() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let push_rec = |buf: &mut Vec<u8>, sig: &[u8; 4], id: u32, payload: &[u8]| {
+            buf.extend_from_slice(sig);
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&id.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(payload);
+        };
+        let make_weap_data = |weap_type: u32, dmg: u16| {
+            let mut data = [0u8; 30];
+            data[0..4].copy_from_slice(&weap_type.to_le_bytes());
+            data[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+            data[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+            data[20..24].copy_from_slice(&100i32.to_le_bytes());
+            data[28..30].copy_from_slice(&dmg.to_le_bytes());
+            data
+        };
+        let make_mgef_data = |assoc_id: u32| {
+            let mut data = [0u8; 16];
+            data[8..12].copy_from_slice(&assoc_id.to_le_bytes());
+            data
+        };
+
+        const WEAP_ID: u32 = 0x0000_4001;
+        const MGEF_BWDA: u32 = 0x0000_4010;
+        const SPEL_AB: u32 = 0x0000_4020;
+        const NPC_BASE: u32 = 0x0000_4030;
+        const CELL_ID: u32 = 0x0000_4040;
+        const NPC_REF: u32 = 0x0000_4050;
+
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&8i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let hpay = write_subrecords(&[sub(*b"HEDR", &hedr)]);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hpay);
+
+        push_rec(
+            &mut bytes,
+            b"WEAP",
+            WEAP_ID,
+            &write_subrecords(&[sub(*b"EDID", b"SynthReloadBound\0"), sub(*b"DATA", &make_weap_data(0, 10))]),
+        );
+        push_rec(
+            &mut bytes,
+            b"MGEF",
+            MGEF_BWDA,
+            &write_subrecords(&[sub(*b"EDID", b"BWDA\0"), sub(*b"DATA", &make_mgef_data(WEAP_ID))]),
+        );
+        let mut spit_ab = [0u8; 16];
+        spit_ab[0..4].copy_from_slice(&4u32.to_le_bytes());
+        push_rec(
+            &mut bytes,
+            b"SPEL",
+            SPEL_AB,
+            &write_subrecords(&[sub(*b"EDID", b"SynthReloadAb\0"), sub(*b"SPIT", &spit_ab), sub(*b"EFID", b"BWDA")]),
+        );
+        push_rec(
+            &mut bytes,
+            b"NPC_",
+            NPC_BASE,
+            &write_subrecords(&[sub(*b"EDID", b"SynthReloadNpc\0"), sub(*b"SPLO", &SPEL_AB.to_le_bytes())]),
+        );
+        let mut cell_children = Vec::new();
+        push_rec(
+            &mut cell_children,
+            b"ACHR",
+            NPC_REF,
+            &write_subrecords(&[sub(*b"NAME", &NPC_BASE.to_le_bytes()), sub(*b"DATA", &[0u8; 24])]),
+        );
+        let mut temp_grup = Vec::new();
+        temp_grup.extend_from_slice(b"GRUP");
+        temp_grup.extend_from_slice(&((20 + cell_children.len()) as u32).to_le_bytes());
+        temp_grup.extend_from_slice(&CELL_ID.to_le_bytes());
+        temp_grup.extend_from_slice(&9u32.to_le_bytes());
+        temp_grup.extend_from_slice(&0u32.to_le_bytes());
+        temp_grup.extend_from_slice(&cell_children);
+        let mut cell_grup = Vec::new();
+        cell_grup.extend_from_slice(b"GRUP");
+        cell_grup.extend_from_slice(&((20 + temp_grup.len()) as u32).to_le_bytes());
+        cell_grup.extend_from_slice(&CELL_ID.to_le_bytes());
+        cell_grup.extend_from_slice(&6u32.to_le_bytes());
+        cell_grup.extend_from_slice(&0u32.to_le_bytes());
+        cell_grup.extend_from_slice(&temp_grup);
+        push_rec(
+            &mut bytes,
+            b"CELL",
+            CELL_ID,
+            &write_subrecords(&[sub(*b"EDID", b"SynthReloadCell\0"), sub(*b"DATA", &[1u8])]),
+        );
+        bytes.extend_from_slice(&cell_grup);
+
+        let plugins: &'static [Plugin] = Box::leak(Box::new([
+            Plugin::parse(&bytes, "SynthReloadPilot.esm".to_string()).expect("parse plugin"),
+        ]));
+        let lo: &'static LoadOrder<'static> =
+            Box::leak(Box::new(LoadOrder::new(plugins).expect("lo")));
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema: &'static Schema =
+            Box::leak(Box::new(Schema::load_dir(&schema_dir).expect("load oblivion schema")));
+        let forms: &'static fnv_sim::FormStore =
+            Box::leak(Box::new(fnv_sim::FormStore::build(lo, schema)));
+        let refs: &'static fnv_sim::RefTable =
+            Box::leak(Box::new(fnv_sim::RefTable::build(lo, schema)));
+        let index: &'static fnv_world::WorldIndex =
+            Box::leak(Box::new(fnv_world::WorldIndex::build(lo, schema)));
+
+        let start = nvf_play::PlayData {
+            lo,
+            schema,
+            index,
+            world: 0,
+            interior: Some(CELL_ID),
+            eye: [0.0, 0.0, 128.0],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        };
+
+        let make_app = |plugins: &[Plugin]| {
+            let mut app = App::new();
+            nvf_play::save::add_reset_hook(&mut app, reset_npc_ability_bound_weapon_cache);
+            let mut sim_world = fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default());
+            let _ = sim_world.inventory_mut(FormId(NPC_REF)).expect("materialize npc");
+            app.add_plugins(nvf_play::softlock::SoftlockPlugin)
+                .init_resource::<NpcAbilityBoundWeaponCache>()
+                .init_resource::<Time<Virtual>>()
+                .add_message::<nvf_play::loading::TravelRequest>()
+                .add_message::<nvf_play::save::SaveRequest>()
+                .insert_resource(SimState { forms, refs, world: sim_world })
+                .insert_resource(ScriptState::over_plugins(plugins));
+            app
+        };
+
+        let prev_obl = nvf_assets::data::oblivion_game();
+
+        // (1) Oblivion active: live `reload_for_pilot` replaces `sim.world` IN PLACE (same
+        //     `SimState` allocation & same `LoadOrder`) and dispatches `ResetHooks`, clearing
+        //     `NpcAbilityBoundWeaponCache` so the reused NPC FormID re-equips on the next pass!
+        nvf_assets::data::set_oblivion_game(true);
+        {
+            let mut app = make_app(plugins);
+            let world_ptr_before =
+                &app.world().resource::<SimState>().world as *const fnv_sim::World as usize;
+            {
+                let mut cache = app.world_mut().remove_resource::<NpcAbilityBoundWeaponCache>().unwrap();
+                let mut sim = app.world_mut().resource_mut::<SimState>();
+                assert_eq!(
+                    cache.process_actor(lo, &mut sim.world, FormId(NPC_REF)),
+                    Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_ID)))
+                );
+                assert!(cache.completed_actors.contains(&FormId(NPC_REF)));
+                app.world_mut().insert_resource(cache);
+            }
+
+            let snap = app
+                .world()
+                .resource::<ScriptState>()
+                .rt
+                .as_ref()
+                .unwrap()
+                .game
+                .snapshot();
+            let load = nvf_play::save::PendingLoad {
+                path: std::path::PathBuf::from("synth_reload.nvf"),
+                body: nvf_play::save::new_save_body(
+                    snap,
+                    nvf_play::save::EngineSnapshot::default(),
+                    fnv_save::SaveGameKind::Oblivion,
+                ),
+                code_mod_versions: Vec::new(),
+                order: None,
+            };
+            nvf_play::save::reload_for_pilot(app.world_mut(), load, start)
+                .expect("reload_for_pilot must succeed");
+
+            let world_ptr_after =
+                &app.world().resource::<SimState>().world as *const fnv_sim::World as usize;
+            assert_eq!(
+                world_ptr_before, world_ptr_after,
+                "reload_for_pilot replaces sim.world in place at the same address"
+            );
+            assert!(
+                app.world()
+                    .resource::<NpcAbilityBoundWeaponCache>()
+                    .completed_actors
+                    .is_empty(),
+                "reload_for_pilot must dispatch ResetHooks and clear NpcAbilityBoundWeaponCache"
+            );
+
+            // Re-materialize NPC in the fresh in-place world and verify re-equip succeeds!
+            let mut cache = app.world_mut().remove_resource::<NpcAbilityBoundWeaponCache>().unwrap();
+            let mut sim = app.world_mut().resource_mut::<SimState>();
+            let _ = sim.world.inventory_mut(FormId(NPC_REF)).expect("re-materialize npc");
+            assert_eq!(
+                cache.process_actor(lo, &mut sim.world, FormId(NPC_REF)),
+                Some(NpcBoundWeaponOutcome::CompletedEquipped(FormId(WEAP_ID)))
+            );
+            app.world_mut().insert_resource(cache);
+        }
+
+        // (2) Negative control (!oblivion_game): `reload_for_pilot` must NOT dispatch the
+        //     Oblivion-gated ResetHooks callback (preserving FNV/FO3 cross-game isolation).
+        nvf_assets::data::set_oblivion_game(false);
+        {
+            let mut app = make_app(plugins);
+            app.world_mut()
+                .resource_mut::<NpcAbilityBoundWeaponCache>()
+                .completed_actors
+                .insert(FormId(NPC_REF));
+            let snap = app
+                .world()
+                .resource::<ScriptState>()
+                .rt
+                .as_ref()
+                .unwrap()
+                .game
+                .snapshot();
+            let load = nvf_play::save::PendingLoad {
+                path: std::path::PathBuf::from("synth_reload_fnv.nvf"),
+                body: nvf_play::save::new_save_body(
+                    snap,
+                    nvf_play::save::EngineSnapshot::default(),
+                    fnv_save::SaveGameKind::Fnv,
+                ),
+                code_mod_versions: Vec::new(),
+                order: None,
+            };
+            nvf_play::save::reload_for_pilot(app.world_mut(), load, start)
+                .expect("reload_for_pilot must succeed in non-Oblivion mode");
+            assert!(
+                app.world()
+                    .resource::<NpcAbilityBoundWeaponCache>()
+                    .completed_actors
+                    .contains(&FormId(NPC_REF)),
+                "non-Oblivion reload_for_pilot must NOT invoke Oblivion-gated ResetHooks"
+            );
+        }
+
+        nvf_assets::data::set_oblivion_game(prev_obl);
+    }
 }
