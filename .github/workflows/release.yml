@@ -55,7 +55,7 @@ jobs:
   # release still goes out without the AppImage and the run shows a warning.
   appimage:
     # The switch: `true` puts an AppImage into every release, `false` into none (no warning then).
-    if: true
+    if: false
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -6,7 +6,7 @@ members = ["nvf-assets", "nvf-base", "nvf-cli", "nvf-shader-types", "nvf-ui", "n
 exclude = ["vendor/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx-shaders-spv", "vendor/opus-rs"]
 
 [workspace.package]
-version = "0.1.0-unofficial"
+version = "0.1.0-unofficial-2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 

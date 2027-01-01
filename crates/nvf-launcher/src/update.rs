@@ -1091,7 +1091,7 @@ mod tests {
     fn archives_are_named_as_the_release_names_them() {
         let release = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/workflows/release.yml")).unwrap();
         assert!(release.contains(&format!("archive_name: {ARCHIVE_PREFIX}-${{{{ inputs.tag || github.ref_name }}}}")), "release.yml's archive_name changed");
-        assert!(REPO_DOWNLOADS.contains("/TES4Forever/") && news::RELEASES.contains("/TES4Forever/"), "updates come from this project's releases (TES4Forever #3)");
+        assert!(REPO_DOWNLOADS[0].contains("/TES4Forever/") && news::RELEASES.contains("/TES4Forever/"), "updates come from this project's releases (TES4Forever #3)");
     }
 
     #[test]
@@ -1121,7 +1121,6 @@ mod tests {
             format!("{base}v0.7.0/x.zip"),
             format!("{base}v0.8.0/../v0.7.0/x.zip"),
             format!("{base}v0.8.0/"),
-            format!("{moved}v0.7.0/x.zip"),
             "https://github.com/Forever-Engine/else/releases/download/v0.8.0/x.zip".to_string(),
             "https://github.com/Forever-Engine-x/NVForever/releases/download/v0.8.0/x.zip".to_string(),
             "https://github.com/someone/else/releases/download/v0.8.0/x.zip".to_string(),
