@@ -91,7 +91,11 @@ impl Plugin for OblivionCombatPlugin {
             .add_message::<OblivionAnimRequest>()
             .add_systems(
                 Update,
-                (sync_oblivion_combat_from_world, sync_oblivion_encumbrance_and_fatigue)
+                (
+                    sync_oblivion_combat_from_world,
+                    sync_oblivion_encumbrance_and_fatigue,
+                    sync_oblivion_npc_ability_bound_weapons,
+                )
                     .chain()
                     // Zeroes the frame's MoveIntent when the player cannot move, so it runs
                     // once the frame's input is read and after the code mods' input snapshot
@@ -1805,6 +1809,247 @@ fn collect_passive_abilities_with_rng(
         }
     })();
     visiting.remove(&form_id);
+}
+
+/// Documented TES4 Bound Weapon `MGEF` 4-byte effect codes
+/// (`UESP Tes4Mod:Mod File Format/MGEF`).
+pub const TES4_BOUND_WEAPON_EFFECT_CODES: [[u8; 4]; 5] = [
+    *b"BWDA", // Bound Dagger
+    *b"BWMA", // Bound Mace
+    *b"BSWD", // Bound Sword
+    *b"BAXE", // Bound Axe
+    *b"BBOW", // Bound Bow
+];
+
+/// Builds a map from each TES4 Bound Weapon `MGEF` 4-byte signature (`BWDA`/`BWMA`/
+/// `BSWD`/`BAXE`/`BBOW`) to its winning non-deleted `WEAP` `associated_item` FormID
+/// decoded from `MGEF.DATA[8..12]` (`schemas/oblivion/gameplay.json`).
+pub fn resolve_bound_weapon_mgef_items(
+    lo: &fnv_esm::LoadOrder,
+) -> std::collections::HashMap<[u8; 4], FormId> {
+    let mut map = std::collections::HashMap::new();
+    for defs in lo.index.values() {
+        let Some(last) = defs.last() else { continue };
+        let rec = lo.records[last.plugin as usize][last.ordinal as usize];
+        if &rec.header.sig != b"MGEF" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            continue;
+        }
+        let Ok(subs) = rec.subrecords() else { continue };
+        let mut edid_code: Option<[u8; 4]> = None;
+        let mut assoc_raw: u32 = 0;
+        for s in &subs {
+            if &s.sig == b"EDID" {
+                let trimmed = s
+                    .data
+                    .iter()
+                    .copied()
+                    .take_while(|&b| b != 0)
+                    .collect::<Vec<u8>>();
+                if trimmed.len() == 4 {
+                    let code = [
+                        trimmed[0].to_ascii_uppercase(),
+                        trimmed[1].to_ascii_uppercase(),
+                        trimmed[2].to_ascii_uppercase(),
+                        trimmed[3].to_ascii_uppercase(),
+                    ];
+                    if TES4_BOUND_WEAPON_EFFECT_CODES.contains(&code) {
+                        edid_code = Some(code);
+                    }
+                }
+            } else if &s.sig == b"DATA" && s.data.len() >= 12 {
+                // `MGEF.DATA`: flags (0..4), base_cost (4..8), associated_item (8..12).
+                assoc_raw = u32::from_le_bytes([s.data[8], s.data[9], s.data[10], s.data[11]]);
+            }
+        }
+        let Some(code) = edid_code else { continue };
+        if assoc_raw == 0 {
+            continue;
+        }
+        let Some(global_item) = lo.to_global(last.plugin as usize, assoc_raw) else {
+            continue;
+        };
+        let Some((_, wrec)) = lo.winner(global_item) else { continue };
+        if &wrec.header.sig == b"WEAP" && (wrec.header.flags & RECORD_DELETED_FLAG) == 0 {
+            map.insert(code, FormId(global_item));
+        }
+    }
+    map
+}
+
+/// Resolves all winning Bound Weapon `WEAP` FormIDs granted to `base` (`NPC_`) via
+/// passive `SPLO` `SPEL` Abilities (`SPIT.type == 4`) containing any Bound Weapon
+/// `MGEF` (`BWDA`/`BWMA`/`BSWD`/`BAXE`/`BBOW`). Strictly generic and record-driven:
+/// zero hardcoded NPC, spell, or weapon FormIDs/EDIDs.
+pub fn resolve_npc_ability_bound_weapons_with_map(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+    mgef_map: &std::collections::HashMap<[u8; 4], FormId>,
+) -> Vec<FormId> {
+    if mgef_map.is_empty() {
+        return Vec::new();
+    }
+    let Some((plugin, rec)) = lo.winner(base.0) else {
+        return Vec::new();
+    };
+    if &rec.header.sig != b"NPC_" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return Vec::new();
+    }
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        return Vec::new();
+    };
+    let Ok(subs) = rec.subrecords() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for s in &subs {
+        if &s.sig != b"SPLO" || s.data.len() != 4 {
+            continue;
+        }
+        let raw = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
+        if raw == 0 {
+            continue;
+        }
+        let Some(spell_global) = lo.to_global(pi, raw) else { continue };
+        let Some((_, srec)) = lo.winner(spell_global) else { continue };
+        if &srec.header.sig != b"SPEL" || (srec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            continue;
+        }
+        let Ok(ssubs) = srec.subrecords() else { continue };
+        // Strictly passive Abilities (`SPIT.type == 4`).
+        let is_ability = ssubs.iter().any(|sub| {
+            &sub.sig == b"SPIT"
+                && sub.data.len() >= 4
+                && u32::from_le_bytes([sub.data[0], sub.data[1], sub.data[2], sub.data[3]]) == 4
+        });
+        if !is_ability {
+            continue;
+        }
+        for sub in &ssubs {
+            let code_bytes = if (&sub.sig == b"EFID" || &sub.sig == b"EFIT") && sub.data.len() >= 4 {
+                [
+                    sub.data[0].to_ascii_uppercase(),
+                    sub.data[1].to_ascii_uppercase(),
+                    sub.data[2].to_ascii_uppercase(),
+                    sub.data[3].to_ascii_uppercase(),
+                ]
+            } else {
+                continue;
+            };
+            if let Some(&weap_id) = mgef_map.get(&code_bytes) {
+                if !out.contains(&weap_id) {
+                    out.push(weap_id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Convenience wrapper building the load-order Bound Weapon `MGEF` map on demand.
+pub fn resolve_npc_ability_bound_weapons(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+) -> Vec<FormId> {
+    let mgef_map = resolve_bound_weapon_mgef_items(lo);
+    resolve_npc_ability_bound_weapons_with_map(lo, base, &mgef_map)
+}
+
+/// Materializes and equips any passive `SPLO` Ability Bound Weapons for an unarmed
+/// Oblivion NPC reference in `world`. Returns the newly equipped `WEAP` FormIDs.
+pub fn equip_npc_ability_bound_weapons_for_actor(
+    lo: &fnv_esm::LoadOrder,
+    mgef_map: &std::collections::HashMap<[u8; 4], FormId>,
+    world: &mut fnv_sim::World,
+    actor: FormId,
+    base: FormId,
+) -> Vec<FormId> {
+    let already_has_weapon = world
+        .equipment(actor)
+        .is_some_and(|eq| eq.into_iter().any(|w| decode_tes4_weapon(lo, w).is_some()));
+    if already_has_weapon {
+        return Vec::new();
+    }
+    let weapons = resolve_npc_ability_bound_weapons_with_map(lo, base, mgef_map);
+    if weapons.is_empty() {
+        return Vec::new();
+    }
+    let mut equipped_now = Vec::new();
+    for weap_id in weapons {
+        let has_item = world.item_count(actor, weap_id).unwrap_or(0) > 0;
+        if !has_item && world.add_item(actor, weap_id, 1).is_err() {
+            continue;
+        }
+        if world.equip(actor, weap_id).is_ok() {
+            equipped_now.push(weap_id);
+        }
+    }
+    equipped_now
+}
+
+#[derive(Default)]
+pub(crate) struct NpcAbilityBoundWeaponCache {
+    lo_ptr: usize,
+    mgef_map: std::collections::HashMap<[u8; 4], FormId>,
+    equipped_checked: std::collections::HashSet<FormId>,
+}
+
+/// Generic TES4 NPC passive `SPLO` Ability Bound Weapon consumer: ensures enabled
+/// NPCs carrying an `SPLO` Ability (`SPIT.type == 4`) with a Bound Weapon `MGEF`
+/// (`BWDA`/`BWMA`/`BSWD`/`BAXE`/`BBOW`) materialize and equip the winning `MGEF`
+/// `associated_item` `WEAP` from the load order.
+pub(crate) fn sync_oblivion_npc_ability_bound_weapons(
+    play_world: Option<Res<PlayWorld>>,
+    mut sim: Option<ResMut<SimState>>,
+    script: Option<Res<ScriptState>>,
+    ai_state: Option<Res<crate::ai::OblivionAiSystemState>>,
+    mut cache: Local<NpcAbilityBoundWeaponCache>,
+) {
+    let (Some(pw), Some(sim_st)) = (play_world, sim.as_deref_mut()) else {
+        return;
+    };
+    let lo_ptr = pw.0.lo as *const fnv_esm::LoadOrder<'_> as usize;
+    if cache.lo_ptr != lo_ptr {
+        cache.lo_ptr = lo_ptr;
+        cache.mgef_map = resolve_bound_weapon_mgef_items(pw.0.lo);
+        cache.equipped_checked.clear();
+    }
+    if cache.mgef_map.is_empty() {
+        return;
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(ai) = ai_state.as_deref() {
+        for &fid in ai.npcs.keys() {
+            if fid != FormId::PLAYER_REF && !cache.equipped_checked.contains(&fid) {
+                candidates.push(fid);
+            }
+        }
+    }
+    if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
+        for &fid in rt.game.extra.keys() {
+            if fid != FormId::PLAYER_REF && !cache.equipped_checked.contains(&fid) {
+                candidates.push(fid);
+            }
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    for fid in candidates {
+        let Some(st) = sim_st.world.peek(fid) else { continue };
+        if !st.enabled() {
+            continue;
+        }
+        let base = st.base;
+        cache.equipped_checked.insert(fid);
+        let _ = equip_npc_ability_bound_weapons_for_actor(
+            pw.0.lo,
+            &cache.mgef_map,
+            &mut sim_st.world,
+            fid,
+            base,
+        );
+    }
 }
 
 /// Resolves all passive `SPEL` Abilities (`SPIT.type == 4`) granted by `base`'s `SPLO`
@@ -4682,5 +4927,209 @@ mod w5_block_idle_tests {
         assert_eq!(decoded.0, OblivionWeaponKind::Blade1H);
         assert!((decoded.1 - 1.4).abs() < 1e-4);
         assert!((decoded.3 - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn w8_generic_npc_splo_ability_bound_weapon_resolves_overrides_and_negative_controls() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin};
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let push_rec = |buf: &mut Vec<u8>, sig: &[u8; 4], id: u32, payload: &[u8]| {
+            buf.extend_from_slice(sig);
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&id.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(payload);
+        };
+        let make_header = |masters: &[&str]| {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&1.0f32.to_le_bytes());
+            hedr.extend_from_slice(&10i32.to_le_bytes());
+            hedr.extend_from_slice(&0x800u32.to_le_bytes());
+            let mut subs = vec![sub(*b"HEDR", &hedr)];
+            for m in masters {
+                let mut mn = m.as_bytes().to_vec();
+                mn.push(0);
+                subs.push(sub(*b"MAST", &mn));
+                subs.push(sub(*b"DATA", &0u64.to_le_bytes()));
+            }
+            let hpay = write_subrecords(&subs);
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&u32::from(masters.is_empty()).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&hpay);
+            bytes
+        };
+        let make_weap_data = |weap_type: u32, dmg: u16| {
+            let mut data = [0u8; 30];
+            data[0..4].copy_from_slice(&weap_type.to_le_bytes());
+            data[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+            data[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+            data[20..24].copy_from_slice(&100i32.to_le_bytes());
+            data[28..30].copy_from_slice(&dmg.to_le_bytes());
+            data
+        };
+        let make_mgef_data = |assoc_id: u32| {
+            let mut data = [0u8; 16];
+            data[8..12].copy_from_slice(&assoc_id.to_le_bytes());
+            data
+        };
+
+        const WEAP_ORIG: u32 = 0x0000_2001;
+        const WEAP_OVERRIDE: u32 = 0x0000_2002;
+        const MGEF_BWMA: u32 = 0x0000_2010;
+        const SPEL_ABILITY: u32 = 0x0000_2020;
+        const SPEL_CASTABLE: u32 = 0x0000_2021;
+        const NPC_WITH_ABILITY: u32 = 0x0000_2030;
+        const NPC_WITH_SPELL: u32 = 0x0000_2031;
+        const NPC_UNARMED: u32 = 0x0000_2032;
+
+        // Base synthetic master plugin.
+        let mut base_bytes = make_header(&[]);
+        push_rec(
+            &mut base_bytes,
+            b"WEAP",
+            WEAP_ORIG,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthBoundMace\0"),
+                sub(*b"DATA", &make_weap_data(2, 12)),
+            ]),
+        );
+        push_rec(
+            &mut base_bytes,
+            b"WEAP",
+            WEAP_OVERRIDE,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthBoundMaceAlt\0"),
+                sub(*b"DATA", &make_weap_data(2, 18)),
+            ]),
+        );
+        push_rec(
+            &mut base_bytes,
+            b"MGEF",
+            MGEF_BWMA,
+            &write_subrecords(&[
+                sub(*b"EDID", b"BWMA\0"),
+                sub(*b"DATA", &make_mgef_data(WEAP_ORIG)),
+            ]),
+        );
+        let mut spit_ability = [0u8; 16];
+        spit_ability[0..4].copy_from_slice(&4u32.to_le_bytes()); // Ability
+        push_rec(
+            &mut base_bytes,
+            b"SPEL",
+            SPEL_ABILITY,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthAbBoundMace\0"),
+                sub(*b"SPIT", &spit_ability),
+                sub(*b"EFID", b"BWMA"),
+            ]),
+        );
+        let mut spit_spell = [0u8; 16];
+        spit_spell[0..4].copy_from_slice(&0u32.to_le_bytes()); // Regular castable Spell (NOT Ability)
+        push_rec(
+            &mut base_bytes,
+            b"SPEL",
+            SPEL_CASTABLE,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthSpellBoundMace\0"),
+                sub(*b"SPIT", &spit_spell),
+                sub(*b"EFID", b"BWMA"),
+            ]),
+        );
+        push_rec(
+            &mut base_bytes,
+            b"NPC_",
+            NPC_WITH_ABILITY,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthCultistAbility\0"),
+                sub(*b"SPLO", &SPEL_ABILITY.to_le_bytes()),
+            ]),
+        );
+        push_rec(
+            &mut base_bytes,
+            b"NPC_",
+            NPC_WITH_SPELL,
+            &write_subrecords(&[
+                sub(*b"EDID", b"SynthCultistCastSpell\0"),
+                sub(*b"SPLO", &SPEL_CASTABLE.to_le_bytes()),
+            ]),
+        );
+        push_rec(
+            &mut base_bytes,
+            b"NPC_",
+            NPC_UNARMED,
+            &write_subrecords(&[sub(*b"EDID", b"SynthUnarmedNpc\0")]),
+        );
+
+        // (a) Base plugin: NPC with SPLO Ability containing BWMA resolves WEAP_ORIG;
+        //     non-Ability SPEL (SPIT.type == 0) and empty SPLO resolve empty (negative controls!).
+        {
+            let base_plugin =
+                Plugin::parse(&base_bytes, "SynthBase.esm".to_string()).expect("parse base");
+            let plugins = [base_plugin];
+            let lo = LoadOrder::new(&plugins).expect("base lo");
+            assert_eq!(
+                resolve_npc_ability_bound_weapons(&lo, FormId(NPC_WITH_ABILITY)),
+                vec![FormId(WEAP_ORIG)]
+            );
+            assert!(
+                resolve_npc_ability_bound_weapons(&lo, FormId(NPC_WITH_SPELL)).is_empty(),
+                "non-Ability SPEL (SPIT.type != 4) must not passively equip bound weapon"
+            );
+            assert!(
+                resolve_npc_ability_bound_weapons(&lo, FormId(NPC_UNARMED)).is_empty(),
+                "NPC without SPLO must remain unarmed without inventing a weapon"
+            );
+        }
+
+        // (b) Winning override replacing MGEF.associated_item equips WEAP_OVERRIDE,
+        //     and clearing NPC SPLO in an override removes the bound weapon cleanly!
+        let mut ov_bytes = make_header(&["SynthBase.esm"]);
+        push_rec(
+            &mut ov_bytes,
+            b"MGEF",
+            MGEF_BWMA,
+            &write_subrecords(&[
+                sub(*b"EDID", b"BWMA\0"),
+                sub(*b"DATA", &make_mgef_data(WEAP_OVERRIDE)),
+            ]),
+        );
+        let ov_plugin = Plugin::parse(&ov_bytes, "SynthOverride.esp".to_string()).expect("parse override");
+        {
+            let base_plugin =
+                Plugin::parse(&base_bytes, "SynthBase.esm".to_string()).expect("parse base");
+            let plugins = [base_plugin, ov_plugin];
+            let lo = LoadOrder::new(&plugins).expect("override lo");
+            assert_eq!(
+                resolve_npc_ability_bound_weapons(&lo, FormId(NPC_WITH_ABILITY)),
+                vec![FormId(WEAP_OVERRIDE)],
+                "winning MGEF.associated_item override must dynamically change resolved bound WEAP"
+            );
+        }
+
+        let mut clear_bytes = make_header(&["SynthBase.esm"]);
+        push_rec(
+            &mut clear_bytes,
+            b"NPC_",
+            NPC_WITH_ABILITY,
+            &write_subrecords(&[sub(*b"EDID", b"SynthCultistCleared\0")]),
+        );
+        let clear_plugin = Plugin::parse(&clear_bytes, "SynthClearSplo.esp".to_string()).expect("parse clear");
+        {
+            let base_plugin =
+                Plugin::parse(&base_bytes, "SynthBase.esm".to_string()).expect("parse base");
+            let plugins = [base_plugin, clear_plugin];
+            let lo = LoadOrder::new(&plugins).expect("clear lo");
+            assert!(
+                resolve_npc_ability_bound_weapons(&lo, FormId(NPC_WITH_ABILITY)).is_empty(),
+                "winning NPC override clearing SPLO must leave NPC unarmed"
+            );
+        }
     }
 }

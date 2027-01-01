@@ -587,11 +587,110 @@ fn sync_dialogue_rumors_and_refresh(
     }
 }
 
+/// Tracks edge-triggered `PointerState::Pressed` dispatches in `live_submenus` so both
+/// real mouse clicks and synthetic `play-test-keys` clicks execute once on press while
+/// deduplicating any trailing Bevy `UiPickingPlugin` `On<PointerClick>` on release.
+#[derive(Resource, Default)]
+pub(crate) struct SubmenuPointerDispatch {
+    synthetic_entity: Option<Entity>,
+    suppress_next_click: std::collections::HashSet<Entity>,
+}
+
+/// Returns `true` if `click_entity` should execute; `false` if it is the trailing
+/// `UiPickingPlugin` release click for a press already dispatched via `PointerState::Pressed`.
+pub(crate) fn should_dispatch_submenu_click(
+    dispatch: Option<&mut SubmenuPointerDispatch>,
+    click_entity: Entity,
+) -> bool {
+    let Some(d) = dispatch else {
+        return true;
+    };
+    if d.synthetic_entity == Some(click_entity) {
+        d.synthetic_entity = None;
+        return true;
+    }
+    if d.suppress_next_click.remove(&click_entity) {
+        return false;
+    }
+    true
+}
+
+/// Ensures every spawned `SubmenuAction` and `OblivionDialogServiceButton` entity carries
+/// `nvf_play::ui_pointer::Button` so `UiPointerPlugin` drives `PointerState::Pressed`.
+pub(crate) fn ensure_submenu_pointer_buttons(
+    mut commands: Commands,
+    added_actions: Query<Entity, (Added<SubmenuAction>, Without<nvf_play::ui_pointer::Button>)>,
+    added_services: Query<
+        Entity,
+        (Added<OblivionDialogServiceButton>, Without<nvf_play::ui_pointer::Button>),
+    >,
+) {
+    for entity in &added_actions {
+        commands.entity(entity).insert(nvf_play::ui_pointer::Button);
+    }
+    for entity in &added_services {
+        commands.entity(entity).insert(nvf_play::ui_pointer::Button);
+    }
+}
+
+/// Edge-triggered `PointerState::Pressed` activation for all Oblivion live submenu controls
+/// (Alchemy, Repair, Recharge, Enchanting, Spellmaking, Barter, Training, Persuasion,
+/// Guard Arrest, Book/Scroll, and Dialogue Service icons).
+#[allow(clippy::type_complexity)]
+pub(crate) fn handle_submenu_pointer_press(
+    mut commands: Commands,
+    buttons: Query<
+        (Entity, &nvf_play::ui_pointer::PointerState),
+        Or<(With<SubmenuAction>, With<OblivionDialogServiceButton>)>,
+    >,
+    mut dispatch: ResMut<SubmenuPointerDispatch>,
+    mut pressed: Local<std::collections::HashSet<Entity>>,
+) {
+    use bevy::picking::{
+        backend::HitData,
+        events::Pointer,
+        pointer::{Location, PointerButton, PointerId},
+    };
+    let mut active = std::collections::HashSet::new();
+    let mut newly_pressed = None;
+    for (entity, state) in &buttons {
+        if *state == nvf_play::ui_pointer::PointerState::Pressed {
+            active.insert(entity);
+            if !pressed.contains(&entity) && newly_pressed.is_none() {
+                newly_pressed = Some(entity);
+            }
+        }
+    }
+    *pressed = active;
+    if let Some(entity) = newly_pressed {
+        dispatch.synthetic_entity = Some(entity);
+        dispatch.suppress_next_click.insert(entity);
+        commands.trigger(PointerClick {
+            entity,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None {
+                        width: 1280,
+                        height: 720,
+                    },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(entity, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+    }
+}
+
 pub fn install(app: &mut App) {
     app.init_resource::<OblivionSubmenuOverlay>()
         .init_resource::<nvf_play::ExternalModalOverlay>()
         .init_resource::<OblUiTestAid>()
         .init_resource::<DialogueTopicSyncState>()
+        .init_resource::<SubmenuPointerDispatch>()
         .add_message::<OpenOblivionSubmenu>()
         .add_observer(on_dialogue_service_click)
         .add_observer(on_submenu_action_click)
@@ -605,6 +704,8 @@ pub fn install(app: &mut App) {
                 tick_submenus,
                 sync_submenu_play_state,
                 draw_submenu_overlay,
+                ensure_submenu_pointer_buttons,
+                handle_submenu_pointer_press,
             )
                 .chain()
                 .run_if(is_oblivion)
@@ -1248,10 +1349,14 @@ fn on_dialogue_service_click(
     mut view_input: Option<ResMut<ViewInput>>,
     gmsts: Option<Res<OblivionGmsts>>,
     mut open_sub: MessageWriter<OpenOblivionSubmenu>,
+    mut dispatch: Option<ResMut<SubmenuPointerDispatch>>,
 ) {
     let Ok(btn) = btns.get(click.entity) else {
         return;
     };
+    if !should_dispatch_submenu_click(dispatch.as_deref_mut(), click.entity) {
+        return;
+    }
     if !btn.enabled {
         return;
     }
@@ -2448,10 +2553,14 @@ fn on_submenu_action_click(
     gmsts: Option<Res<OblivionGmsts>>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
+    mut dispatch: Option<ResMut<SubmenuPointerDispatch>>,
 ) {
     let Ok(action) = btns.get(click.entity) else {
         return;
     };
+    if !should_dispatch_submenu_click(dispatch.as_deref_mut(), click.entity) {
+        return;
+    }
     let lo = play_world.as_deref().map(|pw| pw.lo);
     let barter_g = gmsts.as_deref().map_or_else(|| OblivionGmsts::default().barter(), OblivionGmsts::barter);
     let bribe_g = gmsts.as_deref().map_or_else(|| OblivionGmsts::default().persuasion_bribe(), OblivionGmsts::persuasion_bribe);
@@ -5280,6 +5389,91 @@ mod tests {
         assert_eq!(recharge_gold_rate(g), 1.0);
         assert_eq!(recharge_gold_cost(10.0, g), 10);
         assert_eq!(format_recharge_rate_label(g), "1g/pt");
+    }
+
+    #[test]
+    fn w8_submenu_pointer_pressed_dispatches_once_and_deduplicates_release_click() {
+        use bevy::picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerButton, PointerId},
+        };
+        use nvf_play::ui_pointer::PointerState;
+
+        #[derive(Resource, Default)]
+        struct ClickCount(usize);
+
+        let mut app = App::new();
+        app.init_resource::<SubmenuPointerDispatch>()
+            .init_resource::<ClickCount>()
+            .add_observer(
+                |click: On<PointerClick>,
+                 mut dispatch: Option<ResMut<SubmenuPointerDispatch>>,
+                 mut count: ResMut<ClickCount>| {
+                    if should_dispatch_submenu_click(dispatch.as_deref_mut(), click.entity) {
+                        count.0 += 1;
+                    }
+                },
+            )
+            .add_systems(
+                Update,
+                (ensure_submenu_pointer_buttons, handle_submenu_pointer_press).chain(),
+            );
+
+        let btn = app.world_mut().spawn(SubmenuAction::AlchemyCreate).id();
+        // Frame 1: ensure_submenu_pointer_buttons equips Button (which requires PointerState).
+        app.update();
+        assert!(app.world().entity(btn).contains::<nvf_play::ui_pointer::Button>());
+        assert_eq!(app.world().resource::<ClickCount>().0, 0);
+
+        // Frame 2: Rising edge PointerState::Pressed dispatches once.
+        app.world_mut().entity_mut(btn).insert(PointerState::Pressed);
+        app.update();
+        assert_eq!(app.world().resource::<ClickCount>().0, 1);
+
+        // Frame 3: Holding Pressed across frames must NOT double-fire.
+        app.update();
+        assert_eq!(app.world().resource::<ClickCount>().0, 1);
+
+        // Frame 4: Mouse release fires trailing UiPickingPlugin PointerClick -> must be deduplicated!
+        app.world_mut().entity_mut(btn).insert(PointerState::Hovered);
+        app.world_mut().trigger(PointerClick {
+            entity: btn,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None { width: 1280, height: 720 },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(btn, 0.0, None, None),
+            duration: std::time::Duration::from_millis(80),
+            count: 1,
+        });
+        app.update();
+        assert_eq!(
+            app.world().resource::<ClickCount>().0,
+            1,
+            "trailing UiPickingPlugin PointerClick on release must not double-fire"
+        );
+
+        // Frame 5: Standalone direct PointerClick (without preceding Pressed) dispatches normally.
+        app.world_mut().trigger(PointerClick {
+            entity: btn,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None { width: 1280, height: 720 },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(btn, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        assert_eq!(app.world().resource::<ClickCount>().0, 2);
     }
 }
 
