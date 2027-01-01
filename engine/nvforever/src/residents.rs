@@ -3171,6 +3171,7 @@ impl Core {
     /// Admit a placed actor or Oblivion `LVLC` reference, resolving any TES4 `LVLC` base
     /// to its concrete winning `CREA`/`NPC_` FormID via `nvf_oblivion` at `player_level`
     /// so `Resident.base`, `nav::show_actor`, and `sim.world` share the real creature form.
+    #[allow(clippy::too_many_arguments)]
     fn add_with_lvlc(
         &mut self,
         world: &WorldData,

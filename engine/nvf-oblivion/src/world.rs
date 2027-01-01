@@ -2062,6 +2062,7 @@ pub fn resolve_leveled_list_recursive(
     player_level: u16,
     seed: u64,
 ) -> Vec<(FormId, u16)> {
+    #[allow(clippy::too_many_arguments)]
     fn recurse(
         lists: &BTreeMap<FormId, LeveledListDef>,
         def: &LeveledListDef,
