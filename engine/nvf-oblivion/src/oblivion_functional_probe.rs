@@ -3359,9 +3359,22 @@ fn step_probe_world(world: &mut World) {
                 let completed = world
                     .get_resource::<nvf_play::pipboy::data::travel::Pending>()
                     .and_then(|p| p.last_completed());
+                let loc = world.get_resource::<nvf_play::Location>();
+                let obs_world = loc.map(|l| l.world);
+                let obs_cell = loc.and_then(|l| l.interior);
+                let obs_feet = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| p.feet);
+                let loading_active = world
+                    .get_resource::<nvf_play::loading::Loading>()
+                    .is_some_and(|l| l.active());
                 let arrived = receipts::travel_arrival_confirmed(
                     runner.selected_travel_dest.as_ref(),
                     completed,
+                    obs_world,
+                    obs_cell,
+                    obs_feet,
+                    loading_active,
                 );
                 runner.step_fields.insert("arrived".into(), json!(arrived));
             }

@@ -1919,68 +1919,49 @@ impl OblivionLeveledWorldState {
         self.lvlc_spawn_refs.contains(&ref_id)
     }
 
-    /// Lazily decodes all winning `LVLC`/`LVLI`/`LVSP` records from `lo` into `self.lists`.
+    /// Lazily decodes ONLY winning, non-deleted `LVLC`/`LVLI`/`LVSP` records from `lo`
+    /// into `self.lists`. A winning `DELETED` override (even if it retains `LVLO` bytes) or
+    /// an undecodable winning override fails closed and clears any earlier master definition.
     pub fn ensure_lists_loaded(&mut self, lo: &fnv_esm::LoadOrder<'_>) {
         if self.lists_loaded {
             return;
         }
-        for (pi, recs) in lo.records.iter().enumerate() {
-            for &rec in recs {
-                if matches!(&rec.header.sig, b"LVLC" | b"LVLI" | b"LVSP") {
-                    if let Some(def) = fnv_oblivion::living_world::decode_leveled_list_with_plugin_index(
-                        rec,
-                        Some(lo),
-                        Some(pi),
-                    ) {
-                        self.lists.insert(def.form_id, def);
-                    }
+        for (&global_id, defs) in &lo.index {
+            let Some(winner) = defs.last() else {
+                continue;
+            };
+            let pi = winner.plugin as usize;
+            let rec = lo.records[pi][winner.ordinal as usize];
+            if !matches!(&rec.header.sig, b"LVLC" | b"LVLI" | b"LVSP") {
+                continue;
+            }
+            let fid = FormId(global_id);
+            if rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0 {
+                self.lists.remove(&fid);
+                continue;
+            }
+            match fnv_oblivion::living_world::decode_leveled_list_with_plugin_index(
+                rec,
+                Some(lo),
+                Some(pi),
+            ) {
+                Some(def) => {
+                    self.lists.insert(fid, def);
+                }
+                None => {
+                    self.lists.remove(&fid);
                 }
             }
         }
         self.lists_loaded = true;
     }
 
-    /// Authoritative, cached `LVLC` resolution against already-loaded `self.lists`.
-    ///
-    /// Computes the deterministic roll once per `(cell_id, ref_id)` using
-    /// [`resolve_leveled_list_recursive`], caches `Some(concrete_form)` or `None`
-    /// (`chance_none` / no eligible entry), and keeps `lvlc_spawn_refs` in lockstep.
-    pub fn resolve_or_get_authoritative_lvlc_from_lists(
-        &mut self,
-        cell_id: u32,
-        ref_id: FormId,
-        list_id: FormId,
-        player_level: u16,
-    ) -> Option<FormId> {
-        let key = (cell_id, ref_id);
-        if let Some(&cached) = self.authoritative_lvlc.get(&key) {
-            return cached;
-        }
-        let resolved = self
-            .lists
-            .get(&list_id)
-            .filter(|def| def.kind == LeveledListKind::Creature)
-            .and_then(|def| {
-                let seed = u64::from(ref_id.0) ^ (u64::from(cell_id) << 32);
-                resolve_leveled_list_recursive(&self.lists, def, player_level, seed)
-                    .into_iter()
-                    .map(|(fid, _)| fid)
-                    .next()
-            });
-        self.authoritative_lvlc.insert(key, resolved);
-        if resolved.is_some() {
-            self.lvlc_spawn_refs.insert(ref_id);
-        } else {
-            self.lvlc_spawn_refs.remove(&ref_id);
-        }
-        resolved
-    }
-
     /// Authoritative, cached `LVLC -> CREA/NPC_` resolution backed by `LoadOrder`.
     ///
-    /// Shared by both `oblivion_world::sync_oblivion_cell_leveled_spawns` and
-    /// `residents::add_with_lvlc` so both consumers observe the exact same roll
-    /// (including `chance_none -> None`) until 73-hour cell respawn invalidates the cell.
+    /// Single shared implementation used by both `oblivion_world::sync_oblivion_cell_leveled_spawns`
+    /// and `residents::add_with_lvlc` (as well as unit tests), so every consumer observes the
+    /// exact same winning-record roll (including `chance_none -> None` and winning `DELETED`
+    /// overrides) until 73-hour cell respawn invalidates the cell.
     pub fn resolve_or_get_authoritative_lvlc(
         &mut self,
         lo: &fnv_esm::LoadOrder<'_>,
@@ -4676,7 +4657,67 @@ mod w10_lvlc_tests {
 
     #[test]
     fn w10_r2_authoritative_lvlc_cache_matches_across_consumers_and_respawn() {
-        use fnv_oblivion::living_world::{LeveledEntry, LeveledListFlags};
+        use fnv_esm::{LoadOrder, Plugin};
+        use fnv_oblivion::living_world::LeveledListFlags;
+
+        fn push_sub(buf: &mut Vec<u8>, sig: &[u8; 4], data: &[u8]) {
+            buf.extend_from_slice(sig);
+            buf.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            buf.extend_from_slice(data);
+        }
+        fn push_rec(buf: &mut Vec<u8>, sig: &[u8; 4], flags: u32, form_id: u32, payload: &[u8]) {
+            buf.extend_from_slice(sig);
+            buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&form_id.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(payload);
+        }
+        fn mk_tes4_header(master: Option<&str>, rec_count: i32) -> Vec<u8> {
+            let mut hpay = Vec::new();
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&1.0f32.to_le_bytes());
+            hedr.extend_from_slice(&rec_count.to_le_bytes());
+            hedr.extend_from_slice(&0x800u32.to_le_bytes());
+            push_sub(&mut hpay, b"HEDR", &hedr);
+            if let Some(m) = master {
+                let mut mast = m.as_bytes().to_vec();
+                mast.push(0);
+                push_sub(&mut hpay, b"MAST", &mast);
+                push_sub(&mut hpay, b"DATA", &0u64.to_le_bytes());
+            }
+            let mut bytes = Vec::new();
+            let flags = if master.is_none() { 1u32 } else { 0u32 };
+            push_rec(&mut bytes, b"TES4", flags, 0, &hpay);
+            bytes
+        }
+        fn push_crea(buf: &mut Vec<u8>, form_id: u32, edid: &str) {
+            let mut pay = Vec::new();
+            let mut e = edid.as_bytes().to_vec();
+            e.push(0);
+            push_sub(&mut pay, b"EDID", &e);
+            push_rec(buf, b"CREA", 0, form_id, &pay);
+        }
+        fn push_lvlc(
+            buf: &mut Vec<u8>,
+            form_id: u32,
+            rec_flags: u32,
+            chance_none: u8,
+            lvlf: u8,
+            entries: &[(u16, u32, u16)],
+        ) {
+            let mut pay = Vec::new();
+            push_sub(&mut pay, b"LVLD", &[chance_none]);
+            push_sub(&mut pay, b"LVLF", &[lvlf]);
+            for &(level, target, count) in entries {
+                let mut lvlo = [0u8; 12];
+                lvlo[0..2].copy_from_slice(&level.to_le_bytes());
+                lvlo[4..8].copy_from_slice(&target.to_le_bytes());
+                lvlo[8..10].copy_from_slice(&count.to_le_bytes());
+                push_sub(&mut pay, b"LVLO", &lvlo);
+            }
+            push_rec(buf, b"LVLC", rec_flags, form_id, &pay);
+        }
 
         let crea_a = FormId(0x0001_1001);
         let crea_b = FormId(0x0001_1002);
@@ -4685,84 +4726,161 @@ mod w10_lvlc_tests {
         let list_chance_none = FormId(0x0002_1002);
         let list_nested_leaf = FormId(0x0002_1003);
         let list_nested_root = FormId(0x0002_1004);
+        let list_root_deleted = FormId(0x0002_1005);
+        let list_nested_deleted_leaf = FormId(0x0002_1006);
+        let list_nested_deleted_root = FormId(0x0002_1007);
         let cell_id = 0x0003_0001u32;
         let ref_multi = FormId(0x0004_0001);
         let ref_none = FormId(0x0004_0002);
         let ref_nested = FormId(0x0004_0003);
+        let ref_root_del = FormId(0x0004_0004);
+        let ref_nested_del = FormId(0x0004_0005);
 
+        // Plugin 0: Master defining creatures + leveled lists.
+        let mut master_bytes = mk_tes4_header(None, 10);
+        push_crea(&mut master_bytes, crea_a.0, "SynthCreaA");
+        push_crea(&mut master_bytes, crea_b.0, "SynthCreaB");
+        push_crea(&mut master_bytes, crea_nested.0, "SynthCreaNested");
+        push_lvlc(
+            &mut master_bytes,
+            list_multi.0,
+            0,
+            0,
+            LeveledListFlags::CALC_ALL_LEVELS,
+            &[(1, crea_a.0, 1), (1, crea_b.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_chance_none.0,
+            0,
+            100,
+            0,
+            &[(1, crea_a.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_nested_leaf.0,
+            0,
+            0,
+            0,
+            &[(1, crea_nested.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_nested_root.0,
+            0,
+            0,
+            0,
+            &[(1, list_nested_leaf.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_root_deleted.0,
+            0,
+            0,
+            0,
+            &[(1, crea_a.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_nested_deleted_leaf.0,
+            0,
+            0,
+            0,
+            &[(1, crea_nested.0, 1)],
+        );
+        push_lvlc(
+            &mut master_bytes,
+            list_nested_deleted_root.0,
+            0,
+            0,
+            0,
+            &[(1, list_nested_deleted_leaf.0, 1)],
+        );
+
+        // Plugin 1: Winning override marking BOTH root and nested-child LVLCs DELETED
+        // even while retaining LVLO subrecords!
+        let mut override_bytes = mk_tes4_header(Some("SynthMaster.esm"), 2);
+        push_lvlc(
+            &mut override_bytes,
+            list_root_deleted.0,
+            fnv_esm::raw::record_flags::DELETED,
+            0,
+            0,
+            &[(1, crea_a.0, 1)],
+        );
+        push_lvlc(
+            &mut override_bytes,
+            list_nested_deleted_leaf.0,
+            fnv_esm::raw::record_flags::DELETED,
+            0,
+            0,
+            &[(1, crea_nested.0, 1)],
+        );
+
+        let plugins = [
+            Plugin::parse(&master_bytes, "SynthMaster.esm".into()).expect("parse master"),
+            Plugin::parse(&override_bytes, "SynthOverride.esp".into()).expect("parse override"),
+        ];
+        let lo = LoadOrder::new(&plugins).expect("build load order");
         let mut state = OblivionLeveledWorldState::default();
-        state.lists_loaded = true;
-        state.lists.insert(
-            list_multi,
-            LeveledListDef {
-                form_id: list_multi,
-                kind: LeveledListKind::Creature,
-                chance_none: 0,
-                flags: LeveledListFlags::CALC_ALL_LEVELS,
-                entries: vec![
-                    LeveledEntry { level: 1, form_id: crea_a, count: 1 },
-                    LeveledEntry { level: 1, form_id: crea_b, count: 1 },
-                ],
-            },
-        );
-        state.lists.insert(
-            list_chance_none,
-            LeveledListDef {
-                form_id: list_chance_none,
-                kind: LeveledListKind::Creature,
-                chance_none: 100,
-                flags: 0,
-                entries: vec![LeveledEntry { level: 1, form_id: crea_a, count: 1 }],
-            },
-        );
-        state.lists.insert(
-            list_nested_leaf,
-            LeveledListDef {
-                form_id: list_nested_leaf,
-                kind: LeveledListKind::Creature,
-                chance_none: 0,
-                flags: 0,
-                entries: vec![LeveledEntry { level: 1, form_id: crea_nested, count: 1 }],
-            },
-        );
-        state.lists.insert(
-            list_nested_root,
-            LeveledListDef {
-                form_id: list_nested_root,
-                kind: LeveledListKind::Creature,
-                chance_none: 0,
-                flags: 0,
-                entries: vec![LeveledEntry { level: 1, form_id: list_nested_leaf, count: 1 }],
-            },
-        );
 
-        // (a) Multiple eligible entries: both consumers receive the exact same concrete FormId.
+        // (a) Production resolver: multiple eligible entries return exact same FormId across both consumers.
         let pick_consumer_1 =
-            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_multi, list_multi, 1);
+            state.resolve_or_get_authoritative_lvlc(&lo, cell_id, ref_multi, list_multi, 1);
         let pick_consumer_2 =
-            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_multi, list_multi, 1);
+            state.resolve_or_get_authoritative_lvlc(&lo, cell_id, ref_multi, list_multi, 1);
         assert!(pick_consumer_1 == Some(crea_a) || pick_consumer_1 == Some(crea_b));
         assert_eq!(pick_consumer_1, pick_consumer_2);
         assert!(state.is_lvlc_spawn_ref(ref_multi));
 
-        // (b) chance_none = 100%: authoritative None cached; neither consumer materializes and lvlc_spawn_refs stays empty for it.
+        // (b) chance_none = 100%: authoritative None cached; lvlc_spawn_refs stays empty for it.
         assert_eq!(
-            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_none, list_chance_none, 1),
+            state.resolve_or_get_authoritative_lvlc(&lo, cell_id, ref_none, list_chance_none, 1),
             None
         );
         assert_eq!(state.authoritative_lvlc.get(&(cell_id, ref_none)), Some(&None));
         assert!(!state.is_lvlc_spawn_ref(ref_none));
 
-        // (c) Nested LVLC -> LVLC -> CREA resolves authoritatively and caches concrete leaf.
+        // (c) Nested LVLC -> LVLC -> CREA resolves authoritatively through LoadOrder.
         assert_eq!(
-            state.resolve_or_get_authoritative_lvlc_from_lists(cell_id, ref_nested, list_nested_root, 1),
+            state.resolve_or_get_authoritative_lvlc(&lo, cell_id, ref_nested, list_nested_root, 1),
             Some(crea_nested)
         );
         assert!(state.is_lvlc_spawn_ref(ref_nested));
 
-        // (d) 73h cell respawn invalidates authoritative cache and lvlc_spawn_refs cleanly.
-        let cell_refs: std::collections::BTreeSet<u32> =
-            [ref_multi.0, ref_none.0, ref_nested.0].into_iter().collect();
+        // (d) Winning DELETED override on root LVLC (retaining LVLO bytes) fails closed -> None.
+        assert_eq!(
+            state.resolve_or_get_authoritative_lvlc(&lo, cell_id, ref_root_del, list_root_deleted, 1),
+            None,
+            "deleted winning root LVLC must never resolve even if LVLO bytes remain"
+        );
+        assert!(!state.is_lvlc_spawn_ref(ref_root_del));
+
+        // (e) Winning DELETED override on nested child LVLC fails closed -> None.
+        assert_eq!(
+            state.resolve_or_get_authoritative_lvlc(
+                &lo,
+                cell_id,
+                ref_nested_del,
+                list_nested_deleted_root,
+                1
+            ),
+            None,
+            "deleted winning nested child LVLC must fail closed"
+        );
+        assert!(!state.is_lvlc_spawn_ref(ref_nested_del));
+
+        // (f) 73h cell respawn invalidates authoritative cache and lvlc_spawn_refs cleanly.
+        let cell_refs: std::collections::BTreeSet<u32> = [
+            ref_multi.0,
+            ref_none.0,
+            ref_nested.0,
+            ref_root_del.0,
+            ref_nested_del.0,
+        ]
+        .into_iter()
+        .collect();
         state.invalidate_cell_respawn(cell_id, Some(&cell_refs));
         assert!(state.authoritative_lvlc.is_empty());
         assert!(!state.is_lvlc_spawn_ref(ref_multi));

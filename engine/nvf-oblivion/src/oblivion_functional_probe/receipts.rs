@@ -59,14 +59,25 @@ pub(super) struct SelectedTravelDestination {
     pub(super) baseline_seq: u64,
 }
 
-/// Returns `true` iff a NEW `FastTravelArrivalRecord` completed strictly after
-/// `selected.baseline_seq` AND its destination matches `selected` (matching worldspace,
-/// cell, and arrival coordinates within 256u — never substituting raw player displacement).
+/// Returns `true` iff:
+/// 1. The transition has finished (`!loading_active`),
+/// 2. A NEW `FastTravelArrivalRecord` completed strictly after `selected.baseline_seq` and
+///    matches `selected` (`dest_world`, `dest_cell`, and `dest_feet` within 256u), AND
+/// 3. The independently observed loaded location (`observed_world` / `observed_cell`) and
+///    live player feet (`observed_feet`) actually arrived at `selected` (within 1024u) —
+///    so a dispatched trip that later fails or leaves the player at origin can never pass!
 pub(super) fn travel_arrival_confirmed(
     selected: Option<&SelectedTravelDestination>,
     completed: Option<&nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
+    observed_world: Option<u32>,
+    observed_cell: Option<u32>,
+    observed_feet: Option<[f32; 3]>,
+    loading_active: bool,
 ) -> bool {
-    let (Some(sel), Some(rec)) = (selected, completed) else {
+    if loading_active {
+        return false;
+    }
+    let (Some(sel), Some(rec), Some(live_feet)) = (selected, completed, observed_feet) else {
         return false;
     };
     if rec.seq <= sel.baseline_seq {
@@ -84,9 +95,29 @@ pub(super) fn travel_arrival_confirmed(
     } else if sel.dest_cell.is_some() != rec.dest_cell.is_some() {
         return false;
     }
-    let dx = rec.dest_feet[0] - sel.dest_feet[0];
-    let dy = rec.dest_feet[1] - sel.dest_feet[1];
-    dx.hypot(dy) <= 256.0
+    let rec_dx = rec.dest_feet[0] - sel.dest_feet[0];
+    let rec_dy = rec.dest_feet[1] - sel.dest_feet[1];
+    if rec_dx.hypot(rec_dy) > 256.0 {
+        return false;
+    }
+    // Independently verify loaded world/cell and actual live player position after transition.
+    if let Some(want_cell) = sel.dest_cell {
+        if observed_cell != Some(want_cell) {
+            return false;
+        }
+    } else {
+        if observed_cell.is_some() {
+            return false;
+        }
+        if let Some(want_world) = sel.dest_world {
+            if observed_world != Some(want_world) {
+                return false;
+            }
+        }
+    }
+    let live_dx = live_feet[0] - sel.dest_feet[0];
+    let live_dy = live_feet[1] - sel.dest_feet[1];
+    live_dx.hypot(live_dy) <= 1024.0
 }
 
 /// Computes the observed `magicka_delta` for `cast_*` steps: when the cast-tick observer
@@ -1279,11 +1310,16 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         baseline_seq: 4,
     };
 
+    let obs_world = Some(0x0000_003C);
+    let obs_cell = Some(0x0000_9901);
+    let obs_arrived_feet = Some([155.0, -4.0, 10.0]);
+    let obs_origin_feet = Some([-2500.0, 0.0, 10.0]);
+
     // Negative control 1: unrelated 2000u player movement with NO new fast-travel completion
     // (None or stale seq <= baseline_seq) MUST return false (and Sample::deltas must NOT
     // synthesize `arrived` from displacement!).
     assert!(
-        !travel_arrival_confirmed(Some(&selected), None),
+        !travel_arrival_confirmed(Some(&selected), None, obs_world, obs_cell, obs_arrived_feet, false),
         "missing fast-travel completion must never report arrived=true"
     );
     let stale_completion = FastTravelArrivalRecord {
@@ -1294,7 +1330,14 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         observed_hours_advanced: Some(1.0),
     };
     assert!(
-        !travel_arrival_confirmed(Some(&selected), Some(&stale_completion)),
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&stale_completion),
+            obs_world,
+            obs_cell,
+            obs_arrived_feet,
+            false
+        ),
         "stale completion seq <= baseline_seq must return false"
     );
     let before = Sample {
@@ -1324,7 +1367,14 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         observed_hours_advanced: Some(2.0),
     };
     assert!(
-        !travel_arrival_confirmed(Some(&selected), Some(&wrong_cell)),
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&wrong_cell),
+            obs_world,
+            obs_cell,
+            obs_arrived_feet,
+            false
+        ),
         "completion to a wrong destination cell must return false"
     );
     let wrong_coords = FastTravelArrivalRecord {
@@ -1335,12 +1385,20 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         observed_hours_advanced: Some(2.0),
     };
     assert!(
-        !travel_arrival_confirmed(Some(&selected), Some(&wrong_coords)),
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&wrong_coords),
+            obs_world,
+            obs_cell,
+            obs_arrived_feet,
+            false
+        ),
         "completion far from selected destination coordinates must return false"
     );
 
-    // Positive control: nearby valid destination only 150.0u away (< 500u!) WITH a confirmed
-    // new completion matching selected destination MUST return true.
+    // Negative control 3: matching dispatch record (`seq > baseline_seq`, matching destination),
+    // BUT live player remained at origin (dispatched trip failed to move player!) or wrong
+    // loaded cell or still loading -> MUST return false!
     let valid_nearby = FastTravelArrivalRecord {
         seq: 5,
         dest_cell: Some(0x0000_9901),
@@ -1349,7 +1407,50 @@ fn w10_r2_travel_arrival_requires_matching_completion_and_rejects_unrelated_move
         observed_hours_advanced: Some(0.25),
     };
     assert!(
-        travel_arrival_confirmed(Some(&selected), Some(&valid_nearby)),
-        "nearby (<500u) destination with matching new fast-travel completion must return true"
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_world,
+            obs_cell,
+            obs_origin_feet,
+            false
+        ),
+        "matching dispatch record with unchanged origin player position must return false"
+    );
+    assert!(
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_world,
+            Some(0x0000_8888),
+            obs_arrived_feet,
+            false
+        ),
+        "matching dispatch record with mismatched loaded cell must return false"
+    );
+    assert!(
+        !travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_world,
+            obs_cell,
+            obs_arrived_feet,
+            true
+        ),
+        "matching dispatch record while loading screen is still active must return false"
+    );
+
+    // Positive control: nearby valid destination only 150.0u away (< 500u!) WITH a confirmed
+    // new completion AND independently observed loaded destination & live player feet -> true!
+    assert!(
+        travel_arrival_confirmed(
+            Some(&selected),
+            Some(&valid_nearby),
+            obs_world,
+            obs_cell,
+            obs_arrived_feet,
+            false
+        ),
+        "nearby (<500u) destination with matching completion and observed live arrival must return true"
     );
 }
