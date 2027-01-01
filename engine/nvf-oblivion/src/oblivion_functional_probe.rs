@@ -1421,31 +1421,43 @@ impl FixtureRestoreSnapshot {
     }
 }
 
-/// Restores all temporary `Prepare` skill/resource overrides captured in `snap` and clears `snap`.
-fn restore_fixture_overrides(world: &mut World, snap: &mut FixtureRestoreSnapshot) {
+/// Restores all temporary `Prepare` skill/resource overrides captured in `snap`, clearing
+/// `snap` ONLY AFTER live `ScriptState`/`SimState` access and `player.oblivion` writes
+/// actually succeed. Returns `Ok(false)` when nothing needed restoration, `Ok(true)` when
+/// restored and cleared, or `Err(reason)` while keeping `snap` intact for retry.
+fn restore_fixture_overrides(
+    world: &mut World,
+    snap: &mut FixtureRestoreSnapshot,
+) -> Result<bool, &'static str> {
     if snap.is_empty() {
-        return;
+        return Ok(false);
     }
-    let skills = std::mem::take(&mut snap.saved_skills);
-    let magicka_bonus = snap.saved_magicka_bonus.take();
-    let magicka = snap.saved_magicka.take();
-    let health = snap.saved_health.take();
-    interactions::live(world, |g| {
-        if let Some(o) = g.player.oblivion.as_mut() {
-            for (skill, prev) in skills {
-                o.skills[skill.index()] = prev;
-            }
-            if let Some(prev) = magicka_bonus {
-                o.magicka_bonus = prev;
-            }
-            if let Some(prev) = magicka {
-                o.magicka = prev;
-            }
-            if let Some(prev) = health {
-                o.health = prev;
-            }
+    let applied = interactions::live(world, |g| {
+        let Some(o) = g.player.oblivion.as_mut() else {
+            return false;
+        };
+        for &(skill, prev) in &snap.saved_skills {
+            o.skills[skill.index()] = prev;
         }
+        if let Some(prev) = snap.saved_magicka_bonus {
+            o.magicka_bonus = prev;
+        }
+        if let Some(prev) = snap.saved_magicka {
+            o.magicka = prev;
+        }
+        if let Some(prev) = snap.saved_health {
+            o.health = prev;
+        }
+        true
     });
+    match applied {
+        Some(true) => {
+            *snap = FixtureRestoreSnapshot::default();
+            Ok(true)
+        }
+        Some(false) => Err("player.oblivion unavailable during fixture restore"),
+        None => Err("live ScriptState/SimState unavailable during fixture restore"),
+    }
 }
 
 #[derive(Default, Debug)]
@@ -2470,7 +2482,9 @@ fn step_probe_world(world: &mut World) {
     }
 
     if runner.cursor >= runner.request.steps.len() {
-        restore_fixture_overrides(world, &mut runner.fixture_restore);
+        if let Err(reason) = restore_fixture_overrides(world, &mut runner.fixture_restore) {
+            warn!("functional probe: deferred fixture restore at probe end ({reason})");
+        }
         runner.items.restore(world);
         world.insert_resource(runner);
         return;
@@ -2490,7 +2504,9 @@ fn step_probe_world(world: &mut World) {
                 .map(|l| l.interior.unwrap_or(l.world));
             runner.prepare_paired_door(&step_id, space_id);
             runner.items.restore(world);
-            restore_fixture_overrides(world, &mut runner.fixture_restore);
+            if let Err(reason) = restore_fixture_overrides(world, &mut runner.fixture_restore) {
+                warn!("functional probe: deferred fixture restore before {step_id} ({reason})");
+            }
             runner.items = default();
             runner.play = default();
             runner.save_issued = false;
@@ -3243,7 +3259,11 @@ fn step_probe_world(world: &mut World) {
         StepStage::AwaitClose(left) => {
             if race_open(world) {
                 if left == 0 {
-                    restore_fixture_overrides(world, &mut runner.fixture_restore);
+                    if let Err(reason) =
+                        restore_fixture_overrides(world, &mut runner.fixture_restore)
+                    {
+                        warn!("functional probe: deferred fixture restore on abort ({reason})");
+                    }
                     runner.items.restore(world);
                     error!("functional probe: RaceMenu failed to close, aborting story");
                     return;
@@ -3295,6 +3315,14 @@ fn step_probe_world(world: &mut World) {
                 ));
             }
             if let Some(receipt) = taken {
+                if let Err(reason) = restore_fixture_overrides(world, &mut runner.fixture_restore) {
+                    warn!("functional probe: fixture restore failed after '{step_id}' ({reason})");
+                    runner
+                        .step_fields
+                        .insert("fixture_restore_error".into(), json!(reason));
+                }
+                runner.items.restore(world);
+                runner.prepared_book = None;
                 stamp_probe_interventions(&runner.interventions, &mut runner.step_fields);
                 let line = format_proof_event(
                     &runner.request.run,
@@ -3306,9 +3334,6 @@ fn step_probe_world(world: &mut World) {
                     &runner.step_fields,
                 );
                 info!("{line}");
-                restore_fixture_overrides(world, &mut runner.fixture_restore);
-                runner.items.restore(world);
-                runner.prepared_book = None;
                 runner.stage = after_capture(
                     world,
                     &runner.request,
@@ -3321,7 +3346,9 @@ fn step_probe_world(world: &mut World) {
                     "oblivion_functional_probe: screenshot timeout for step '{}'",
                     step_id
                 );
-                restore_fixture_overrides(world, &mut runner.fixture_restore);
+                if let Err(reason) = restore_fixture_overrides(world, &mut runner.fixture_restore) {
+                    warn!("functional probe: fixture restore failed on timeout '{step_id}' ({reason})");
+                }
                 runner.items.restore(world);
                 runner.prepared_book = None;
                 runner.stage = after_capture(
@@ -4363,7 +4390,7 @@ fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_fina
         }
     });
     // Teardown between consecutive steps restores Alteration and magicka before Step 2.
-    restore_fixture_overrides(&mut world, &mut snap);
+    assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
     assert!(snap.is_empty());
     interactions::live(&mut world, |g| {
         let o = g.player.oblivion.as_ref().unwrap();
@@ -4381,7 +4408,7 @@ fn w9_r2_cast_prepare_restores_skills_and_resources_between_consecutive_and_fina
             o.health = 50.0;
         }
     });
-    restore_fixture_overrides(&mut world, &mut snap);
+    assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
     assert!(snap.is_empty());
     interactions::live(&mut world, |g| {
         let o = g.player.oblivion.as_ref().unwrap();
@@ -4555,4 +4582,87 @@ fn w9_r2_failed_fixture_mutation_does_not_mark_provisioned_and_records_error() {
             "failed add_item must record a diagnostic error"
         );
     }
+}
+
+#[test]
+fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_retries_cleanly() {
+    use crate::test_fixtures::base;
+    use fnv_game::oblivion_rpg::{OblivionCharacterState, OblivionSkill};
+    use fnv_sim::forms::{ActorBase, BaseData};
+
+    let mut snap = FixtureRestoreSnapshot::default();
+    snap.record_skill(OblivionSkill::Armorer, 18);
+    snap.record_skill(OblivionSkill::Alteration, 11);
+    snap.record_magicka_bonus(5.0);
+    snap.record_magicka(22.0);
+    snap.record_health(95.0);
+
+    // (1) Missing ScriptState/SimState: must return Err AND keep snapshot intact for retry.
+    let mut world = World::new();
+    assert!(
+        restore_fixture_overrides(&mut world, &mut snap).is_err(),
+        "missing ScriptState/SimState must return Err"
+    );
+    assert!(
+        !snap.is_empty(),
+        "failed restore must NOT discard snapshot before live write succeeds"
+    );
+
+    // (2) Runtime present but player.oblivion is None: must return Err AND keep snapshot intact.
+    let mut forms = fnv_sim::forms::FormStore::default();
+    forms.bases.insert(
+        FormId::PLAYER_BASE,
+        base(
+            FormId::PLAYER_BASE.0,
+            Some("Hero"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        ),
+    );
+    let forms: &'static fnv_sim::forms::FormStore = Box::leak(Box::new(forms));
+    let refs: &'static fnv_sim::refs::RefTable =
+        Box::leak(Box::new(fnv_sim::refs::RefTable::default()));
+    world.insert_resource(nvf_play::sim::SimState {
+        forms,
+        refs,
+        world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+    });
+    let mut ss = nvf_play::script::ScriptState::over_plugins(&[]);
+    if let Some(rt) = ss.rt.as_mut() {
+        rt.game.player.oblivion = None;
+    }
+    world.insert_resource(ss);
+    assert!(
+        restore_fixture_overrides(&mut world, &mut snap).is_err(),
+        "missing player.oblivion must return Err"
+    );
+    assert!(
+        !snap.is_empty(),
+        "snapshot must stay intact when player.oblivion is None"
+    );
+
+    // (3) Once player.oblivion is available, retry succeeds, restores every field, and clears snap.
+    interactions::live(&mut world, |g| {
+        let mut ch = OblivionCharacterState::default();
+        ch.skills[OblivionSkill::Armorer.index()] = 75;
+        ch.skills[OblivionSkill::Alteration.index()] = 50;
+        ch.magicka_bonus = 65.0;
+        ch.magicka = 90.0;
+        ch.health = 40.0;
+        g.player.oblivion = Some(ch);
+    });
+    assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(true));
+    assert!(snap.is_empty(), "snapshot must clear after confirmed live restore");
+    interactions::live(&mut world, |g| {
+        let o = g.player.oblivion.as_ref().unwrap();
+        assert_eq!(o.skill(OblivionSkill::Armorer), 18);
+        assert_eq!(o.skill(OblivionSkill::Alteration), 11);
+        assert!((o.magicka_bonus - 5.0).abs() < 1e-4);
+        assert!((o.magicka - 22.0).abs() < 1e-4);
+        assert!((o.health - 95.0).abs() < 1e-4);
+    });
+    // Subsequent call on empty snapshot is a clean no-op Ok(false).
+    assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(false));
 }

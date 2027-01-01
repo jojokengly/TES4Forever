@@ -66,6 +66,22 @@ fn select_probe_spell<'a>(
         .min_by_key(|s| (!known.contains(&s.form_id), s.cost, s.form_id.0))
 }
 
+/// Selects a qualifying owned 1H blade (`OblivionWeaponKind::Blade1H`), preferring one
+/// already equipped and never accepting a bow, axe, or 2H blade.
+/// Returns `Some((blade_id, already_equipped))`, or `None` if no `Blade1H` is owned.
+fn select_owned_blade_1h(
+    owned: &[(FormId, bool)],
+    is_blade_1h: impl Fn(FormId) -> bool,
+) -> Option<(FormId, bool)> {
+    if let Some(&(k, _)) = owned.iter().find(|&&(k, eq)| eq && is_blade_1h(k)) {
+        return Some((k, true));
+    }
+    owned
+        .iter()
+        .find(|&&(k, _)| is_blade_1h(k))
+        .map(|&(k, _)| (k, false))
+}
+
 /// Ensures the player can honestly execute the requested school cast through the
 /// real `live_cast_and_summon_hotkeys` -> `cast_oblivion_spell` pipeline:
 /// - closes any open menus so `PlayState::Playing` and `world_unheld` are true;
@@ -74,7 +90,7 @@ fn select_probe_spell<'a>(
 /// - wounds the player before `cast_Restoration` so healing produces `hp_delta > 0`;
 /// - stages a real `CreatureRat` ahead if needed for `cast_Destruction`.
 pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<String>) -> Option<String> {
-    if id == "sword" {
+    if matches!(id, "sword" | "melee") {
         super::close_all_menus(world);
         super::maybe_diagnostic_mutate(
             world,
@@ -104,9 +120,13 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 });
             },
         );
-        // In default zero-bypass mode, equip any sword/weapon and shield the player
-        // ALREADY owns in inventory (never injecting or granting items) via the real
-        // `GameWorld::equip` consumer.
+        // In default zero-bypass mode, strictly select and equip a qualifying 1H blade
+        // (`OblivionWeaponKind::Blade1H`) and shield the player ALREADY owns in inventory
+        // via the real `GameWorld::equip` consumer — never retaining or equipping a bow,
+        // axe, or 2H blade as a sword.
+        let lo = world
+            .get_resource::<nvf_play::PlayWorld>()
+            .map(|pw| pw.0.lo);
         super::interactions::live(world, |g| {
             let player = FormId::PLAYER_REF;
             let owned: Vec<(FormId, bool)> = g
@@ -120,15 +140,25 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                         .collect()
                 })
                 .unwrap_or_default();
-            let has_equipped_weapon = owned
-                .iter()
-                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"WEAP"));
-            if !has_equipped_weapon {
-                if let Some((weap, _)) = owned
-                    .iter()
-                    .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"WEAP"))
-                {
-                    let _ = g.world.equip(player, *weap);
+            let is_blade_1h = |k: FormId| {
+                lo.is_some_and(|lo| {
+                    matches!(
+                        crate::oblivion_combat::decode_tes4_weapon(lo, k),
+                        Some((fnv_combat::oblivion::OblivionWeaponKind::Blade1H, ..))
+                    )
+                })
+            };
+            match select_owned_blade_1h(&owned, is_blade_1h) {
+                Some((blade, false)) => {
+                    let _ = g.world.equip(player, blade);
+                }
+                Some((_, true)) => {}
+                None => {
+                    for &(k, eq) in &owned {
+                        if eq && g.world.forms.sig(k) == Some(*b"WEAP") {
+                            let _ = g.world.unequip(player, k);
+                        }
+                    }
                 }
             }
             let is_shield = |k: FormId| {
@@ -1052,4 +1082,43 @@ fn destruction_projectile_speed_and_results_emit_hp_delta() {
     assert_eq!(fields.get("spell"), Some(&json!(spell_id.0)));
     assert_eq!(fields.get("hp_delta"), Some(&json!(-20.0)));
     assert_eq!(fields.get("altered"), Some(&json!(true)));
+}
+
+#[cfg(test)]
+#[test]
+fn w9_r3_sword_selection_picks_blade1h_over_bow_and_blade2h_and_replaces_equipped_non_blade1h() {
+    let bow = FormId(0x1001);
+    let blade_2h = FormId(0x1002);
+    let blade_1h = FormId(0x1003);
+    let is_blade_1h = |k: FormId| k == blade_1h;
+
+    // (1) Mixed unequipped inventory (bow + Blade2H + Blade1H) selects Blade1H.
+    let mixed = [(bow, false), (blade_2h, false), (blade_1h, false)];
+    assert_eq!(
+        select_owned_blade_1h(&mixed, is_blade_1h),
+        Some((blade_1h, false))
+    );
+
+    // (2) Previously equipped bow or Blade2H with Blade1H in pack selects Blade1H for switch.
+    let eq_bow = [(bow, true), (blade_2h, false), (blade_1h, false)];
+    assert_eq!(
+        select_owned_blade_1h(&eq_bow, is_blade_1h),
+        Some((blade_1h, false))
+    );
+    let eq_2h = [(bow, false), (blade_2h, true), (blade_1h, false)];
+    assert_eq!(
+        select_owned_blade_1h(&eq_2h, is_blade_1h),
+        Some((blade_1h, false))
+    );
+
+    // (3) Already-equipped Blade1H is retained without re-equip.
+    let eq_1h = [(bow, false), (blade_1h, true)];
+    assert_eq!(
+        select_owned_blade_1h(&eq_1h, is_blade_1h),
+        Some((blade_1h, true))
+    );
+
+    // (4) Negative control: inventory with only bow + Blade2H returns None.
+    let no_1h = [(bow, true), (blade_2h, false)];
+    assert_eq!(select_owned_blade_1h(&no_1h, is_blade_1h), None);
 }

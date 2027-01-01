@@ -344,10 +344,7 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
             bow_draw_tension, OblivionWeaponKind as Kind, BOW_FULL_DRAW_SECS,
         };
         put!("bow", c.active_weapon_kind() == Kind::Bow);
-        put!(
-            "sword",
-            matches!(c.active_weapon_kind(), Kind::Blade1H | Kind::Blade2H)
-        );
+        put!("sword", is_sword_receipt_weapon(c.active_weapon_kind()));
         put!("shield", c.shield.is_some());
         if let Some(secs) = c.bow_draw_secs {
             put!("tension", bow_draw_tension(secs, BOW_FULL_DRAW_SECS));
@@ -1167,4 +1164,21 @@ fn w8_monotonic_calendar_hours_handles_midnight_month_and_year_rollovers() {
         days_passed: 51.0,
     };
     assert!((monotonic_calendar_hours(jan1) - monotonic_calendar_hours(dec31) - 1.0).abs() < 1e-6);
+}
+
+/// Strict 1H blade sword receipt predicate: accepts `OblivionWeaponKind::Blade1H` only
+/// (never `Blade2H`, `Bow`, `Blunt1H`, or `HandToHand`).
+fn is_sword_receipt_weapon(kind: fnv_combat::oblivion::OblivionWeaponKind) -> bool {
+    kind == fnv_combat::oblivion::OblivionWeaponKind::Blade1H
+}
+
+#[cfg(test)]
+#[test]
+fn w9_r3_sword_receipt_accepts_only_blade1h_and_rejects_blade2h_and_bow() {
+    use fnv_combat::oblivion::OblivionWeaponKind as Kind;
+    assert!(is_sword_receipt_weapon(Kind::Blade1H));
+    assert!(!is_sword_receipt_weapon(Kind::Blade2H));
+    assert!(!is_sword_receipt_weapon(Kind::Bow));
+    assert!(!is_sword_receipt_weapon(Kind::Blunt1H));
+    assert!(!is_sword_receipt_weapon(Kind::HandToHand));
 }

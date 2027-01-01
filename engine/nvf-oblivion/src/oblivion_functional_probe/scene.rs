@@ -375,6 +375,8 @@ pub(super) struct Survey {
     actors: BTreeMap<FormId, (Vec3, Option<FormId>)>,
     goto_done: bool,
     daily_subject: Option<(FormId, FormId)>,
+    daily_initial_day: Option<i64>,
+    daily_rollover_observed: bool,
     daily_same_day_repeat: Option<bool>,
     daily_next_day_eligible: Option<bool>,
 }
@@ -420,44 +422,58 @@ impl Survey {
         still_valid
     }
 
-    /// Steps the `daily` package rollover observation against an observed NPC snapshot
-    /// `(actor_id, authoritative_package_id, completed_daily_packages)`.
+    /// Steps the `daily` package rollover observation against an observed calendar day
+    /// (`current_day`) and NPC snapshot `(actor_id, authoritative_package_id, completed_daily_packages)`.
     /// Returns `true` when the caller should advance the calendar across midnight (`tick == 31`).
     /// Never manufactures `same_day_repeat == Some(false)` or `next_day_eligible == Some(true)`
-    /// without a genuinely observed actor + completed daily package subject.
+    /// without a genuinely observed actor + completed daily package AND a strictly forward
+    /// observed calendar rollover (`current_day > initial_day`).
     fn step_daily_with_snapshot(
         &mut self,
         tick: u16,
+        current_day: Option<i64>,
         npcs: &[(FormId, Option<FormId>, &BTreeSet<FormId>)],
     ) -> bool {
         if tick <= 30 {
             if self.daily_subject.is_none() {
+                let Some(day) = current_day else {
+                    return false;
+                };
                 for &(aid, _, completed) in npcs {
                     if let Some(&pkg) = completed.iter().next() {
                         self.daily_subject = Some((aid, pkg));
+                        self.daily_initial_day = Some(day);
                         self.daily_same_day_repeat = Some(false);
                         break;
                     }
                 }
             } else if let Some((aid, pkg)) = self.daily_subject {
-                if let Some(&(_, auth_pkg, completed)) = npcs.iter().find(|(id, _, _)| *id == aid)
-                {
-                    if auth_pkg == Some(pkg) && !completed.contains(&pkg) {
-                        self.daily_same_day_repeat = Some(true);
+                if current_day == self.daily_initial_day {
+                    if let Some(&(_, auth_pkg, completed)) =
+                        npcs.iter().find(|(id, _, _)| *id == aid)
+                    {
+                        if auth_pkg == Some(pkg) && !completed.contains(&pkg) {
+                            self.daily_same_day_repeat = Some(true);
+                        }
                     }
                 }
             }
             false
         } else if tick == 31 {
-            self.daily_subject.is_some()
+            self.daily_subject.is_some() && self.daily_initial_day.is_some()
         } else if tick >= 35 {
-            if let Some((aid, pkg)) = self.daily_subject {
-                if npcs
-                    .iter()
-                    .find(|(id, _, _)| *id == aid)
-                    .is_some_and(|(_, _, completed)| !completed.contains(&pkg))
-                {
-                    self.daily_next_day_eligible = Some(true);
+            if let (Some((aid, pkg)), Some(init_day), Some(cur_day)) =
+                (self.daily_subject, self.daily_initial_day, current_day)
+            {
+                if cur_day > init_day {
+                    self.daily_rollover_observed = true;
+                    if npcs
+                        .iter()
+                        .find(|(id, _, _)| *id == aid)
+                        .is_some_and(|(_, _, completed)| !completed.contains(&pkg))
+                    {
+                        self.daily_next_day_eligible = Some(true);
+                    }
                 }
             }
             false
@@ -735,6 +751,7 @@ impl Survey {
             let should_advance_day = world
                 .get_resource::<crate::ai::OblivionAiSystemState>()
                 .is_some_and(|ai| {
+                    let cur_day = ai.current_calendar_day.or(ai.completed_daily_day);
                     let snap: Vec<(FormId, Option<FormId>, &BTreeSet<FormId>)> = ai
                         .npcs
                         .iter()
@@ -746,7 +763,7 @@ impl Survey {
                             )
                         })
                         .collect();
-                    self.step_daily_with_snapshot(tick, &snap)
+                    self.step_daily_with_snapshot(tick, cur_day, &snap)
                 });
             if should_advance_day {
                 let next_days = world
@@ -1055,6 +1072,9 @@ impl Survey {
                 }
                 if let Some(v) = self.daily_next_day_eligible {
                     put!("next_day_eligible", v);
+                }
+                if !self.daily_rollover_observed {
+                    put!("daily_rollover_unobserved", true);
                 }
             }
         }
@@ -2330,9 +2350,9 @@ mod tests {
     fn w9_r2_daily_empty_npcs_never_manufactures_success() {
         let mut survey = Survey::default();
         let empty: &[(FormId, Option<FormId>, &BTreeSet<FormId>)] = &[];
-        assert!(!survey.step_daily_with_snapshot(1, empty));
-        assert!(!survey.step_daily_with_snapshot(31, empty));
-        assert!(!survey.step_daily_with_snapshot(40, empty));
+        assert!(!survey.step_daily_with_snapshot(1, Some(1), empty));
+        assert!(!survey.step_daily_with_snapshot(31, Some(1), empty));
+        assert!(!survey.step_daily_with_snapshot(40, Some(2), empty));
         assert!(survey.daily_subject.is_none());
         assert_eq!(survey.daily_same_day_repeat, None);
         assert_eq!(survey.daily_next_day_eligible, None);
@@ -2350,9 +2370,9 @@ mod tests {
         let mut survey = Survey::default();
         let empty_set = BTreeSet::new();
         let npcs = [(FormId(0x1001), Some(FormId(0x2001)), &empty_set)];
-        assert!(!survey.step_daily_with_snapshot(5, &npcs));
-        assert!(!survey.step_daily_with_snapshot(31, &npcs));
-        assert!(!survey.step_daily_with_snapshot(40, &npcs));
+        assert!(!survey.step_daily_with_snapshot(5, Some(1), &npcs));
+        assert!(!survey.step_daily_with_snapshot(31, Some(1), &npcs));
+        assert!(!survey.step_daily_with_snapshot(40, Some(2), &npcs));
         assert!(survey.daily_subject.is_none());
         assert_eq!(survey.daily_same_day_repeat, None);
         assert_eq!(survey.daily_next_day_eligible, None);
@@ -2364,16 +2384,55 @@ mod tests {
         let pkg = FormId(0x3001);
         let completed_day_d = BTreeSet::from([pkg]);
         let day_d = [(FormId(0x1001), Some(FormId(0x3002)), &completed_day_d)];
-        assert!(!survey.step_daily_with_snapshot(5, &day_d));
+        assert!(!survey.step_daily_with_snapshot(5, Some(1), &day_d));
         assert_eq!(survey.daily_subject, Some((FormId(0x1001), pkg)));
+        assert_eq!(survey.daily_initial_day, Some(1));
         assert_eq!(survey.daily_same_day_repeat, Some(false));
-        // On tick 31 with an observed subject, requests midnight calendar rollover.
-        assert!(survey.step_daily_with_snapshot(31, &day_d));
-        // After midnight rollover clears completed_daily_packages, next_day_eligible becomes true.
+        // On tick 31 with an observed subject & initial day, requests midnight calendar rollover.
+        assert!(survey.step_daily_with_snapshot(31, Some(1), &day_d));
+        // After strictly forward midnight rollover (day 1 -> day 2) clears completed_daily_packages,
+        // next_day_eligible becomes true.
         let cleared_day_d1 = BTreeSet::new();
         let day_d1 = [(FormId(0x1001), Some(pkg), &cleared_day_d1)];
-        assert!(!survey.step_daily_with_snapshot(40, &day_d1));
+        assert!(!survey.step_daily_with_snapshot(40, Some(2), &day_d1));
+        assert!(survey.daily_rollover_observed);
         assert_eq!(survey.daily_next_day_eligible, Some(true));
+    }
+
+    #[test]
+    fn w9_r3_daily_unchanged_missing_and_backward_calendar_day_never_report_next_day_eligible() {
+        let pkg = FormId(0x3001);
+        let completed = BTreeSet::from([pkg]);
+        let empty = BTreeSet::new();
+        let day_d = [(FormId(0x1001), Some(FormId(0x3002)), &completed)];
+        let cleared = [(FormId(0x1001), Some(pkg), &empty)];
+
+        // (1) Negative control: unchanged calendar day (cur_day == init_day) with cleared set.
+        let mut s_same = Survey::default();
+        assert!(!s_same.step_daily_with_snapshot(5, Some(4), &day_d));
+        assert!(s_same.step_daily_with_snapshot(31, Some(4), &day_d));
+        assert!(!s_same.step_daily_with_snapshot(40, Some(4), &cleared));
+        assert!(!s_same.daily_rollover_observed);
+        assert_eq!(s_same.daily_next_day_eligible, None);
+        let mut world = World::new();
+        let mut out = Map::new();
+        s_same.report(&mut world, "daily", &mut out);
+        assert_eq!(out.get("daily_rollover_unobserved"), Some(&json!(true)));
+        assert!(!out.contains_key("next_day_eligible"));
+
+        // (2) Negative control: missing calendar day (None / failed calendar dispatch).
+        let mut s_none = Survey::default();
+        assert!(!s_none.step_daily_with_snapshot(5, Some(4), &day_d));
+        assert!(!s_none.step_daily_with_snapshot(40, None, &cleared));
+        assert!(!s_none.daily_rollover_observed);
+        assert_eq!(s_none.daily_next_day_eligible, None);
+
+        // (3) Negative control: backward calendar day (cur_day < init_day).
+        let mut s_back = Survey::default();
+        assert!(!s_back.step_daily_with_snapshot(5, Some(4), &day_d));
+        assert!(!s_back.step_daily_with_snapshot(40, Some(3), &cleared));
+        assert!(!s_back.daily_rollover_observed);
+        assert_eq!(s_back.daily_next_day_eligible, None);
     }
 
     #[test]
