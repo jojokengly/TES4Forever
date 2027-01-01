@@ -1230,10 +1230,6 @@ fn consume_summon_spawns(
         if !seen_keys.insert(key) {
             continue;
         }
-        if let Some(prev) = active.remove(&key) {
-            commands.entity(prev).try_despawn();
-        }
-
         let Some((caster_feet, caster_heading)) = (if msg.caster == FormId::PLAYER_REF {
             player.as_deref().map(|p| (p.feet, p.heading))
         } else {
@@ -1248,6 +1244,9 @@ fn consume_summon_spawns(
             );
             continue;
         };
+        if let Some(prev) = active.remove(&key) {
+            commands.entity(prev).try_despawn();
+        }
         let spawn_pos = summon_spawn_position(caster_feet, caster_heading);
         let heading = caster_heading + std::f32::consts::PI;
         let rot = Quat::from_rotation_z(-heading);
@@ -2369,5 +2368,54 @@ mod b122_cast_tests {
             "dead-flagged player must not cast even with positive health"
         );
         assert_eq!(rt.game.player.oblivion.as_ref().unwrap().magicka, 100.0);
+    }
+
+    #[test]
+    fn w7_r3_missing_caster_pose_preserves_existing_active_summon() {
+        let mut app = App::new();
+        app.init_resource::<ActiveOblivionSummons>()
+            .init_resource::<OblivionMagicRenderStats>()
+            .add_message::<OblivionSummonSpawnRequest>()
+            .add_message::<OblivionSummonSpawned>()
+            .add_systems(Update, consume_summon_spawns);
+
+        let npc_caster = FormId(0x00AA_8001);
+        let spell = FormId(0x00AA_8002);
+        let creature = FormId(0x00AA_8003);
+        let key: SummonKey = (npc_caster, spell, creature);
+        let existing_entity = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .resource_mut::<ActiveOblivionSummons>()
+            .insert(key, ActiveSummonEntry { entity: existing_entity, remaining_secs: 25.0 });
+
+        // Send a replacement request for `npc_caster` while `SimState` is absent (no caster pose).
+        app.world_mut().write_message(OblivionSummonSpawnRequest {
+            caster: npc_caster,
+            source_spell: spell,
+            target_kind: SummonTargetKind::Creature,
+            target_form_id: creature,
+            target_edid: "SynthSummon".to_string(),
+            nif_path: String::new(),
+            anim_folder: String::new(),
+            kf_clips: Vec::new(),
+            allied_to_caster: true,
+            duration_secs: 30.0,
+        });
+
+        app.update();
+
+        // Existing active summon must remain intact and despawn must NOT have fired!
+        let active = app.world().resource::<ActiveOblivionSummons>();
+        assert!(
+            active.contains(&key),
+            "missing caster pose must not remove existing active summon entry"
+        );
+        assert!(
+            app.world().get_entity(existing_entity).is_ok(),
+            "missing caster pose must not despawn existing active summon entity"
+        );
+        assert_eq!(app.world().resource::<OblivionMagicRenderStats>().summons_spawned, 0);
+        let spawned_events = app.world().resource::<Messages<OblivionSummonSpawned>>();
+        assert_eq!(spawned_events.len(), 0);
     }
 }
