@@ -188,7 +188,7 @@ fn t264_a1_dialogue_package_and_walk_up_greet_arrives_without_softlock() {
     let mut stuck_state = OblivionAiSystemState::default();
     stuck_state.player_pos = [0.0, 0.0, 0.0];
     stuck_state.player_cell_id = cell;
-    stuck_state.player_controls_disabled = true;
+    stuck_state.player_movement_locked = true;
     npc.pos = [5000.0, 0.0, 0.0];
     npc.walk_up_greet_elapsed = 0.0;
     stuck_state.npcs.insert(speaker, npc.clone());
@@ -204,15 +204,15 @@ fn t264_a1_dialogue_package_and_walk_up_greet_arrives_without_softlock() {
     }
     assert!(
         timed_out_arrival,
-        "same-cell walk-up greet must fail-safe arrive after 6s when player controls are disabled"
+        "same-cell walk-up greet must fail-safe arrive after 6s when player movement is locked"
     );
 
-    // Negative control: when player controls are NOT disabled, a distant same-cell speaker
+    // Negative control: when player movement is NOT locked, a distant same-cell speaker
     // must walk into reach rather than firing conversation remotely from across a dungeon.
     let mut free_state = OblivionAiSystemState::default();
     free_state.player_pos = [0.0, 0.0, 0.0];
     free_state.player_cell_id = cell;
-    free_state.player_controls_disabled = false;
+    free_state.player_movement_locked = false;
     npc.pos = [2200.0, 0.0, 0.0];
     npc.walk_up_greet_elapsed = 0.0;
     free_state.npcs.insert(speaker, npc);

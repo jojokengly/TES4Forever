@@ -172,6 +172,9 @@ pub struct OblivionNpcAiState {
     pub authoritative_package_id: Option<FormId>,
     /// Target actor/object reference resolved from the active `Game` `PACK`.
     pub package_target_ref: Option<FormId>,
+    /// True strictly when the active authoritative package is a TES4 `PackageType::Find`
+    /// targeting a `CREA`/`NPC_` `ObjectId` with a live resolved actor target.
+    pub find_object_actor_active: bool,
     /// Destination cell resolved from the active `Game` `PACK`.
     pub package_target_cell: Option<u32>,
     /// Concrete destination coordinates resolved from the active `Game` `PACK`
@@ -378,6 +381,7 @@ impl Default for OblivionNpcAiState {
             has_authored_packages: false,
             authoritative_package_id: None,
             package_target_ref: None,
+            find_object_actor_active: false,
             package_target_cell: None,
             package_target_pos: None,
             package_approach_pos: None,
@@ -1039,9 +1043,10 @@ pub struct OblivionAiSystemState {
     pub loaded_exterior_cells: BTreeSet<u32>,
     pub player_pos: [f32; 3],
     pub player_sneaking: bool,
-    /// True when any player control group is locked (`DisablePlayerControls` /
-    /// `DisablePlayerControlsAlt`), gating the same-cell walk-up greet anti-softlock timeout.
-    pub player_controls_disabled: bool,
+    /// True strictly when player movement (`group::MOVEMENT = 0`) is locked via
+    /// `DisablePlayerControls` / `DisablePlayerControlsAlt`, gating the same-cell
+    /// walk-up greet anti-softlock timeout.
+    pub player_movement_locked: bool,
     pub world_initialized: bool,
     pub wander_tick_counter: u64,
     pub clock: Clock,
@@ -9191,7 +9196,7 @@ fn step_scripted_ai_with_planner(
             const WALK_UP_FALLBACK_SECS: f32 = 6.0;
             if npc.active_drop.is_none()
                 && ((p_dist_sq.is_finite() && p_dist_sq <= WALK_UP_REACH_SQ)
-                    || (state.player_controls_disabled
+                    || (state.player_movement_locked
                         && npc.walk_up_greet_elapsed >= WALK_UP_FALLBACK_SECS))
             {
                 npc.walk_up_greet_active = false;
@@ -10114,15 +10119,12 @@ fn step_scripted_ai_with_planner(
                 {
                     // [design] Do not fabricate OnPackageDone when UseItemAt has no PTDT ref.
                 } else if active_pkg == Some(OblivionPackageType::Find)
+                    && npc.find_object_actor_active
                     && (npc.package_flags & fnv_game::package::flags::MUST_COMPLETE == 0)
-                    && npc.package_target_ref.is_some_and(|target| {
-                        actor_lookup.contains_key(&target)
-                            || state.package_actor_targets.contains(&target)
-                    })
                 {
-                    // [design] Non-mandatory `Find` targeting a living actor (e.g. hunting
-                    // creatures by base ObjectId) stays active until combat/scripts resolve
-                    // the target or no living matching actors remain.
+                    // [design] Non-mandatory TES4 `Find` targeting a `CREA`/`NPC_` ObjectId
+                    // with a live resolved actor target stays active until combat/scripts
+                    // resolve the target or no living matching actors remain.
                 } else if let Some(pkg_id) = npc.authoritative_package_id {
                     if (follow_done || active_pkg.is_some_and(package_has_done_state))
                         && npc.reported_goal_met_pkg != Some(pkg_id)
@@ -11394,10 +11396,71 @@ fn active_combat_target(game: &fnv_game::Game<'_>, actor: FormId) -> Option<Form
         })
 }
 
+/// Returns true when `def` is a TES4 `PackageType::Find` package whose `PTDT` targets a
+/// `CREA` or `NPC_` base form (`TargetKind::ObjectId(Some(base))`).
+pub fn is_tes4_find_actor_object_package(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::World<'_>,
+    def: &fnv_game::package::PackageDef,
+) -> bool {
+    use fnv_game::package::{PackageType, TargetKind};
+    if !game.is_oblivion() || def.ty != PackageType::Find {
+        return false;
+    }
+    let Some(TargetKind::ObjectId(Some(base))) = def.target.map(|t| t.kind) else {
+        return false;
+    };
+    matches!(world.forms.sig(base).as_ref(), Some(b"CREA" | b"NPC_"))
+}
+
+/// Synchronizes whether player movement (`group::MOVEMENT = 0`) is locked by
+/// `DisablePlayerControls` / `DisablePlayerControlsAlt` so partial locks (fighting, POV,
+/// menus) do not allow distant free-roam `StartConversation` speakers to fire remotely.
+pub fn sync_player_movement_locked(
+    game: &fnv_game::Game<'_>,
+    state: &mut OblivionAiSystemState,
+) {
+    state.player_movement_locked = game.controls_locked()[nvf_play::control::group::MOVEMENT];
+}
+
+/// Checks unobstructed eye-level LOS between two NPCs before NPC-vs-NPC combat acquisition
+/// or non-self ally assist so actors behind solid dungeon walls, floors, or closed doors
+/// do not omni-aggro. When `phys` is loaded, casts a 3D static geometry ray (`no_actors`);
+/// headless callers without physics fall back to a same-room proximity check (`dz <= 260u`,
+/// `dist <= 220u`).
+pub fn npc_combat_has_clear_los(
+    phys: Option<&mut nvf_play::phys::PhysState>,
+    from_pos: [f32; 3],
+    to_pos: [f32; 3],
+) -> bool {
+    if !(from_pos.iter().all(|v| v.is_finite()) && to_pos.iter().all(|v| v.is_finite())) {
+        return false;
+    }
+    let from = [from_pos[0], from_pos[1], from_pos[2] + 48.0];
+    let to = [to_pos[0], to_pos[1], to_pos[2] + 48.0];
+    let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+    let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+    if !dist.is_finite() {
+        return false;
+    }
+    if dist <= 8.0 {
+        return true;
+    }
+    let Some(p) = phys else {
+        let dz = (to_pos[2] - from_pos[2]).abs();
+        return dz.is_finite() && dz <= 260.0 && dist <= 220.0;
+    };
+    let unit = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
+    let filter = fnv_phys::Filter { no_actors: true, ..Default::default() };
+    p.ray(from, unit, dist, filter)
+        .is_none_or(|hit| hit.distance + 8.0 >= dist)
+}
+
 /// Resolves a TES4 `PackageType::Find` package targeting a `CREA` or `NPC_` base
 /// (`TargetKind::ObjectId(Some(base))`) to the nearest living, present, non-self
-/// placed actor matching `base` within the package's authored location (or the
-/// actor's current cell when `PLDT` is absent).
+/// placed actor matching `base` within the package's authored location (honoring full
+/// authored radii and strict `InCell` bounds, or the actor's current cell when `PLDT`
+/// is absent).
 pub fn resolve_tes4_find_actor_target(
     game: &fnv_game::Game<'_>,
     world: &fnv_sim::World<'_>,
@@ -11406,16 +11469,13 @@ pub fn resolve_tes4_find_actor_target(
     actor_pos: [f32; 3],
     def: &fnv_game::package::PackageDef,
 ) -> Option<FormId> {
-    use fnv_game::package::{LocationKind, PackageType, TargetKind};
-    if !game.is_oblivion() || def.ty != PackageType::Find {
+    use fnv_game::package::{LocationKind, TargetKind};
+    if !is_tes4_find_actor_object_package(game, world, def) {
         return None;
     }
     let Some(TargetKind::ObjectId(Some(base))) = def.target.map(|t| t.kind) else {
         return None;
     };
-    if !matches!(world.forms.sig(base).as_ref(), Some(b"CREA" | b"NPC_")) {
-        return None;
-    }
     let pose = |r: FormId| match world.peek(r) {
         Some(s) => Some((s.cell?, s.pos, s.base)),
         None => world
@@ -11436,18 +11496,18 @@ pub fn resolve_tes4_find_actor_target(
         };
         pos.iter().all(|v| v.is_finite()).then_some((cell, pos))
     };
-    let (search_cell, anchor_pos, radius_limit) = match def.location {
+    let (search_cell, anchor_pos, radius_limit, strict_cell) = match def.location {
         None => {
             let (cell, pos) = actor_pose()?;
             let limit = world.placed.world_of(cell).map(|_| fnv_world::CELL_SIZE);
-            (cell, pos, limit)
+            (cell, pos, limit, false)
         }
         Some(loc) => {
-            let explicit_radius = (loc.radius > 0).then(|| (loc.radius as f32).min(fnv_world::CELL_SIZE));
+            let explicit_radius = (loc.radius > 0).then(|| loc.radius as f32);
             match loc.kind {
                 LocationKind::InCell(Some(c)) => {
                     let pos = actor_pose().map_or([0.0; 3], |(_, p)| p);
-                    (c, pos, explicit_radius)
+                    (c, pos, explicit_radius, true)
                 }
                 LocationKind::NearReference(Some(r)) => {
                     if world.peek(r).is_some_and(|s| s.deleted()) {
@@ -11459,7 +11519,7 @@ pub fn resolve_tes4_find_actor_target(
                     }
                     let limit = explicit_radius
                         .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
-                    (c, p, limit)
+                    (c, p, limit, false)
                 }
                 LocationKind::NearLinked => {
                     let r = game.linked_ref(actor_id)?;
@@ -11472,7 +11532,7 @@ pub fn resolve_tes4_find_actor_target(
                     }
                     let limit = explicit_radius
                         .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
-                    (c, p, limit)
+                    (c, p, limit, false)
                 }
                 LocationKind::NearEditor => {
                     let placed = world.placed.get(actor_id)?;
@@ -11483,13 +11543,13 @@ pub fn resolve_tes4_find_actor_target(
                     }
                     let limit = explicit_radius
                         .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
-                    (c, p, limit)
+                    (c, p, limit, false)
                 }
                 LocationKind::NearCurrent => {
                     let (c, p) = actor_pose()?;
                     let limit = explicit_radius
                         .or_else(|| world.placed.world_of(c).map(|_| fnv_world::CELL_SIZE));
-                    (c, p, limit)
+                    (c, p, limit, false)
                 }
                 _ => return None,
             }
@@ -11501,12 +11561,34 @@ pub fn resolve_tes4_find_actor_target(
         if let Some(&persistent) = world.placed.world_persistent.get(&w) {
             cells.push(persistent);
         }
-        if let Some(grid) = world.placed.world_grid.get(&w) {
-            let (gx, gy) = fnv_world::cell_of(anchor_pos[0], anchor_pos[1]);
-            for ix in gx.saturating_sub(1)..=gx.saturating_add(1) {
-                for iy in gy.saturating_sub(1)..=gy.saturating_add(1) {
-                    if let Some(&c) = grid.get(&(ix, iy)) {
-                        cells.push(c);
+        if !strict_cell {
+            if let Some(grid) = world.placed.world_grid.get(&w) {
+                let max_r = radius_limit.unwrap_or(fnv_world::CELL_SIZE);
+                let max_r_sq = f64::from(max_r) * f64::from(max_r);
+                let ax = f64::from(anchor_pos[0]);
+                let ay = f64::from(anchor_pos[1]);
+                let cell_sz = f64::from(fnv_world::CELL_SIZE);
+                for (&(gx, gy), &cid) in grid {
+                    let min_x = f64::from(gx) * cell_sz;
+                    let max_x = min_x + cell_sz;
+                    let min_y = f64::from(gy) * cell_sz;
+                    let max_y = min_y + cell_sz;
+                    let dx = if ax < min_x {
+                        min_x - ax
+                    } else if ax > max_x {
+                        ax - max_x
+                    } else {
+                        0.0
+                    };
+                    let dy = if ay < min_y {
+                        min_y - ay
+                    } else if ay > max_y {
+                        ay - max_y
+                    } else {
+                        0.0
+                    };
+                    if dx * dx + dy * dy <= max_r_sq {
+                        cells.push(cid);
                     }
                 }
             }
@@ -11542,8 +11624,12 @@ pub fn resolve_tes4_find_actor_target(
             if cand_base != base || !cand_pos.iter().all(|v| v.is_finite()) {
                 return None;
             }
-            let same_space = cand_cell == search_cell
-                || (space.is_some() && world.placed.world_of(cand_cell) == space);
+            let same_space = if strict_cell {
+                cand_cell == search_cell
+            } else {
+                cand_cell == search_cell
+                    || (space.is_some() && world.placed.world_of(cand_cell) == space)
+            };
             if !same_space {
                 return None;
             }
@@ -11606,6 +11692,9 @@ pub fn sync_actor_packages_with_los<F>(
     state.enabled_package_actors = enabled;
     state.package_actor_targets.clear();
     state.mandatory_interactions.clear();
+    for npc in state.npcs.values_mut() {
+        npc.find_object_actor_active = false;
+    }
     for actor in game.packaged_actors() {
         let Some(pkg) = game.extra.get(&actor).and_then(|e| e.current_package) else { continue };
         let Some(def) = game.package_def(&pkg) else { continue };
@@ -11614,18 +11703,22 @@ pub fn sync_actor_packages_with_los<F>(
             .get(&actor)
             .map(|n| (n.cell_id, n.pos))
             .unwrap_or((0, [0.0; 3]));
+        let find_actor_target = resolve_tes4_find_actor_target(
+            game,
+            &game.world,
+            actor,
+            actor_pose.0,
+            actor_pose.1,
+            def,
+        );
+        if let Some(npc) = state.npcs.get_mut(&actor) {
+            npc.find_object_actor_active =
+                is_tes4_find_actor_object_package(game, &game.world, def)
+                    && find_actor_target.is_some();
+        }
         let Some(target) = game
             .package_interaction_target_in(&game.world, actor, def)
-            .or_else(|| {
-                resolve_tes4_find_actor_target(
-                    game,
-                    &game.world,
-                    actor,
-                    actor_pose.0,
-                    actor_pose.1,
-                    def,
-                )
-            })
+            .or(find_actor_target)
         else {
             continue;
         };
@@ -18471,36 +18564,96 @@ mod w2_lane_b_tests {
             },
         );
 
-        // 1. Blocked LOS (e.g. solid rock wall / lower cavern floor): neither hostile
-        // acquisition nor ally-assist triggers within HOSTILE_DETECT_RANGE.
-        sync_actor_packages_with_los(&mut game, &mut state, |_, _| false);
+        // 1. Blocked LOS via real PhysState solid rock wall & cavern floor: neither
+        // hostile acquisition nor ally-assist triggers within HOSTILE_DETECT_RANGE.
+        let mut phys = nvf_play::phys::PhysState::default();
+        assert!(phys.world.add_static_box(10, [500.0, 0.0, -100.0], [20.0, 400.0, 400.0]));
+        assert!(phys.world.add_static_box(11, [0.0, 0.0, -150.0], [1500.0, 400.0, 16.0]));
+        assert!(!npc_combat_has_clear_los(Some(&mut phys), [0.0, 0.0, 0.0], [1100.0, 0.0, -350.0]));
+        assert!(!npc_combat_has_clear_los(Some(&mut phys), [0.0, 0.0, 0.0], [100.0, 0.0, -350.0]));
+        assert!(npc_combat_has_clear_los(Some(&mut phys), [0.0, 0.0, 0.0], [300.0, 0.0, 350.0]));
+        assert!(npc_combat_has_clear_los(None, [0.0, 0.0, 0.0], [100.0, 0.0, 0.0]));
+        assert!(!npc_combat_has_clear_los(None, [0.0, 0.0, 0.0], [1100.0, 0.0, -350.0]));
+        assert!(!npc_combat_has_clear_los(None, [f32::NAN, 0.0, 0.0], [100.0, 0.0, 0.0]));
+
+        sync_actor_packages_with_los(&mut game, &mut state, |from, to| {
+            npc_combat_has_clear_los(Some(&mut phys), from, to)
+        });
         assert_eq!(game.combat_target_of(foe), None);
         assert_eq!(game.combat_target_of(npc_a), None);
         assert_eq!(game.combat_target_of(npc_b), None);
 
-        // 2. Direct attacker targeting npc_a: npc_a must defend itself even if LOS callback
-        // returns false, while occluded ally npc_b stays out of combat until LOS opens.
+        // 2. Direct attacker targeting npc_a: npc_a must defend itself even while the wall
+        // blocks LOS, while npc_b sees visible ally npc_a (clear of wall at x=0..120) and assists.
+        // First test occluded ally (npc_b behind the wall at x=800): npc_b stays out of combat.
+        state.npcs.get_mut(&npc_b).unwrap().pos = [800.0, 0.0, 0.0];
         game.start_combat(foe, npc_a);
-        sync_actor_packages_with_los(&mut game, &mut state, |_, _| false);
+        sync_actor_packages_with_los(&mut game, &mut state, |from, to| {
+            npc_combat_has_clear_los(Some(&mut phys), from, to)
+        });
         assert_eq!(game.combat_target_of(npc_a), Some(foe));
         assert_eq!(game.combat_target_of(npc_b), None);
 
-        // 3. Once LOS clears between npc_b and ally npc_a (even if foe is still obscured),
-        // npc_b assists the visible ally.
+        // 3. Move npc_b back onto npc_a's side of the wall: clear real-physics LOS to ally
+        // npc_a triggers ally-assist even while foe remains behind the wall.
+        state.npcs.get_mut(&npc_b).unwrap().pos = [120.0, 0.0, 0.0];
         sync_actor_packages_with_los(&mut game, &mut state, |from, to| {
-            (from[0] - to[0]).abs() <= 200.0
+            npc_combat_has_clear_los(Some(&mut phys), from, to)
         });
         assert_eq!(game.combat_target_of(npc_b), Some(foe));
 
-        // 4. Fresh clear-LOS encounter: hostile foe acquires closest visible target.
+        // 4. Fresh unobstructed real-physics encounter (foe on the same side of the wall):
+        // hostile foe acquires closest visible target.
         let mut game2 = fnv_game::Game::new(
             &data,
             fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
             fnv_game::GameConfig::default(),
         );
         game2.new_game();
-        sync_actor_packages_with_los(&mut game2, &mut state, |_, _| true);
+        state.npcs.get_mut(&foe).unwrap().pos = [360.0, 0.0, 0.0];
+        sync_actor_packages_with_los(&mut game2, &mut state, |from, to| {
+            npc_combat_has_clear_los(Some(&mut phys), from, to)
+        });
         assert_eq!(game2.combat_target_of(foe), Some(npc_b));
+
+        // 5. Partial control locks (fighting/POV/cam/etc. locked while group::MOVEMENT is free)
+        // must NOT arm player_movement_locked or permit remote StartConversation.
+        game2.player.controls_disabled = [false, true, true, true, true, true, true];
+        sync_player_movement_locked(&game2, &mut state);
+        assert!(!state.player_movement_locked);
+
+        let mut remote_state = OblivionAiSystemState::default();
+        remote_state.player_cell_id = cell.0;
+        remote_state.player_pos = [0.0, 0.0, 0.0];
+        sync_player_movement_locked(&game2, &mut remote_state);
+        remote_state.npcs.insert(
+            npc_a,
+            OblivionNpcAiState {
+                form_id: npc_a,
+                cell_id: cell.0,
+                pos: [5000.0, 0.0, 0.0],
+                walk_up_greet_active: true,
+                ..Default::default()
+            },
+        );
+        for _ in 0..140 {
+            step_scripted_ai(&mut remote_state, 0.05, |_| (false, false));
+            assert!(
+                consume_pending_ai_outputs(&mut remote_state).walk_up_arrivals.is_empty(),
+                "non-movement partial control lock must not trigger 6s remote StartConversation"
+            );
+        }
+        // Locking group::MOVEMENT enables the cutscene fail-safe through the same sync helper.
+        game2.player.controls_disabled[nvf_play::control::group::MOVEMENT] = true;
+        sync_player_movement_locked(&game2, &mut remote_state);
+        assert!(remote_state.player_movement_locked);
+        step_scripted_ai(&mut remote_state, 0.05, |_| (false, false));
+        assert!(
+            consume_pending_ai_outputs(&mut remote_state)
+                .walk_up_arrivals
+                .contains(&npc_a),
+            "movement-locked cutscene must still deliver the anti-softlock arrival"
+        );
     }
 
     #[test]
@@ -18554,6 +18707,11 @@ mod w2_lane_b_tests {
 
         let cell_a = FormId(0x2100);
         let cell_b = FormId(0x2101);
+        let world_id = FormId(0x2200);
+        let ext_c0 = FormId(0x2201);
+        let ext_c1 = FormId(0x2202);
+        let ext_c2 = FormId(0x2203);
+        let ext_c3 = FormId(0x2204);
         let base_hunter = FormId(0x1120);
         let base_prey = FormId(0x1121);
         let base_other = FormId(0x1122);
@@ -18563,13 +18721,56 @@ mod w2_lane_b_tests {
         let prey_disabled = FormId(0x3132);
         let prey_other_cell = FormId(0x3133);
         let wrong_base = FormId(0x3134);
-        let pkg_id = FormId(0x4140);
+        let prey_5000 = FormId(0x3135);
+        let prey_ext_in_c0 = FormId(0x3136);
+        let prey_ext_in_c1 = FormId(0x3137);
+        let prey_ext_in_c2 = FormId(0x3138);
+        let prey_ext_in_c3 = FormId(0x3139);
+        let pkg_hunt = FormId(0x4140);
+        let pkg_ref_find = FormId(0x4141);
 
         let mut hed = Vec::new();
         hed.extend_from_slice(&0.8f32.to_le_bytes());
-        hed.extend_from_slice(&12u32.to_le_bytes());
+        hed.extend_from_slice(&20u32.to_le_bytes());
         hed.extend_from_slice(&0x9000u32.to_le_bytes());
         let mut bytes = rec(b"TES4", 0, 0, &sub(b"HEDR", &hed));
+        let mut pkdt_find = [0u8; 8];
+        pkdt_find[0..4].copy_from_slice(&fnv_game::package::flags::ALWAYS_RUN.to_le_bytes());
+        pkdt_find[4] = 0; // TES4 Find
+        let mut ptdt_obj = [0u8; 12];
+        ptdt_obj[0..4].copy_from_slice(&1i32.to_le_bytes()); // ObjectId
+        ptdt_obj[4..8].copy_from_slice(&base_prey.0.to_le_bytes());
+        ptdt_obj[8..12].copy_from_slice(&10i32.to_le_bytes());
+        let mut ptdt_ref = [0u8; 12];
+        ptdt_ref[0..4].copy_from_slice(&0i32.to_le_bytes()); // Specific Reference
+        ptdt_ref[4..8].copy_from_slice(&prey_far.0.to_le_bytes());
+        ptdt_ref[8..12].copy_from_slice(&1i32.to_le_bytes());
+        let packs = [
+            rec(
+                b"PACK",
+                pkg_hunt.0,
+                0,
+                &[
+                    sub(b"EDID", b"SynthFindObj\0"),
+                    sub(b"PKDT", &pkdt_find),
+                    sub(b"PTDT", &ptdt_obj),
+                ]
+                .concat(),
+            ),
+            rec(
+                b"PACK",
+                pkg_ref_find.0,
+                0,
+                &[
+                    sub(b"EDID", b"SynthFindRef\0"),
+                    sub(b"PKDT", &pkdt_find),
+                    sub(b"PTDT", &ptdt_ref),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        bytes.extend(grup(*b"PACK", 0, &packs));
         bytes.extend(grup(
             *b"NPC_",
             0,
@@ -18587,6 +18788,7 @@ mod w2_lane_b_tests {
             (b"ACHR", hunter, base_hunter, [0.0, 0.0, 0.0], false),
             (b"ACRE", prey_near, base_prey, [500.0, 0.0, 0.0], false),
             (b"ACRE", prey_far, base_prey, [1200.0, 0.0, 0.0], false),
+            (b"ACRE", prey_5000, base_prey, [5000.0, 0.0, 0.0], false),
             (b"ACRE", prey_disabled, base_prey, [100.0, 0.0, 0.0], true),
             (b"ACRE", wrong_base, base_other, [60.0, 0.0, 0.0], false),
         ] {
@@ -18623,6 +18825,38 @@ mod w2_lane_b_tests {
         ));
         bytes.extend(grup(*b"CELL", 0, &[cell_a_rec, cell_b_rec].concat()));
 
+        // Exterior worldspace with 4 grid cells (0,0), (1,0), (2,0), (3,0) for strict
+        // InCell vs multi-cell authored-radius tests.
+        let ext_cell = |cid: FormId, gx: i32, gy: i32, actor_ref: FormId, pos: [f32; 3]| {
+            let mut xclc = [0u8; 8];
+            xclc[0..4].copy_from_slice(&gx.to_le_bytes());
+            xclc[4..8].copy_from_slice(&gy.to_le_bytes());
+            let mut c = rec(
+                b"CELL",
+                cid.0,
+                0,
+                &[sub(b"DATA", &[0u8]), sub(b"XCLC", &xclc)].concat(),
+            );
+            let r = rec(
+                b"ACRE",
+                actor_ref.0,
+                0,
+                &[sub(b"NAME", &base_prey.0.to_le_bytes()), sub(b"DATA", &pos_data(pos))].concat(),
+            );
+            c.extend(grup(cid.0.to_le_bytes(), 6, &grup(cid.0.to_le_bytes(), 8, &r)));
+            c
+        };
+        let wrld_cells = [
+            ext_cell(ext_c0, 0, 0, prey_ext_in_c0, [1000.0, 100.0, 0.0]),
+            ext_cell(ext_c1, 1, 0, prey_ext_in_c1, [4200.0, 100.0, 0.0]),
+            ext_cell(ext_c2, 2, 0, prey_ext_in_c2, [8500.0, 100.0, 0.0]),
+            ext_cell(ext_c3, 3, 0, prey_ext_in_c3, [14000.0, 100.0, 0.0]),
+        ]
+        .concat();
+        let mut wrld = rec(b"WRLD", world_id.0, 0, &sub(b"EDID", b"SynthExtWorld\0"));
+        wrld.extend(grup(world_id.0.to_le_bytes(), 1, &wrld_cells));
+        bytes.extend(grup(*b"WRLD", 0, &wrld));
+
         let plugins = [fnv_esm::Plugin::parse(&bytes, "SynthFind.esm".into()).unwrap()];
         let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
         let forms = fnv_sim::FormStore::build(&lo, &schema);
@@ -18654,14 +18888,98 @@ mod w2_lane_b_tests {
             Some(prey_near)
         );
 
-        // 2. After killing nearest target, advances cleanly to the next living target.
+        // 2. After killing nearest target, advances cleanly to prey_far, then prey_5000.
         game.extra.entry(prey_near).or_default().dead = true;
         assert_eq!(
             resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
             Some(prey_far)
         );
 
-        // 3. Respects authored LocationKind::InCell override.
+        // 3. Large authored interior radius (8192u > CELL_SIZE 4096u) is honored without
+        // truncation, while an out-of-radius target (5000u > 3000u) is excluded.
+        game.extra.entry(prey_far).or_default().dead = true;
+        let interior_8192 = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::NearCurrent,
+                radius: 8192,
+            }),
+            ..def.clone()
+        };
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &interior_8192),
+            Some(prey_5000)
+        );
+        let interior_3000 = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::NearCurrent,
+                radius: 3000,
+            }),
+            ..def.clone()
+        };
+        assert_eq!(
+            resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &interior_3000),
+            None
+        );
+
+        // 4. Exterior strict InCell(ext_c0): actor at x=3900 is much closer to prey_ext_in_c1
+        // (x=4200, 300u away in adjacent cell ext_c1) than prey_ext_in_c0 (x=1000, 2900u away
+        // inside ext_c0), yet strict InCell MUST select prey_ext_in_c0 only!
+        let ext_in_cell_0 = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::InCell(Some(ext_c0)),
+                radius: 0,
+            }),
+            ..def.clone()
+        };
+        assert_eq!(
+            resolve_tes4_find_actor_target(
+                &game,
+                &game.world,
+                hunter,
+                ext_c0.0,
+                [3900.0, 100.0, 0.0],
+                &ext_in_cell_0
+            ),
+            Some(prey_ext_in_c0)
+        );
+
+        // 5. Exterior large authored radius (10_000u across multiple cells): kill ext_c0 and
+        // ext_c1 targets, confirm ext_c2 (x=8500, 2+ cells away) is found, and ext_c3 (14_000u)
+        // is rejected when ext_c2 dies.
+        game.extra.entry(prey_ext_in_c0).or_default().dead = true;
+        game.extra.entry(prey_ext_in_c1).or_default().dead = true;
+        let ext_10k = PackageDef {
+            location: Some(Location {
+                kind: LocationKind::NearCurrent,
+                radius: 10_000,
+            }),
+            ..def.clone()
+        };
+        assert_eq!(
+            resolve_tes4_find_actor_target(
+                &game,
+                &game.world,
+                hunter,
+                ext_c0.0,
+                [100.0, 100.0, 0.0],
+                &ext_10k
+            ),
+            Some(prey_ext_in_c2)
+        );
+        game.extra.entry(prey_ext_in_c2).or_default().dead = true;
+        assert_eq!(
+            resolve_tes4_find_actor_target(
+                &game,
+                &game.world,
+                hunter,
+                ext_c0.0,
+                [100.0, 100.0, 0.0],
+                &ext_10k
+            ),
+            None
+        );
+
+        // 6. Respects authored LocationKind::InCell(cell_b) interior override.
         let in_cell_b = PackageDef {
             location: Some(Location {
                 kind: LocationKind::InCell(Some(cell_b)),
@@ -18674,14 +18992,72 @@ mod w2_lane_b_tests {
             Some(prey_other_cell)
         );
 
-        // 4. Returns None once all matching actors in the cell are dead.
-        game.extra.entry(prey_far).or_default().dead = true;
+        // 7. Production Find lifecycle via sync_actor_packages_with_los + step_scripted_ai:
+        // (a) ObjectId Find with living prey_5000 sets find_object_actor_active=true and does
+        //     NOT emit completed_packages on arrival.
+        game.extra.entry(hunter).or_default().current_package = Some(pkg_hunt);
+        let mut state = OblivionAiSystemState::default();
+        state.player_cell_id = cell_a.0;
+        state.npcs.insert(
+            hunter,
+            OblivionNpcAiState {
+                form_id: hunter,
+                cell_id: cell_a.0,
+                pos: [5000.0, 0.0, 0.0],
+                current_package: Some(OblivionPackageType::Find),
+                authoritative_package_id: Some(pkg_hunt),
+                package_target_ref: Some(prey_5000),
+                package_target_cell: Some(cell_a.0),
+                package_target_pos: Some([5000.0, 0.0, 0.0]),
+                package_flags: fnv_game::package::flags::ALWAYS_RUN,
+                path_waypoints: vec![[5000.0, 0.0, 0.0]],
+                waypoint_idx: 0,
+                ..Default::default()
+            },
+        );
+        sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
+        assert!(state.npcs[&hunter].find_object_actor_active);
+        step_scripted_ai(&mut state, 0.1, |_| (false, false));
+        assert!(
+            consume_pending_ai_outputs(&mut state).completed_packages.is_empty(),
+            "non-MUST_COMPLETE ObjectId Find with a living actor target must not prematurely complete"
+        );
+
+        // (b) Once the final matching actor dies, resolver returns None and
+        //     find_object_actor_active clears cleanly on sync.
+        game.extra.entry(prey_5000).or_default().dead = true;
         assert_eq!(
             resolve_tes4_find_actor_target(&game, &game.world, hunter, cell_a.0, [0.0; 3], &def),
             None
         );
+        sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
+        assert!(!state.npcs[&hunter].find_object_actor_active);
 
-        // 5. Non-Oblivion game returns None (zero sibling-game impact).
+        // (c) Control: an ordinary non-MUST_COMPLETE Find targeting a Specific Reference
+        //     does NOT set find_object_actor_active and preserves normal completion on arrival.
+        game.extra.entry(prey_far).or_default().dead = false;
+        game.extra.entry(hunter).or_default().current_package = Some(pkg_ref_find);
+        {
+            let h = state.npcs.get_mut(&hunter).unwrap();
+            h.authoritative_package_id = Some(pkg_ref_find);
+            h.reported_goal_met_pkg = None;
+            h.pos = [1200.0, 0.0, 0.0];
+            h.package_target_ref = Some(prey_far);
+            h.package_target_pos = Some([1200.0, 0.0, 0.0]);
+            h.path_waypoints = vec![[1200.0, 0.0, 0.0]];
+            h.waypoint_idx = 0;
+        }
+        sync_actor_packages_with_los(&mut game, &mut state, |_, _| true);
+        assert!(!state.npcs[&hunter].find_object_actor_active);
+        step_scripted_ai(&mut state, 0.1, |_| (false, false));
+        assert!(
+            consume_pending_ai_outputs(&mut state)
+                .completed_packages
+                .contains(&(hunter, pkg_ref_find)),
+            "ordinary Reference Find must retain normal completion on arrival"
+        );
+
+        // 8. Non-Oblivion game returns None (zero sibling-game impact).
         drop(game);
         data.header_format = fnv_esm::raw::HeaderFormat::Fallout;
         let fnv_game = fnv_game::Game::new(
@@ -18692,35 +19068,6 @@ mod w2_lane_b_tests {
         assert_eq!(
             resolve_tes4_find_actor_target(&fnv_game, &fnv_game.world, hunter, cell_a.0, [0.0; 3], &def),
             None
-        );
-
-        // 6. Arriving at a living Find actor target without MUST_COMPLETE must not prematurely
-        // emit pending_completed_packages.
-        let mut state = OblivionAiSystemState::default();
-        state.player_cell_id = cell_a.0;
-        state.package_actor_targets.insert(prey_far);
-        state.npcs.insert(
-            hunter,
-            OblivionNpcAiState {
-                form_id: hunter,
-                cell_id: cell_a.0,
-                pos: [1200.0, 0.0, 0.0],
-                current_package: Some(OblivionPackageType::Find),
-                authoritative_package_id: Some(pkg_id),
-                package_target_ref: Some(prey_far),
-                package_target_cell: Some(cell_a.0),
-                package_target_pos: Some([1200.0, 0.0, 0.0]),
-                package_flags: fnv_game::package::flags::ALWAYS_RUN,
-                path_waypoints: vec![[1200.0, 0.0, 0.0]],
-                waypoint_idx: 0,
-                ..Default::default()
-            },
-        );
-        step_scripted_ai(&mut state, 0.1, |_| (false, false));
-        let out = consume_pending_ai_outputs(&mut state);
-        assert!(
-            out.completed_packages.is_empty(),
-            "non-MUST_COMPLETE Find targeting a living actor must not prematurely complete"
         );
     }
 }

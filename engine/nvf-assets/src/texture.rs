@@ -4896,5 +4896,18 @@ mod kept_level_tests {
         );
         assert_eq!(oblivion_texture_alias(r"textures\landscape\sample_dark_n.dds", |_| false), None);
         assert_eq!(oblivion_texture_alias(r"textures\other\missing.dds", |p| real.contains(&p)), None);
+
+        // Non-Oblivion sibling-game guard: when `oblivion_game()` is false, `resolved_path`
+        // must NOT apply TES4 numbered or `_dark_n` texture aliases.
+        if !crate::data::oblivion_game() {
+            assert_eq!(
+                resolved_path(r"textures\architecture\samplewall.dds", |p| real.contains(&p)),
+                r"textures\architecture\samplewall.dds"
+            );
+            assert_eq!(
+                resolved_path(r"textures\architecture\samplewall_n.dds", |p| real.contains(&p)),
+                r"textures\architecture\samplewall_n.dds"
+            );
+        }
     }
 }
