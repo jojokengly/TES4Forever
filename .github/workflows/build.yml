@@ -331,7 +331,7 @@ jobs:
           try {
             $pass = @()
             if ($env:WINDOWS_CERT_PASSWORD) { $pass = @("/p", $env:WINDOWS_CERT_PASSWORD) }
-            & $signtool.FullName sign /f $pfx @pass /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /d NVForever @files
+            & $signtool.FullName sign /f $pfx @pass /fd SHA256 /tr $env:TIMESTAMP_URL /td SHA256 /d "TES4Forever Unofficial Build" @files
             if ($LASTEXITCODE -ne 0) { throw "signtool sign failed ($LASTEXITCODE)" }
             & $signtool.FullName verify /pa @files
             if ($LASTEXITCODE -ne 0) { throw "signtool verify failed ($LASTEXITCODE)" }

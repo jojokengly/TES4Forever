@@ -1,97 +1,65 @@
-# NVForever release build
+# TES4Forever Unofficial Build
 
-NVForever is a clean-room reimplementation of the Fallout: New Vegas engine. **It ships no
-game content**: you need your own copy of Fallout: New Vegas (1.4.0.525, base game and DLC).
-NVForever only reads the game's `Data` folder and never writes into the game folder or
-`Documents\My Games\FalloutNV`.
+TES4Forever is a clean-room reimplementation of *The Elder Scrolls IV: Oblivion* engine
+built on NVForever. This archive is an **unofficial community fork build** from
+`https://github.com/jojokengly/TES4Forever` (`[FORK-ONLY]`) — not an official release from
+`LootJunkieAzza/TES4Forever`.
+
+**It ships no game content**: you must supply your own lawful copy of *The Elder Scrolls IV:
+Oblivion* (classic 2006 edition with `Oblivion.esm` and its base BSAs). TES4Forever only
+reads your game's `Data` folder and never modifies the original Oblivion install or
+`Documents\My Games\Oblivion`.
 
 ## What is in this archive
 
 | File | What it is |
 |---|---|
-| `nvforever(.exe)` | the game: opens on the main menu; `--explore` for the free-camera explorer |
-| `nvforever-launcher(.exe)` | the launcher: news, Continue / Main menu, the settings, the load order and the game folder without starting the game |
-| `nvf-viewer(.exe)` | the asset viewer: meshes, textures and animations from your data |
-| `fnvtool(.exe)` | the command-line tool: setup, paths, archive and plugin inspection as JSON |
-| `nvforever.cmd` / `.sh`, `nvf-viewer.cmd` / `.sh` | launchers that point the programs at `schemas/` beside them |
-| `dxcompiler.dll` (Windows, when present) | the DirectX shader compiler, built by the project from Microsoft's open source (NCSA licence: `DXC-LICENSE.TXT`, `DXC-ThirdPartyNotices.txt`); on DX12 the game compiles its shaders with it, with Windows' own compiler without it |
-| `schemas/` | record, NIF and script-function schemas the programs read at start-up |
+| `tes4forever(.exe)` | the game: opens on the main menu; `--explore` for the free-camera explorer |
+| `tes4forever-launcher(.exe)` | the offline unofficial launcher: game folder setup, Play, settings, and load order (news, analytics, and uploads disabled) |
+| `nvf-viewer(.exe)` | the asset viewer: meshes, textures, and animations from your data |
+| `fnvtool(.exe)` | the command-line tool: setup, paths, archive, and plugin inspection as JSON |
+| `tes4forever.cmd` / `.sh`, `nvf-viewer.cmd` / `.sh` | wrapper scripts that point the programs at `schemas/` beside them |
+| `dxcompiler.dll` (Windows, when present) | the DirectX shader compiler, built from Microsoft's open source (NCSA licence: `DXC-LICENSE.TXT`, `DXC-ThirdPartyNotices.txt`) |
+| `schemas/` | record, NIF, and script-function schemas the programs read at start-up |
 
 ## Running
 
-Unpack anywhere outside the game folder (e.g. `C:\Games\NVForever`) and run `nvforever.exe`
-(double-click it) or `nvforever.cmd`. At the first start NVForever asks for your Fallout:
-New Vegas folder (the one holding `Data`, e.g.
-`F:\SteamLibrary\steamapps\common\Fallout New Vegas`), checks that the game files it needs
-are there and remembers the folder in `Documents\My Games\NVForever\NVForever.ini`
-(edit or delete that file to change it; `--data` overrides it for one run). Then you are on
-the main menu: Continue, New Game, Load Game, Settings, Quit. Other starts:
+Unpack anywhere **outside** your Oblivion install folder (for example `C:\Games\TES4Forever`)
+and run `tes4forever-launcher.exe` (Windows) or `./tes4forever-launcher` (Linux).
+
+1. On first launch, the launcher opens to the **Game folder** page.
+2. Click **Browse** and select your classic 2006 Oblivion folder (either `...\Oblivion` or
+   `...\Oblivion\Data` containing `Oblivion.esm`), then click **Save**.
+3. Click **Play** to launch `tes4forever.exe`.
+
+You can also launch directly from the command line (`--data` overrides the saved folder for
+one run):
 
 ```
-nvforever.cmd                            # the main menu (the same as no launcher)
-nvforever.cmd --play --new-game          # straight into the opening
-nvforever.cmd --play --cell Primm        # playing, starting in Primm
-nvforever.cmd --explore                  # the free-camera explorer (a developer's view)
-nvforever.cmd --help                     # every option
-nvf-viewer.cmd --mesh meshes\clutter\...
+tes4forever.cmd                            # open the main menu
+tes4forever.cmd --play --new-game          # start directly into the opening
+tes4forever.cmd --explore                  # free-camera explorer
+tes4forever.cmd --help                     # list all command-line options
+nvf-viewer.cmd --mesh meshes\...
 ```
 
-On Windows, double-click `nvforever.exe` or use the graphical launcher for a start
-without a console. Pass `--console` to reuse the parent terminal or open a new console
-if there is no parent terminal. Redirected streams still go to their assigned pipes or
-files, and run logs still go to the NVForever home's `logs/` folder.
+On Windows, double-click `tes4forever.exe` or start it through `tes4forever-launcher.exe`.
+Pass `--console` to attach to or open a console window. In PowerShell, use
+`& .\tes4forever.exe --help | Out-Host` or `tes4forever.cmd --help`.
 
-Interactive shells can return to the prompt before a GUI executable exits. In Command
-Prompt, use `nvforever.cmd --help` to wait for output. In PowerShell, use
-`& .\nvforever.exe --help | Out-Host`. For PowerShell file redirection, use
-`& .\nvforever.cmd --help > help.txt 2> errors.txt` or
-`& .\nvforever.exe --help 2> errors.txt | Set-Content help.txt`.
+The Linux binaries require glibc 2.39 or newer (Ubuntu 24.04, Fedora 40, or newer). On
+Linux, use the `.sh` wrappers and pass `--data` (or configure your Oblivion folder in the
+launcher).
 
-The explorer used to be what `nvforever` opened without `--play`; it now needs `--explore`
-(or `--cell` / `--pos` without `--play`).
+## Privacy & Offline Defaults
 
-The Linux programs need glibc 2.39 or newer (Ubuntu 24.04, Fedora 40 and later); on an
-older system they stop at once, before any window or log.
+This unofficial fork build disables network features by default:
 
-On Linux use the `.sh` launchers and pass `--data` (or set `Path=` under `[Game]` in the
-home's `NVForever.ini`). Settings, saves, logs and crash reports go to
-`Documents\My Games\NVForever` (or `NVFOREVER_HOME`); caches to `%LOCALAPPDATA%\NVForever\cache`.
+- **No news fetching** from upstream sites or GitHub.
+- **No analytics, telemetry, bug-report, or benchmark uploads** (`NVF_OFFICIAL_BUILD` is
+  omitted at build time and launcher upload endpoints are disabled).
 
-`nvforever` finds `schemas/` beside itself, so it runs with or without its launcher.
-Run `nvf-viewer` through its launcher (or pass `--esm-schema` and `--nif-schema`): its
-built-in schema defaults point at the build machine's checkout.
+## Licence
 
-## Options that are off by default
-
-Some of NVForever's own features are off until you turn them on. **Seamless doors** (no loading screen through doors) is one of them: turn it
-on in Settings → NVF Features → World Interaction → Seamless Doors. Fast travel, loading a
-save and co-op sessions keep their loading screens either way. The other rows of the NVF
-Features tab are listed in `docs/settings-reference.md` in the repository.
-
-## Reports
-
-The first start asks once whether NVForever may send a report after each session (the
-build, your PC's hardware and settings, your mod list, how it ran, the game's log and any
-crash). Nothing is sent unless you choose **Send reports**. Each report is written first to
-`Documents\My Games\NVForever\reports` and sent at the next start; no personal details and
-no saves are sent. Settings → Gameplay → Bug Reports turns it off or deletes what was sent;
-`NVF_REPORTS=0` turns it off for one run. Details: `docs/design/player-reports.md` in the
-repository.
-
-## Mods
-
-- **Mod Organizer 2:** add `nvforever.exe` to MO2's executables (the drop-down beside
-  **Run**, then **<Edit…>**, **+**, **Add from file…**) and start it from there. It loads the
-  plugins ticked in MO2's profile, in MO2's order, and runs on the game folder MO2 manages.
-  Details: `docs/mod-organizer-2.md` in the repository.
-- **Without a mod manager:** put the mod in the game's `Data` folder and turn its plugin on
-  in `Documents\My Games\NVForever\plugins.txt` with a `*` in front of its line; the order
-  of the lines is the load order.
-- Script extenders (xNVSE, JIP LN, JohnnyGuitar and several smaller ones) are built into
-  NVForever: their script functions run without the plugin `.dll` files, which are never
-  loaded. A mod that needs a plugin's engine patches, or a function not built yet, may not
-  work.
-
-What works and what is not started yet: `docs/status.md` in the repository. Licence:
-GPL-3.0-or-later (`LICENSE`); legal notes in `LEGAL.md`; the third-party packages the
-programs are built from and their licences in `THIRD-PARTY-LICENSES.txt`.
+Licensed under GPL-3.0-or-later (`LICENSE`); see `LEGAL.md` for legal notices and
+`THIRD-PARTY-LICENSES.txt` for third-party package licences.
