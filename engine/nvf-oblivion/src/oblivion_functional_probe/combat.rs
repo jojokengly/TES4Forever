@@ -287,9 +287,7 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             Err(err) => return Some(err),
         }
     }
-    let Some(school) = id.strip_prefix("cast_") else {
-        return None;
-    };
+    let school = id.strip_prefix("cast_")?;
     super::close_all_menus(world);
     let Some(data) = world
         .get_resource::<OblivionMagicRuntime>()

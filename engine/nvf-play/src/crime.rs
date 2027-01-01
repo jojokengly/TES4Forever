@@ -214,6 +214,7 @@ fn karma_message(asked: f64, major: f64) -> (&'static str, &'static str, &'stati
 }
 
 /// Log what the game noted; karma changes on screen and heard.
+#[allow(clippy::too_many_arguments)]
 fn show_notes(
     mut script: Option<ResMut<ScriptState>>,
     sim: Res<SimState>,

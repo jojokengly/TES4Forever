@@ -2114,7 +2114,8 @@ fn take_drained_blocked_blows() -> Vec<nvf_play::combat::BlockedBlow> {
 
 /// Durable cross-system queue capturing confirmed witnessed crimes reported directly by
 /// Oblivion subsystems outside `nvf_play::crime` (e.g., witnessed horse theft in `world.rs`).
-static CONFIRMED_WITNESSED_CRIMES: Mutex<Vec<(&'static str, Option<fnv_sim::FormId>, Vec<fnv_sim::FormId>)>> =
+type ConfirmedWitnessedCrime = (&'static str, Option<fnv_sim::FormId>, Vec<fnv_sim::FormId>);
+static CONFIRMED_WITNESSED_CRIMES: Mutex<Vec<ConfirmedWitnessedCrime>> =
     Mutex::new(Vec::new());
 
 /// Records a confirmed witnessed crime (only when `witnesses` is non-empty).
@@ -2131,7 +2132,7 @@ pub fn record_confirmed_witnessed_crime(
     }
 }
 
-fn take_confirmed_witnessed_crimes() -> Vec<(&'static str, Option<fnv_sim::FormId>, Vec<fnv_sim::FormId>)> {
+fn take_confirmed_witnessed_crimes() -> Vec<ConfirmedWitnessedCrime> {
     CONFIRMED_WITNESSED_CRIMES
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
@@ -6700,22 +6701,95 @@ mod tests {
         init(Some(&log_path));
         let _ = take_drained_blocked_blows();
 
-        let lo: &'static fnv_esm::LoadOrder<'static> =
-            Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
-        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::default()));
-        let index: &'static fnv_world::WorldIndex =
-            Box::leak(Box::new(fnv_world::WorldIndex::default()));
         let sword = fnv_sim::FormId(0x0001_0001);
-        let mut sim = nvf_play::sim::SimState::new_with_mod_roots(lo, schema, index, &[]);
-        let _ = sim.world.add_item(fnv_sim::FormId::PLAYER_REF, sword, 2);
-        let _ = sim.world.equip(fnv_sim::FormId::PLAYER_REF, sword);
+        let push_sub = |out: &mut Vec<u8>, tag: [u8; 4], data: &[u8]| {
+            out.extend_from_slice(&tag);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+        };
+        let push_rec = |out: &mut Vec<u8>, rec_type: &[u8; 4], form_id: u32, payload: &[u8]| {
+            out.extend_from_slice(rec_type);
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&form_id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(payload);
+        };
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&3i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut hpay = Vec::new();
+        push_sub(&mut hpay, *b"HEDR", &hedr);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hpay);
+
+        let mut player_pay = Vec::new();
+        push_sub(&mut player_pay, *b"EDID", b"SynthReloadPlayer\0");
+        push_rec(&mut bytes, b"NPC_", fnv_sim::FormId::PLAYER_BASE.0, &player_pay);
+
+        let mut weap_data = [0u8; 26];
+        weap_data[4..8].copy_from_slice(&1.0f32.to_le_bytes()); // speed
+        weap_data[8..12].copy_from_slice(&1.0f32.to_le_bytes()); // reach
+        weap_data[16..20].copy_from_slice(&10u32.to_le_bytes()); // value
+        weap_data[20..24].copy_from_slice(&100u32.to_le_bytes()); // health
+        weap_data[24..26].copy_from_slice(&8u16.to_le_bytes()); // damage
+        let mut weap_pay = Vec::new();
+        push_sub(&mut weap_pay, *b"EDID", b"SynthReloadBlade\0");
+        push_sub(&mut weap_pay, *b"DATA", &weap_data);
+        push_rec(&mut bytes, b"WEAP", sword.0, &weap_pay);
+
+        let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([
+            fnv_esm::Plugin::parse(&bytes, "SynthReloadTelemetry.esm".to_string())
+                .expect("parse synthetic reload plugin"),
+        ]));
+        let lo: &'static fnv_esm::LoadOrder<'static> =
+            Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).expect("lo")));
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(
+            fnv_esm::Schema::load_dir(&schema_dir).expect("load oblivion schema"),
+        ));
+        let forms: &'static fnv_sim::FormStore =
+            Box::leak(Box::new(fnv_sim::FormStore::build(lo, schema)));
+        let refs: &'static fnv_sim::RefTable =
+            Box::leak(Box::new(fnv_sim::RefTable::build(lo, schema)));
+        let index: &'static fnv_world::WorldIndex =
+            Box::leak(Box::new(fnv_world::WorldIndex::build(lo, schema)));
+        let mut sim_world = fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default());
+        sim_world
+            .add_item(fnv_sim::FormId::PLAYER_REF, sword, 2)
+            .expect("session 1 add_item");
+        sim_world
+            .equip(fnv_sim::FormId::PLAYER_REF, sword)
+            .expect("session 1 equip");
+        let sim = nvf_play::sim::SimState {
+            forms,
+            refs,
+            world: sim_world,
+        };
+
+        struct OblivionModeGuard(bool);
+        impl Drop for OblivionModeGuard {
+            fn drop(&mut self) {
+                nvf_assets::data::set_oblivion_game(self.0);
+            }
+        }
+        let _oblivion_guard = OblivionModeGuard(nvf_assets::data::oblivion_game());
+        nvf_assets::data::set_oblivion_game(true);
 
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<bevy::prelude::Real>::default());
         app.insert_resource(bevy::prelude::Time::<bevy::prelude::Virtual>::default());
         app.insert_resource(sim);
-        app.insert_resource(nvf_play::script::ScriptState::over_plugins(&[]));
+        app.insert_resource(nvf_play::script::ScriptState::over_plugins(plugins));
         app.add_plugins(nvf_play::softlock::SoftlockPlugin);
+        app.insert_resource(bevy::prelude::State::new(nvf_play::PlayState::Playing));
+        app.init_resource::<nvf_play::pause::Paused>();
         app.add_message::<nvf_play::loading::TravelRequest>();
         app.add_message::<nvf_play::save::SaveRequest>();
         app.add_message::<nvf_play::RefChanged>();
@@ -6783,14 +6857,20 @@ mod tests {
         // First frame must re-seed silently with ZERO spurious `unequip` events!
         {
             let mut sim_mut = app.world_mut().resource_mut::<nvf_play::sim::SimState>();
-            let _ = sim_mut.world.add_item(fnv_sim::FormId::PLAYER_REF, sword, 2);
+            sim_mut
+                .world
+                .add_item(fnv_sim::FormId::PLAYER_REF, sword, 2)
+                .expect("session 2 add_item");
         }
         app.update();
 
         // Next frame in Session 2: real equip of reused `sword` FormID MUST emit `equip`!
         {
             let mut sim_mut = app.world_mut().resource_mut::<nvf_play::sim::SimState>();
-            let _ = sim_mut.world.equip(fnv_sim::FormId::PLAYER_REF, sword);
+            sim_mut
+                .world
+                .equip(fnv_sim::FormId::PLAYER_REF, sword)
+                .expect("session 2 equip");
         }
         app.update();
         disable();
