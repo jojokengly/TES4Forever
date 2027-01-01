@@ -609,10 +609,7 @@ pub(crate) fn should_dispatch_submenu_click(
         d.synthetic_entity = None;
         return true;
     }
-    if d.suppress_next_click.remove(&click_entity) {
-        return false;
-    }
-    true
+    !d.suppress_next_click.remove(&click_entity)
 }
 
 /// Ensures every spawned `SubmenuAction` and `OblivionDialogServiceButton` entity carries

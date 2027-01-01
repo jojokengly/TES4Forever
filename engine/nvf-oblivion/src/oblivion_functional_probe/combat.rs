@@ -541,24 +541,31 @@ fn select_probe_spell_prefers_known_and_falls_back_to_school_spell() {
         FormId(0xaa05f),
         mk(0xaa05f, "SummonSkel", *b"ZSKE", 45, CastDelivery::OnSelf),
     );
-    for cost in [0, 9, 61, 151] {
-        data.spells.insert(
-            FormId(cost),
-            mk(cost, "Excluded", *b"REHE", cost, CastDelivery::OnSelf),
-        );
-    }
-    let known = [
-        FormId(0xa97df),
+    data.spells.insert(
         FormId(0),
-        FormId(9),
-        FormId(61),
-        FormId(151),
-    ];
-    // (a) Zero-bypass mode (`allow_unknown == false`): returns None when no known spell
-    // exists in that school (never assigns an unknown spell to `active_spell`).
+        mk(0, "ExcludedZeroCost", *b"REHE", 0, CastDelivery::OnSelf),
+    );
+    let known = [FormId(0xa97df), FormId(0)];
+    // (a) Zero-bypass mode (`allow_unknown == false`): excludes zero-cost spells and
+    // returns None when no known playable spell exists in that school (never assigns an
+    // unknown spell to `active_spell`).
     assert_eq!(select_probe_spell(&data, &known, "Restoration", false), None);
     assert_eq!(select_probe_spell(&data, &known, "Alteration", false), None);
     assert_eq!(select_probe_spell(&data, &known, "Conjuration", false), None);
+
+    // Low-cost playable spells (`cost > 0`, e.g. 9) ARE admitted when known, never when unknown.
+    data.spells.insert(
+        FormId(9),
+        mk(9, "LowCostHeal", *b"REHE", 9, CastDelivery::OnSelf),
+    );
+    assert_eq!(select_probe_spell(&data, &known, "Restoration", false), None);
+    assert_eq!(
+        select_probe_spell(&data, &[FormId(0), FormId(9)], "Restoration", false)
+            .unwrap()
+            .form_id,
+        FormId(9),
+        "known positive-cost spell (cost=9) must be selectable"
+    );
 
     // (b) Zero-bypass mode (`allow_unknown == false`): selects the lowest-cost known spell
     // in the requested school.
@@ -588,6 +595,13 @@ fn select_probe_spell_prefers_known_and_falls_back_to_school_spell() {
             .form_id,
         FormId(0xa97df)
     );
+    assert_eq!(
+        select_probe_spell(&data, &known, "Restoration", true)
+            .unwrap()
+            .form_id,
+        FormId(9)
+    );
+    data.spells.remove(&FormId(9));
     assert_eq!(
         select_probe_spell(&data, &known, "Restoration", true)
             .unwrap()

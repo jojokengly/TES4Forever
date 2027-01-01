@@ -3670,8 +3670,10 @@ fn select_primary_weapon_pose_entity(holder: Entity, parts: &[WeaponPart]) -> En
 ///   live idle rig animation never perturbs the preview-vs-commit vertex hash).
 /// - `aligned_verts`: that same primary skull transformed by its rig-relative affine (used
 ///   strictly for spatial hair-to-skull clearance in common rig space).
+type SkullMeshCandidate<'a> = (&'a str, &'a [[f32; 3]], Option<bevy::math::Affine3A>);
+
 fn select_primary_skull_metrics<'a>(
-    candidates: &[(&'a str, &'a [[f32; 3]], Option<bevy::math::Affine3A>)],
+    candidates: &[SkullMeshCandidate<'a>],
 ) -> (&'a str, Vec<[f32; 3]>, Vec<[f32; 3]>) {
     let Some(&(label, pts, rel)) = candidates.iter().max_by_key(|(_, pts, _)| pts.len()) else {
         return ("", Vec::new(), Vec::new());
