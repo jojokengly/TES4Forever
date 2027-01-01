@@ -8932,11 +8932,15 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::WaitTalk { max_frames, start, .. } => {
-            let is_oblivion = nvf_assets::data::oblivion_game();
+            let tes4_policy = nvf_oblivion::pilot::effective_tes4_navigation_policy(
+                nvf_assets::data::oblivion_game(),
+                p.supervisor.policy(),
+            )
+            .is_some();
             let talking = h.game(|g| g.dialogue.is_some()) == Some(true);
             if *start && !talking && p.part == 0 {
                 if nvf_oblivion::pilot::wait_step_budget_exhausted(
-                    is_oblivion,
+                    tes4_policy,
                     p.now - p.step_from,
                     p.step_frames,
                     u32::try_from(*max_frames).unwrap_or(u32::MAX),
@@ -8953,7 +8957,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 return Some(None);
             }
             nvf_oblivion::pilot::wait_step_budget_exhausted(
-                is_oblivion,
+                tes4_policy,
                 p.now - p.step_from,
                 p.step_frames,
                 u32::try_from(*max_frames).unwrap_or(u32::MAX),
@@ -9093,18 +9097,22 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
             }
         }
         Action::WaitQuest { quest, field, value, max_frames, label, .. } => {
-            let is_oblivion = nvf_assets::data::oblivion_game();
+            let tes4_policy = nvf_oblivion::pilot::effective_tes4_navigation_policy(
+                nvf_assets::data::oblivion_game(),
+                p.supervisor.policy(),
+            )
+            .is_some();
             match h.game(|g| {
                 (
                     runner::quest_field(g, quest, field),
-                    field == "stage" && is_oblivion && quest_stage_already_done(g, quest, value),
+                    field == "stage" && tes4_policy && quest_stage_already_done(g, quest, value),
                 )
             }) {
                 Some((Ok(v), stage_done_now)) => {
                     let mut part_usize = usize::from(p.part);
                     let matched = if field == "stage" {
                         nvf_oblivion::pilot::wait_quest_stage_matched(
-                            is_oblivion,
+                            tes4_policy,
                             same(&v, value),
                             stage_done_now,
                             &mut part_usize,
@@ -9117,7 +9125,7 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                         p.observe(label, &Map::from_iter([(field.clone(), v)]), true);
                         Some(None)
                     } else if nvf_oblivion::pilot::wait_step_budget_exhausted(
-                        is_oblivion,
+                        tes4_policy,
                         p.now - p.step_from,
                         p.step_frames,
                         u32::try_from(*max_frames).unwrap_or(u32::MAX),
@@ -11074,7 +11082,11 @@ fn watch_stall(p: &mut Pilot, h: &mut Hands) -> bool {
     // and given up at 90 s, Trouble on the Homefront's radio line behind Vault 101's locked
     // door failed the next 12 steps and the chain was abandoned (sweep 2 [observed]).
     let beside = matches!(p.actions.get(p.i), Some(Action::SayInfo { .. }));
-    let wait_talk_active = nvf_assets::data::oblivion_game()
+    let wait_talk_active = nvf_oblivion::pilot::effective_tes4_navigation_policy(
+        nvf_assets::data::oblivion_game(),
+        p.supervisor.policy(),
+    )
+    .is_some()
         && matches!(
             p.actions.get(p.i),
             Some(Action::WaitTalk { max_frames, .. })

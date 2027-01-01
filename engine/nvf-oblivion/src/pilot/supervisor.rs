@@ -3543,4 +3543,61 @@ mod tests {
             true
         ));
     }
+
+    #[test]
+    fn wait_quest_stage_matched_preserves_exact_equality_when_policy_omitted() {
+        // Under omitted policy (None), a same-frame intermediate stage transition (exact=false,
+        // stage_done_now=false -> true) must NOT advance; under active TES4 Assisted or Strict
+        // policies, the newly completed intermediate stage is accepted.
+        for (policy, expected_second_tick) in [
+            (None, false),
+            (Some(PilotNavigationPolicy::Assisted), true),
+            (Some(PilotNavigationPolicy::Strict), true),
+        ] {
+            let tes4_policy = effective_tes4_navigation_policy(true, policy).is_some();
+            let mut part = 0usize;
+            assert!(!crate::pilot::wait_quest_stage_matched(
+                tes4_policy,
+                false,
+                false,
+                &mut part
+            ));
+            assert_eq!(
+                crate::pilot::wait_quest_stage_matched(tes4_policy, false, true, &mut part),
+                expected_second_tick,
+                "policy {policy:?} intermediate-stage transition verdict mismatch"
+            );
+            // Exact equality always matches regardless of policy.
+            assert!(crate::pilot::wait_quest_stage_matched(
+                tes4_policy,
+                true,
+                false,
+                &mut part
+            ));
+        }
+    }
+
+    #[test]
+    fn wait_step_budget_exhausted_preserves_legacy_deadline_when_policy_omitted() {
+        // Elapsed 25s > base_limit (1200/60 = 20s) with only 200 frames (< 1200):
+        // omitted-policy TES4 must exhaust at the legacy wall-time deadline (true), while
+        // active TES4 policies (Assisted / Strict) keep waiting for frame budget (false)
+        // until step_frames >= max_frames or elapsed_secs > cap_secs.
+        for (policy, expected_at_25s_200f) in [
+            (None, true),
+            (Some(PilotNavigationPolicy::Assisted), false),
+            (Some(PilotNavigationPolicy::Strict), false),
+        ] {
+            let tes4_policy = effective_tes4_navigation_policy(true, policy).is_some();
+            assert_eq!(
+                crate::pilot::wait_step_budget_exhausted(tes4_policy, 25.0, 200, 1200, 5.0, 120.0),
+                expected_at_25s_200f,
+                "policy {policy:?} deadline mismatch at 25s / 200 frames"
+            );
+            assert!(
+                crate::pilot::wait_step_budget_exhausted(tes4_policy, 25.0, 1200, 1200, 5.0, 120.0),
+                "all policies must exhaust once both wall-time and frame budget are reached"
+            );
+        }
+    }
 }
