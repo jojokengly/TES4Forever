@@ -1077,10 +1077,13 @@ pub fn emit_lodged_arrow_event(
             "arrow_ref_id": format!("{arrow_ref_id:08X}"),
             "ammo_form_id": format!("{ammo_form_id:08X}"),
             "prompt_shown": prompt_shown,
+            "lodged_arrow_prompt_shown": prompt_shown,
             "picked_up": picked_up,
             "despawned": despawned,
+            "lodged_arrow_despawned": despawned,
             "arrow_count_before": arrow_count_before,
             "arrow_count_after": arrow_count_after,
+            "arrow_count_delta_after_e": arrow_count_after - arrow_count_before,
             "arrow_count": arrow_count_after,
         }),
     );
@@ -1282,6 +1285,7 @@ pub fn emit_potion_consume_event(
         "by_hotkey": by_hotkey,
         "consumed": consumed,
         "blocked_by_cap": blocked_by_cap,
+        "fifth_potion_blocked": blocked_by_cap,
         "refused_at_max_4": blocked_by_cap,
         "active_potion_count": active_potion_count,
         "active_potions_count": active_potion_count,
@@ -1419,6 +1423,7 @@ pub fn emit_fast_travel_event(
     }
     let mut payload = serde_json::json!({
         "arrived": arrived,
+        "fast_travel_arrived": arrived,
         "dest_cell_edid": dest_cell_edid,
     });
     if let Some(hours) = game_hours_advanced {
@@ -3019,7 +3024,7 @@ fn observe_actors_and_ecology(
                             .forms
                             .sig(st.base)
                             .is_some_and(|sig| &sig == b"CREA" || &sig == b"LVLC");
-                    if !is_crea {
+                    if !is_crea || !is_lvlc_origin_actor(sim, fid, st.base) {
                         continue;
                     }
                     let d = ((st.pos[0] - p.feet[0]).powi(2) + (st.pos[1] - p.feet[1]).powi(2)).sqrt();
@@ -3041,6 +3046,22 @@ fn observe_actors_and_ecology(
             }
         }
     }
+}
+
+/// Returns `true` iff actor reference `fid` originated from a leveled creature (`LVLC`)
+/// placement in the winning ESM load order (checking `placed.base` signature == `b"LVLC"`,
+/// or `resolved_base` signature == `b"LVLC"`). Excludes static non-`LVLC` `ACRE` placements
+/// purely by record origin with zero creature name strings or hardcoded FormIDs.
+fn is_lvlc_origin_actor(
+    sim: &nvf_play::sim::SimState,
+    fid: fnv_sim::FormId,
+    resolved_base: fnv_sim::FormId,
+) -> bool {
+    sim.refs
+        .get(fid)
+        .and_then(|placed| sim.forms.sig(placed.base))
+        .is_some_and(|sig| &sig == b"LVLC")
+        || sim.forms.sig(resolved_base).is_some_and(|sig| &sig == b"LVLC")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7368,7 +7389,87 @@ mod tests {
         let raw = std::fs::read_to_string(&log_path).unwrap();
         assert!(raw.contains("\"active_potions_count\":4"));
         assert!(raw.contains("\"refused_at_max_4\":true"));
+        assert!(raw.contains("\"fifth_potion_blocked\":true"));
         assert!(raw.contains("\"unarmed\":true"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w10_lvlc_ecology_census_excludes_static_non_lvlc_acres() {
+        use crate::test_fixtures::{base, placed};
+        use fnv_sim::forms::{ActorBase, BaseData, FormStore};
+        use fnv_sim::refs::RefTable;
+        use fnv_sim::FormId;
+
+        let lvlc_base = FormId(0x0010_1001);
+        let resolved_crea_base = FormId(0x0010_2001);
+        let static_crea_base = FormId(0x0010_2002);
+        let lvlc_ref = FormId(0x0020_1001);
+        let static_ref = FormId(0x0020_1002);
+        let cell_id = 0x0030_0001;
+
+        let mut forms = FormStore::default();
+        let mut lvlc_form = base(
+            lvlc_base.0,
+            Some("SynthWildernessList"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        );
+        lvlc_form.sig = *b"LVLC";
+        forms.bases.insert(lvlc_base, lvlc_form);
+
+        let mut resolved_crea = base(
+            resolved_crea_base.0,
+            Some("SynthWildCreature"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        );
+        resolved_crea.sig = *b"CREA";
+        forms.bases.insert(resolved_crea_base, resolved_crea);
+
+        let mut static_crea = base(
+            static_crea_base.0,
+            Some("SynthStaticCreature"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        );
+        static_crea.sig = *b"CREA";
+        forms.bases.insert(static_crea_base, static_crea);
+
+        let mut refs = RefTable::default();
+        let mut p_lvlc = placed(lvlc_ref.0, lvlc_base.0, cell_id);
+        p_lvlc.sig = *b"ACRE";
+        refs.refs.insert(lvlc_ref, p_lvlc);
+
+        let mut p_static = placed(static_ref.0, static_crea_base.0, cell_id);
+        p_static.sig = *b"ACRE";
+        refs.refs.insert(static_ref, p_static);
+
+        let forms: &'static FormStore = Box::leak(Box::new(forms));
+        let refs: &'static RefTable = Box::leak(Box::new(refs));
+        let sim = nvf_play::sim::SimState {
+            forms,
+            refs,
+            world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+        };
+
+        // Positive control: placed ACRE whose original ESM base is LVLC is included
+        // even after runtime resolves its live `st.base` to a concrete CREA.
+        assert!(
+            is_lvlc_origin_actor(&sim, lvlc_ref, resolved_crea_base),
+            "LVLC-origin placed ref must be included in exterior ecology census"
+        );
+        // Negative control: static non-LVLC ACRE (base sig == CREA) is excluded purely
+        // by record origin without checking any creature name.
+        assert!(
+            !is_lvlc_origin_actor(&sim, static_ref, static_crea_base),
+            "static non-LVLC CREA ACRE must be excluded from exterior ecology census"
+        );
     }
 }

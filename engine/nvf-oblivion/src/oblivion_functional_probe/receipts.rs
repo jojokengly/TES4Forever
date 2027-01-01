@@ -20,7 +20,7 @@ pub(super) struct Sample {
     air: Option<f32>,
     disposition: Option<i32>,
     hp: Option<f64>,
-    mp: Option<f64>,
+    pub(super) mp: Option<f64>,
     hours: Option<f64>,
     gold: Option<i32>,
     counts: BTreeMap<[u8; 4], i32>,
@@ -47,6 +47,22 @@ fn monotonic_calendar_hours(c: fnv_sim::clock::Calendar) -> f64 {
         days += fnv_sim::clock::days_in_month(year, m);
     }
     days as f64 * 24.0 + f64::from(c.hour)
+}
+
+/// Computes the observed `magicka_delta` for `cast_*` steps: when the cast-tick observer
+/// recorded a genuine magicka spend (`observed_magicka_spent > 0.0`) before passive
+/// Willpower regeneration refilled magicka, preserve `-observed_magicka_spent`; otherwise
+/// fall back to the end-to-end difference `mp_after - mp_before` (returns `0.0` for an
+/// uncast spell).
+pub(super) fn effective_cast_magicka_delta(
+    observed_magicka_spent: Option<f64>,
+    mp_before: Option<f64>,
+    mp_after: Option<f64>,
+) -> Option<f64> {
+    if let Some(spent) = observed_magicka_spent.filter(|&s| s > 0.0) {
+        return Some(-spent);
+    }
+    mp_before.zip(mp_after).map(|(a, b)| b - a)
 }
 
 impl Sample {
@@ -213,6 +229,12 @@ impl Sample {
                         json!(((b - a) * 1000.).round() / 1000.),
                     );
                 }
+                if id == "travel" {
+                    if let Some((a, b)) = self.feet.zip(now.feet) {
+                        let moved = Vec3::from(b).distance(Vec3::from(a));
+                        out.insert("arrived".into(), json!(moved > 500.0));
+                    }
+                }
             }
             "npc_bow" => {
                 delta!("hp_delta", hp);
@@ -255,6 +277,16 @@ impl Sample {
             }
             name if name.starts_with("cast_") => {
                 delta!("magicka_delta", mp);
+                if name == "cast_Restoration"
+                    && out
+                        .get("hp_delta")
+                        .and_then(Value::as_f64)
+                        .is_none_or(|d| d <= 0.0)
+                {
+                    if let Some((a, b)) = self.hp.zip(now.hp).filter(|(a, b)| *b > *a) {
+                        out.insert("hp_delta".into(), json!(b - a));
+                    }
+                }
                 if let Some(((a, b, c), (x, y, z))) = self.render.zip(now.render) {
                     out.insert("shader_requests".into(), json!(x.saturating_sub(a)));
                     out.insert("shader_draws".into(), json!(y.saturating_sub(b)));
@@ -1181,4 +1213,21 @@ fn w9_r3_sword_receipt_accepts_only_blade1h_and_rejects_blade2h_and_bow() {
     assert!(!is_sword_receipt_weapon(Kind::Bow));
     assert!(!is_sword_receipt_weapon(Kind::Blunt1H));
     assert!(!is_sword_receipt_weapon(Kind::HandToHand));
+}
+
+#[cfg(test)]
+#[test]
+fn w10_magicka_delta_captures_cast_cost_before_regen() {
+    // Positive control: cast cost (11.5) observed on the cast tick is preserved as -11.5
+    // even when Willpower regen later refills magicka back to 100.0 (or higher).
+    let delta = effective_cast_magicka_delta(Some(11.5), Some(100.0), Some(100.0));
+    assert_eq!(delta, Some(-11.5));
+    let delta_over = effective_cast_magicka_delta(Some(14.0), Some(90.0), Some(95.0));
+    assert_eq!(delta_over, Some(-14.0));
+
+    // Negative control: uncast spell (no observed spend) reports 0.0 when magicka is unchanged.
+    let uncast = effective_cast_magicka_delta(None, Some(100.0), Some(100.0));
+    assert_eq!(uncast, Some(0.0));
+    let zero_spend = effective_cast_magicka_delta(Some(0.0), Some(100.0), Some(100.0));
+    assert_eq!(zero_spend, Some(0.0));
 }

@@ -122,6 +122,7 @@ fn find_service_cell_edid(world: &World, mask: u32) -> Option<String> {
             .flatten()
             .any(|&rid| {
                 sim.refs.get(rid).is_some_and(|r| r.sig == *b"ACHR")
+                    && sim.world.is_enabled(rid).unwrap_or(true)
                     && !rt.game.is_dead(rid)
                     && (rt.game.services(rid) & mask) != 0
             });
@@ -192,6 +193,56 @@ fn find_oblivion_gate_cell_edid(world: &World) -> Option<String> {
     None
 }
 
+/// Generically discovers an interior cell EDID containing an enabled, unlocked,
+/// non-teleport swing `DOOR` reference (for paired `closed -> opened -> door_collision`
+/// physics checks). Prefers `ImperialDungeon01` when it contains a qualifying door.
+fn find_unlocked_swing_door_cell_edid(world: &World) -> Option<String> {
+    let sim = world.get_resource::<SimState>()?;
+    let pw = world.get_resource::<nvf_play::PlayWorld>()?;
+    let mut fallback: Option<String> = None;
+    let mut cell_ids: Vec<FormId> = sim.refs.by_cell.keys().copied().collect();
+    cell_ids.sort_unstable();
+    for cid in cell_ids {
+        if sim.refs.world_of(cid).is_some() {
+            continue;
+        }
+        let Some(edid) = pw
+            .0
+            .index
+            .cells
+            .get(&cid.0)
+            .and_then(|c| c.edid.as_deref())
+            .filter(|e| !e.is_empty())
+        else {
+            continue;
+        };
+        let has_unlocked_swing_door = sim
+            .refs
+            .by_cell
+            .get(&cid)
+            .into_iter()
+            .flatten()
+            .any(|&rid| {
+                sim.refs.get(rid).is_some_and(|r| {
+                    sim.forms.sig(r.base) == Some(*b"DOOR")
+                        && r.teleport.is_none()
+                        && r.lock.is_none()
+                        && sim.world.is_enabled(rid).unwrap_or(true)
+                        && !sim.world.lock_of(rid).is_some_and(|l| l.locked)
+                })
+            });
+        if has_unlocked_swing_door {
+            if edid.eq_ignore_ascii_case("ImperialDungeon01") {
+                return Some(edid.to_string());
+            }
+            if fallback.is_none() {
+                fallback = Some(edid.to_string());
+            }
+        }
+    }
+    fallback
+}
+
 pub(super) fn prepare(world: &mut World, id: &str) {
     use crate::oblivion_test_aid::dispatch_capture;
     let dynamic_cell = match id {
@@ -201,6 +252,8 @@ pub(super) fn prepare(world: &mut World, id: &str) {
             .or_else(|| Some("ChorrolMagesGuild".to_string())),
         "gate" => find_oblivion_gate_cell_edid(world)
             .or_else(|| Some("KvatchExterior01".to_string())),
+        "closed" => find_unlocked_swing_door_cell_edid(world)
+            .or_else(|| Some("WeynonPrioryHouse".to_string())),
         _ => None,
     };
     if let Some(cell) = dynamic_cell {
@@ -232,14 +285,17 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         | "rain"
         | "audio"
         | "travel" => Some("WeynonPrioryExterior"),
-        "fire" | "closed" => Some("ImperialDungeon01"),
+        "fire" => Some("ImperialDungeon01"),
         "door_collision" => {
-            // Preserve the live paired-door cell when already loaded (e.g. `audio`
-            // finishes in `ImperialDungeon01`); only `coc` if in a different cell.
-            if expected_cell_loaded(world, "ImperialDungeon01") {
+            // Preserve the live paired-door cell when already loaded; only `coc` if
+            // no interior cell is currently loaded.
+            if world
+                .get_resource::<nvf_play::Location>()
+                .is_some_and(|l| l.interior.is_some())
+            {
                 None
             } else {
-                Some("ImperialDungeon01")
+                Some("WeynonPrioryHouse")
             }
         }
         "sewer" | "swim" => Some("ImperialSewerSystemTempleDistrict"),

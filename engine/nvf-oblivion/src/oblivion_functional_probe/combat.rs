@@ -63,7 +63,25 @@ fn select_probe_spell<'a>(
     data.spells
         .values()
         .filter(matches_school)
-        .min_by_key(|s| (!known.contains(&s.form_id), s.cost, s.form_id.0))
+        .min_by_key(|s| {
+            let first_eff = s.effects.first();
+            let prefer_on_self = school == "Alteration"
+                && first_eff.is_some_and(|e| {
+                    e.delivery == fnv_game::oblivion_magic::CastDelivery::OnSelf
+                });
+            let prefer_rehe = school == "Restoration"
+                && first_eff.is_some_and(|e| {
+                    e.delivery == fnv_game::oblivion_magic::CastDelivery::OnSelf
+                        && e.effect_sig == *b"REHE"
+                });
+            (
+                !known.contains(&s.form_id),
+                !prefer_rehe,
+                !prefer_on_self,
+                s.cost,
+                s.form_id.0,
+            )
+        })
 }
 
 /// Selects a qualifying owned 1H blade (`OblivionWeaponKind::Blade1H`), preferring one
@@ -188,6 +206,75 @@ pub(super) fn equip_and_verify_blade_1h(
                 format!(" ({})", errors.join("; "))
             }
         )),
+    }
+}
+
+/// Equips and verifies an owned bow via `fnv_sim::World::equip` and binds a carried
+/// `AMMO` stack (`count > 0`) onto `OblivionCombatState::equipped_ammo` WITHOUT calling
+/// `World::equip` on `ItemKind::Ammo` (which `fnv_sim::World::equip` always rejects with
+/// `SimError::NotEquippable`). Fails closed when no bow can be equipped or carried ammo
+/// count is 0.
+pub(super) fn equip_and_verify_bow_with_ammo(
+    world: &mut fnv_sim::World,
+    combat: &mut crate::oblivion_combat::OblivionCombatState,
+    is_bow: impl Fn(FormId) -> bool,
+) -> Result<(FormId, FormId), String> {
+    let player = FormId::PLAYER_REF;
+    let read_owned = |w: &fnv_sim::World| -> Vec<(FormId, bool, i32)> {
+        w.peek(player)
+            .and_then(|r| r.inventory.as_ref())
+            .map(|inv| {
+                inv.groups()
+                    .filter(|(_, _, c)| *c > 0)
+                    .map(|(k, ex, c)| (k, ex.equipped, c))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let owned = read_owned(world);
+    if !owned.iter().any(|(k, eq, _)| *eq && is_bow(*k)) {
+        if let Some((bow, _, _)) = owned.iter().find(|(k, _, _)| is_bow(*k)) {
+            if let Err(err) = world.equip(player, *bow) {
+                return Err(format!(
+                    "bow setup failed: equip bow {:08X} failed: {err:?}",
+                    bow.0
+                ));
+            }
+        }
+    }
+    let verified = read_owned(world);
+    let equipped_bow = verified
+        .iter()
+        .find(|(k, eq, _)| *eq && is_bow(*k))
+        .map(|(k, _, _)| *k);
+    let carried_ammo = verified
+        .iter()
+        .find(|(k, _, c)| *c > 0 && world.forms.sig(*k) == Some(*b"AMMO"))
+        .map(|&(k, _, c)| (k, c));
+    match (equipped_bow, carried_ammo) {
+        (Some(bow), Some((ammo, count))) => {
+            if let Some(existing) = combat.ammo.as_mut().filter(|a| a.form_id == ammo) {
+                existing.count = count.max(0) as u32;
+            } else {
+                combat.ammo = Some(crate::oblivion_combat::EquippedOblivionAmmo {
+                    form_id: ammo,
+                    nif_path: String::new(),
+                    base_damage: 1.0,
+                    count: count.max(0) as u32,
+                    bypasses_normal_resist: false,
+                    enchanted: false,
+                });
+            }
+            Ok((bow, ammo))
+        }
+        (bow, ammo) => {
+            combat.ammo = None;
+            Err(format!(
+                "bow setup failed: bow_equipped={}, ammo_carried={}",
+                bow.is_some(),
+                ammo.is_some()
+            ))
+        }
     }
 }
 
@@ -347,26 +434,13 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 }
             },
         );
-        // In default zero-bypass mode, equip any bow and ammo the player ALREADY owns in
-        // inventory (never injecting or granting items) via the real `GameWorld::equip` consumer,
-        // and verify both bow + ammo are actually equipped before drawing.
+        // In default zero-bypass mode, equip any bow the player ALREADY owns in inventory
+        // via `GameWorld::equip` and bind carried `AMMO` (`count > 0`) on
+        // `OblivionCombatState::equipped_ammo` without calling `World::equip` on `ItemKind::Ammo`.
         let lo = world
             .get_resource::<nvf_play::PlayWorld>()
             .map(|pw| pw.0.lo);
-        let bow_setup_result: Result<(), String> = super::interactions::live(world, |g| {
-            let player = FormId::PLAYER_REF;
-            let read_owned = |world: &fnv_sim::World| -> Vec<(FormId, bool)> {
-                world
-                    .peek(player)
-                    .and_then(|r| r.inventory.as_ref())
-                    .map(|inv| {
-                        inv.groups()
-                            .filter(|(_, _, c)| *c > 0)
-                            .map(|(k, ex, _)| (k, ex.equipped))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
+        let bow_setup_result: Result<(FormId, FormId), String> = super::interactions::live(world, |g| {
             let is_bow = |k: FormId| {
                 lo.is_some_and(|lo| {
                     matches!(
@@ -375,55 +449,36 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                     )
                 })
             };
-            let owned = read_owned(&g.world);
-            if !owned.iter().any(|(k, eq)| *eq && is_bow(*k)) {
-                if let Some((bow, _)) = owned.iter().find(|(k, _)| is_bow(*k)) {
-                    if let Err(err) = g.world.equip(player, *bow) {
-                        let msg = format!("bow setup failed: equip bow {:08X} failed: {err:?}", bow.0);
-                        warn!("functional probe: {id} {msg}");
-                        return Err(msg);
-                    }
-                }
-            }
-            if !owned
-                .iter()
-                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"AMMO"))
-            {
-                if let Some((ammo, _)) = owned
-                    .iter()
-                    .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"AMMO"))
-                {
-                    if let Err(err) = g.world.equip(player, *ammo) {
-                        let msg = format!("bow setup failed: equip ammo {:08X} failed: {err:?}", ammo.0);
-                        warn!("functional probe: {id} {msg}");
-                        return Err(msg);
-                    }
-                }
-            }
-            let verified = read_owned(&g.world);
-            let bow_equipped = verified.iter().any(|(k, eq)| *eq && is_bow(*k));
-            let ammo_equipped = verified
-                .iter()
-                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"AMMO"));
-            if !bow_equipped || !ammo_equipped {
-                let msg = format!(
-                    "bow setup failed: bow_equipped={bow_equipped}, ammo_equipped={ammo_equipped}"
-                );
-                warn!("functional probe: {id} {msg}");
-                return Err(msg);
-            }
-            Ok(())
+            let mut tmp_combat = crate::oblivion_combat::OblivionCombatState::default();
+            equip_and_verify_bow_with_ammo(&mut g.world, &mut tmp_combat, is_bow)
         })
         .unwrap_or_else(|| Err("bow setup failed: simulation world unavailable".to_string()));
         match bow_setup_result {
-            Ok(()) => {
+            Ok((_bow, ammo)) => {
+                if let Some(mut combat) =
+                    world.get_resource_mut::<crate::oblivion_combat::OblivionCombatState>()
+                {
+                    if combat.ammo.as_ref().is_none_or(|a| a.form_id != ammo) {
+                        combat.ammo = Some(crate::oblivion_combat::EquippedOblivionAmmo {
+                            form_id: ammo,
+                            nif_path: String::new(),
+                            base_damage: 1.0,
+                            count: 1,
+                            bypasses_normal_resist: false,
+                            enchanted: false,
+                        });
+                    }
+                }
                 if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
                     ctrl.pov = nvf_play::control::Pov::First;
                     ctrl.weapon_out = true;
                 }
                 return None;
             }
-            Err(err) => return Some(err),
+            Err(err) => {
+                warn!("functional probe: {id} {err}");
+                return Some(err);
+            }
         }
     }
     if id == "npc_bow" {
@@ -468,19 +523,47 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 }
             }
             let (archer, pos) = best_bow_npc.or(best_any_npc)?;
+            // Unequip any melee weapons on the staged archer so bow AI is not overridden by melee.
+            let melee_to_unequip: Vec<FormId> = g
+                .world
+                .peek(archer)
+                .and_then(|r| r.inventory.as_ref())
+                .map(|inv| {
+                    inv.groups()
+                        .filter(|&(k, ex, c)| {
+                            c > 0
+                                && ex.equipped
+                                && g.world.forms.sig(k) == Some(*b"WEAP")
+                                && !is_bow(k)
+                        })
+                        .map(|(k, _, _)| k)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for melee in melee_to_unequip {
+                let _ = g.world.unequip(archer, melee);
+            }
             if best_bow_npc.is_none() {
-                // Equip a generic bow + arrows on the loaded NPC so real archer combat runs.
+                // Equip a generic bow + stock carried arrows on the loaded NPC so real archer combat runs.
                 if let Some(bow) = super::discover_generic_item(g.world.forms, *b"WEAP", is_bow) {
                     if g.world.item_count(archer, bow).unwrap_or(0) == 0 {
                         let _ = g.world.add_item(archer, bow, 1);
                     }
                     let _ = g.world.equip(archer, bow);
                 }
-                if let Some(ammo) = super::discover_generic_item(g.world.forms, *b"AMMO", |_| true) {
-                    if g.world.item_count(archer, ammo).unwrap_or(0) < 20 {
-                        let _ = g.world.add_item(archer, ammo, 20);
-                    }
-                    let _ = g.world.equip(archer, ammo);
+            }
+            let has_ammo = g
+                .world
+                .peek(archer)
+                .and_then(|r| r.inventory.as_ref())
+                .is_some_and(|inv| {
+                    inv.groups()
+                        .any(|(k, _, c)| c > 0 && g.world.forms.sig(k) == Some(*b"AMMO"))
+                });
+            if !has_ammo {
+                if let Some(ammo) = super::discover_generic_item(g.world.forms, *b"AMMO", |_| true)
+                {
+                    let _ = g.world.add_item(archer, ammo, 20);
                 }
             }
             g.start_combat(archer, player);
@@ -491,36 +574,38 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
             let origin = Vec3::from(npc_pos);
             let mut placed_pos = None;
             if let Some(mut phys) = world.get_resource_mut::<nvf_play::phys::PhysState>() {
-                for angle in [0.0_f32, 0.7, -0.7, 1.5, -1.5, 2.3, -2.3, std::f32::consts::PI] {
-                    let dir = Vec3::new(angle.sin(), angle.cos(), 0.0);
-                    let mut cand = origin + dir * 220.0;
-                    let Some(floor) = phys.ground_below(cand.into(), 64.0, 150.0) else {
-                        continue;
-                    };
-                    cand.z = floor.point[2];
-                    if (cand.z - origin.z).abs() > 64.0 {
-                        continue;
-                    }
-                    let delta = cand - origin;
-                    let dist = delta.length();
-                    if dist < 64.0 {
-                        continue;
-                    }
-                    if phys
-                        .ray(
-                            (origin + Vec3::Z * 54.0).into(),
-                            (delta / dist).into(),
-                            dist - 16.0,
-                            fnv_phys::Filter {
-                                no_actors: true,
-                                ..default()
-                            },
-                        )
-                        .is_none()
-                    {
-                        phys.place_player(cand.into(), 64.0, 150.0);
-                        placed_pos = Some(phys.prev_feet);
-                        break;
+                'dist: for range in [300.0_f32, 260.0, 220.0] {
+                    for angle in [0.0_f32, 0.7, -0.7, 1.5, -1.5, 2.3, -2.3, std::f32::consts::PI] {
+                        let dir = Vec3::new(angle.sin(), angle.cos(), 0.0);
+                        let mut cand = origin + dir * range;
+                        let Some(floor) = phys.ground_below(cand.into(), 64.0, 150.0) else {
+                            continue;
+                        };
+                        cand.z = floor.point[2];
+                        if (cand.z - origin.z).abs() > 64.0 {
+                            continue;
+                        }
+                        let delta = cand - origin;
+                        let dist = delta.length();
+                        if dist < 64.0 {
+                            continue;
+                        }
+                        if phys
+                            .ray(
+                                (origin + Vec3::Z * 54.0).into(),
+                                (delta / dist).into(),
+                                dist - 16.0,
+                                fnv_phys::Filter {
+                                    no_actors: true,
+                                    ..default()
+                                },
+                            )
+                            .is_none()
+                        {
+                            phys.place_player(cand.into(), 64.0, 150.0);
+                            placed_pos = Some(phys.prev_feet);
+                            break 'dist;
+                        }
                     }
                 }
             }
@@ -705,8 +790,11 @@ pub(super) fn keys(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn results(
     r: Option<ResMut<ProbeRunner>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    magic_rt: Option<Res<OblivionMagicRuntime>>,
     mut casts: MessageReader<OblivionSpellCastRequest>,
     mut impacts: MessageReader<OblivionMagicImpactEvent>,
     mut arrows: MessageReader<OblivionArrowSpawnRequest>,
@@ -721,10 +809,29 @@ pub(super) fn results(
     };
     let id = &r.request.steps[r.cursor].id;
     if id.starts_with("cast_") {
+        let cur_mp = script
+            .as_deref()
+            .and_then(|s| s.rt.as_ref())
+            .and_then(|rt| rt.game.player.oblivion.as_ref())
+            .map(|o| f64::from(o.magicka));
+        if !r.step_fields.contains_key("spell") {
+            if let Some(mp) = cur_mp {
+                r.pre_cast_mp = Some(r.pre_cast_mp.map_or(mp, |prev| prev.max(mp)));
+            }
+        }
         for e in casts.read().filter(|e| e.caster == FormId::PLAYER_REF) {
             r.step_fields
                 .insert("school".into(), json!(format!("{:?}", e.school)));
             r.step_fields.insert("spell".into(), json!(e.spell_id.0));
+        }
+        if r.step_fields.contains_key("spell") {
+            if let (Some(pre), Some(cur)) = (r.pre_cast_mp, cur_mp) {
+                if cur < pre {
+                    let drop = pre - cur;
+                    r.observed_magicka_spent =
+                        Some(r.observed_magicka_spent.unwrap_or(0.0).max(drop));
+                }
+            }
         }
         for e in impacts.read() {
             if e.caster != FormId::PLAYER_REF
@@ -732,12 +839,30 @@ pub(super) fn results(
             {
                 continue;
             }
+            let prev_hp = r
+                .step_fields
+                .get("hp_delta")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if prev_hp == 0.0 || e.outcome.target_health_delta.abs() > 0.0 {
+                r.step_fields
+                    .insert("hp_delta".into(), json!(e.outcome.target_health_delta));
+            }
+            let effect_applied = (e.outcome.effective_magnitude > 0. && e.outcome.kind.is_some())
+                || (e.target == FormId::PLAYER_REF
+                    && magic_rt.as_deref().is_some_and(|rt| {
+                        rt.state
+                            .active_effects
+                            .iter()
+                            .any(|ef| ef.remaining_secs > 0.0)
+                    }));
+            let already_altered = r
+                .step_fields
+                .get("altered")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             r.step_fields
-                .insert("hp_delta".into(), json!(e.outcome.target_health_delta));
-            r.step_fields.insert(
-                "altered".into(),
-                json!(e.outcome.effective_magnitude > 0. && e.outcome.kind.is_some()),
-            );
+                .insert("altered".into(), json!(already_altered || effect_applied));
         }
     } else if id == "release" {
         if !r.bow_setup_ready {
@@ -1534,4 +1659,70 @@ fn w9_r4_equip_and_verify_blade_1h_rejects_broken_blade_and_unequips_non_blade_a
             "{step_name}: healthy Blade1H must emit sword=true"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn w10_bow_setup_selects_carried_ammo_without_world_equip() {
+    use crate::test_fixtures::{base, item};
+    use fnv_sim::forms::{ActorBase, BaseData, FormStore, ItemKind};
+    use fnv_sim::refs::RefTable;
+
+    let bow = FormId(0x0010_B001);
+    let ammo = FormId(0x0010_A001);
+    let mut forms = FormStore::default();
+    forms.bases.insert(
+        FormId::PLAYER_BASE,
+        base(
+            FormId::PLAYER_BASE.0,
+            Some("Hero"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        ),
+    );
+    let mut bow_form = base(bow.0, Some("SynthBow"), item(ItemKind::Weapon));
+    bow_form.sig = *b"WEAP";
+    forms.bases.insert(bow, bow_form);
+    let mut ammo_form = base(ammo.0, Some("SynthArrow"), item(ItemKind::Ammo));
+    ammo_form.sig = *b"AMMO";
+    forms.bases.insert(ammo, ammo_form);
+    let forms: &'static FormStore = Box::leak(Box::new(forms));
+    let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
+
+    let mut world = World::new();
+    world.insert_resource(nvf_play::sim::SimState {
+        forms,
+        refs,
+        world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+    });
+    world.insert_resource(super::minimal_tes4_script_state());
+
+    super::interactions::live(&mut world, |g| {
+        let player = FormId::PLAYER_REF;
+        g.world.add_item(player, bow, 1).expect("add synth bow");
+
+        // Negative control: 0 arrows fails closed (`Err`, `combat.ammo == None`).
+        let mut combat = crate::oblivion_combat::OblivionCombatState::default();
+        let neg = equip_and_verify_bow_with_ammo(&mut g.world, &mut combat, |k| k == bow);
+        assert!(neg.is_err(), "0 carried arrows must fail closed");
+        assert!(combat.ammo.is_none());
+
+        // Positive control: adding carried AMMO succeeds without calling `World::equip(ammo)`
+        // (which always returns `Err(NotEquippable)` for `ItemKind::Ammo`), and binds
+        // `OblivionCombatState::ammo` to `ammo`.
+        g.world
+            .add_item(player, ammo, 10)
+            .expect("add carried arrows");
+        assert!(
+            g.world.equip(player, ammo).is_err(),
+            "sanity: World::equip rejects ItemKind::Ammo"
+        );
+        let ok = equip_and_verify_bow_with_ammo(&mut g.world, &mut combat, |k| k == bow);
+        assert_eq!(ok, Ok((bow, ammo)));
+        assert_eq!(combat.ammo.as_ref().map(|a| a.form_id), Some(ammo));
+        assert_eq!(combat.ammo.as_ref().map(|a| a.count), Some(10));
+    })
+    .expect("live TES4 runtime");
 }

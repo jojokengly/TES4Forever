@@ -181,6 +181,8 @@ struct ProbeRunner {
     bow_setup_error: Option<String>,
     sword_setup_ready: bool,
     sword_setup_error: Option<String>,
+    pre_cast_mp: Option<f64>,
+    observed_magicka_spent: Option<f64>,
     screenshot_wait_frames: u16,
     pending_receipt: Arc<Mutex<Option<CapturedPngReceipt>>>,
 }
@@ -223,6 +225,8 @@ impl ProbeRunner {
             bow_setup_error: None,
             sword_setup_ready: true,
             sword_setup_error: None,
+            pre_cast_mp: None,
+            observed_magicka_spent: None,
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
@@ -333,7 +337,11 @@ pub(crate) fn install(app: &mut App) {
             },
         );
         if req.phase == "cold" {
-            app.add_systems(PostUpdate, cold_checkpoint);
+            app.add_systems(
+                Update,
+                cold_checkpoint.after(nvf_play::save::SaveSnapshotSystems),
+            )
+            .add_systems(PostUpdate, cold_checkpoint);
         }
     }
     if req.phase == "story" {
@@ -1457,6 +1465,20 @@ fn restore_fixture_overrides(
         }
         if let Some(prev) = snap.saved_health {
             o.health = prev;
+            let cur_av = fnv_game::functions::actor_value(
+                g,
+                FormId::PLAYER_REF,
+                fnv_game::actor_values::HEALTH,
+            )
+            .unwrap_or(f64::from(prev));
+            if cur_av < f64::from(prev) {
+                fnv_game::functions::actor::restore(
+                    g,
+                    FormId::PLAYER_REF,
+                    fnv_game::actor_values::HEALTH,
+                    f64::from(prev) - cur_av,
+                );
+            }
         }
         true
     });
@@ -1521,7 +1543,18 @@ fn set_condition_and_verify(
         errors.push(format!("{label}: player inventory unavailable for condition override"));
         return false;
     };
-    if !inv.set_condition_one(item, default(), target) {
+    let Some(existing_extra) = inv
+        .groups()
+        .find(|&(k, _, c)| k == item && c > 0)
+        .map(|(_, ex, _)| ex)
+    else {
+        errors.push(format!(
+            "{label}: set_condition_one {:08X} skipped (item absent from inventory)",
+            item.0
+        ));
+        return false;
+    };
+    if !inv.set_condition_one(item, existing_extra, target) {
         errors.push(format!("{label}: set_condition_one {:08X} returned false", item.0));
         return false;
     }
@@ -1653,11 +1686,43 @@ pub(super) fn provision_step_prerequisites(
                 });
             }
         }
+        "drop" => {
+            let candidate = world.get_resource::<nvf_play::sim::SimState>().and_then(|sim| {
+                let has_unequipped_misc = sim
+                    .world
+                    .peek(player)
+                    .and_then(|p| p.inventory.as_ref())
+                    .is_some_and(|inv| {
+                        inv.groups().any(|(k, ex, c)| {
+                            c > 0
+                                && !ex.equipped
+                                && k != GOLD_001
+                                && sim.forms.sig(k) == Some(*b"MISC")
+                                && !sim.forms.is_quest_item(k)
+                        })
+                    });
+                if has_unequipped_misc {
+                    return None;
+                }
+                discover_generic_item(sim.forms, *b"MISC", |k| k != GOLD_001)
+            });
+            if let Some(misc) = candidate {
+                interactions::live(world, |g| {
+                    if add_and_verify_item(g, player, misc, 1, "drop", &mut out.errors) {
+                        out.provisioned = true;
+                    }
+                });
+            }
+        }
         "book" | "scroll" => {
             let want_scroll = step_id == "scroll";
-            let min_len = if want_scroll { 1 } else { 401 };
             let Some(book_id) = lo.and_then(|lo| {
-                discover_generic_book(lo, want_scroll, min_len, None, false)
+                if want_scroll {
+                    discover_generic_book(lo, true, 1, None, false)
+                } else {
+                    discover_generic_book(lo, false, 900, None, false)
+                        .or_else(|| discover_generic_book(lo, false, 401, None, false))
+                }
             }) else {
                 out.errors.push(format!(
                     "{step_id}: no qualifying BOOK record found in load order"
@@ -1916,7 +1981,19 @@ pub(super) fn provision_step_prerequisites(
                                 .and_then(|e| data.effect_by_sig(e.effect_sig))
                                 .is_some_and(|m| format!("{:?}", m.school) == school)
                     })
-                    .min_by_key(|s| (s.cost, s.form_id.0))
+                    .min_by_key(|s| {
+                        let first_eff = s.effects.first();
+                        let prefer_on_self = school == "Alteration"
+                            && first_eff.is_some_and(|e| {
+                                e.delivery == fnv_game::oblivion_magic::CastDelivery::OnSelf
+                            });
+                        let prefer_rehe = school == "Restoration"
+                            && first_eff.is_some_and(|e| {
+                                e.delivery == fnv_game::oblivion_magic::CastDelivery::OnSelf
+                                    && e.effect_sig == *b"REHE"
+                            });
+                        (!prefer_rehe, !prefer_on_self, s.cost, s.form_id.0)
+                    })
                     .cloned();
                 if let Some(spell) = lowest_spell {
                     let dom_school = spell
@@ -1968,6 +2045,20 @@ pub(super) fn provision_step_prerequisites(
                                     o.health = target_hp;
                                     did_change = true;
                                 }
+                            }
+                        }
+                        if school == "Restoration" {
+                            let (cur_hp, full_hp) = g.health_now_and_full(player);
+                            let target_hp = (full_hp * 0.5).max(1.0);
+                            if cur_hp > target_hp {
+                                restore_snap.record_health(cur_hp as f32);
+                                fnv_game::functions::actor::add_damage(
+                                    g,
+                                    player,
+                                    fnv_game::actor_values::HEALTH,
+                                    cur_hp - target_hp,
+                                );
+                                did_change = true;
                             }
                         }
                         if school == "Destruction" {
@@ -2549,6 +2640,8 @@ fn step_probe_world(world: &mut World) {
             runner.bow_setup_error = None;
             runner.sword_setup_ready = true;
             runner.sword_setup_error = None;
+            runner.pre_cast_mp = None;
+            runner.observed_magicka_spent = None;
             if runner.request.phase == "story" {
                 scene::prepare(world, &step_id);
                 let prov = provision_step_prerequisites(
@@ -2668,7 +2761,7 @@ fn step_probe_world(world: &mut World) {
                 world.write_message(nvf_play::menu::OpenInventory);
             }
             if step_id == "take_all" {
-                let empty_or_closed = world
+                let needs_restock = world
                     .get_resource::<nvf_play::menu::ActiveMenu>()
                     .and_then(|m| m.0.as_ref())
                     .is_none_or(|menu| {
@@ -2676,11 +2769,20 @@ fn step_probe_world(world: &mut World) {
                             || menu
                                 .list(nvf_play::menu::model::Side::Container)
                                 .rows
-                                .is_empty()
+                                .iter()
+                                .map(|r| r.count)
+                                .sum::<i32>()
+                                < 2
                     });
-                if empty_or_closed {
+                if needs_restock {
                     close_all_menus(world);
-                    interactions::open_stocked_container(world);
+                    if interactions::open_stocked_container_with_min_items(
+                        world,
+                        2,
+                        &mut runner.fixture_provision_errors,
+                    ) {
+                        runner.fixture_provisioned = true;
+                    }
                 }
             }
             if step_id == "save" {
@@ -2749,6 +2851,12 @@ fn step_probe_world(world: &mut World) {
                     .get_resource::<nvf_play::wait::WaitMenu>()
                     .is_some_and(|m| m.is_open());
                 if open_now {
+                    if !runner.wait_menu_was_open {
+                        // Resnapshot on the exact frame WaitMenu transitions false -> true
+                        // (after any prior `daily` midnight rollover settles) so a 1-hour
+                        // wait measures `hours = 1.0`, never `25.001`.
+                        runner.before = receipts::Sample::read(world);
+                    }
                     runner.wait_menu_was_open = true;
                 } else if should_transition_wait_to_observe(runner.wait_menu_was_open, open_now) {
                     runner.stage = StepStage::Observe;
@@ -2777,29 +2885,25 @@ fn step_probe_world(world: &mut World) {
                 }
             }
             if step_id == "journal" && (4..=12).contains(&runner.ticks) {
-                let best_quest = world
-                    .get_resource::<nvf_play::script::ScriptState>()
-                    .and_then(|s| s.rt.as_ref())
-                    .and_then(|rt| {
-                        rt.game.quests.iter().find_map(|(&qid, st)| {
-                            if !st.running {
-                                return None;
-                            }
-                            let def = rt.game.data.quests.get(&qid)?;
-                            let has_log = rt
-                                .game
-                                .oblivion_scripts
-                                .quest_updates
-                                .iter()
-                                .any(|u| u.quest == qid && !u.log.trim().is_empty())
-                                || def.objectives.values().any(|o| {
-                                    o.text
-                                        .as_deref()
-                                        .is_some_and(|t| !t.trim().is_empty())
-                                });
-                            has_log.then_some(qid)
-                        })
-                    });
+                let local_cache = world
+                    .get_resource::<crate::oblivion_menu::journal_map::OblivionLocalMapCache>();
+                let snap = crate::oblivion_menu::journal_map::read_snapshot_with_local(
+                    world.get_resource(),
+                    world.get_resource(),
+                    world.get_resource(),
+                    world.get_resource(),
+                    world.get_resource(),
+                    world.get_resource(),
+                    world
+                        .get_resource::<crate::oblivion_menu::OblivionMenuState>()
+                        .and_then(|m| m.active_quest),
+                    local_cache,
+                );
+                let best_quest = snap
+                    .quests
+                    .iter()
+                    .find(|q| !q.log_text.trim().is_empty())
+                    .map(|q| q.id);
                 if let Some(qid) = best_quest {
                     services::button::<crate::oblivion_menu::journal_map::QuestRowButton>(
                         world,
@@ -2808,10 +2912,42 @@ fn step_probe_world(world: &mut World) {
                 }
             }
             if step_id == "travel" && runner.ticks == 8 {
-                services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
-                    world,
-                    |_| true,
-                );
+                let pin_forms: Vec<u32> = world
+                    .query::<&crate::oblivion_menu::journal_map::FastTravelPinButton>()
+                    .iter(world)
+                    .filter_map(|pin| pin.form)
+                    .collect();
+                let player_feet = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| Vec3::from(p.feet));
+                let distant_pin = world
+                    .get_resource::<nvf_play::sim::SimState>()
+                    .zip(player_feet)
+                    .and_then(|(sim, feet)| {
+                        pin_forms
+                            .into_iter()
+                            .filter_map(|fid| {
+                                let r = sim.refs.get(FormId(fid))?;
+                                let dist = feet.distance(Vec3::from(r.pos));
+                                (dist > 2000.0).then_some((dist, fid))
+                            })
+                            .max_by(|a, b| a.0.total_cmp(&b.0))
+                            .map(|(_, fid)| fid)
+                    });
+                let clicked = if let Some(target_fid) = distant_pin {
+                    services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
+                        world,
+                        |p| p.form == Some(target_fid),
+                    )
+                } else {
+                    false
+                };
+                if !clicked {
+                    services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
+                        world,
+                        |_| true,
+                    );
+                }
             }
             if step_id == "travel" && runner.ticks == 16 {
                 services::button::<crate::oblivion_menu::journal_map::FastTravelPopupButton>(
@@ -3005,13 +3141,15 @@ fn step_probe_world(world: &mut World) {
             }
             let limit = match step_id.as_str() {
                 id if id.starts_with("population_") => 48,
-                "weapon" | "armor" | "drop" | "take_all" | "exit" => 10,
+                "weapon" | "armor" | "drop" | "exit" => 10,
+                "take_all" => 20,
                 "lock" if !runner.play.unlocked(world) => 240,
                 "sleep" if !runner.play.slept => 240,
                 "sack" => 38,
                 "grab" if !runner.play.grab_done() => 120,
                 "grab" => 46,
-                "book" | "scroll" => 16,
+                "book" => 24,
+                "scroll" => 16,
                 key if key.starts_with("aim_") => 35,
                 name if name.starts_with("hotkey") => 12,
                 "fire" => 90,
@@ -3189,6 +3327,17 @@ fn step_probe_world(world: &mut World) {
             runner
                 .before
                 .deltas(&now, &step_id, &mut runner.step_fields);
+            if step_id.starts_with("cast_") {
+                if let Some(delta) = receipts::effective_cast_magicka_delta(
+                    runner.observed_magicka_spent,
+                    runner.before.mp,
+                    now.mp,
+                ) {
+                    runner
+                        .step_fields
+                        .insert("magicka_delta".into(), json!(delta));
+                }
+            }
             if let Some(start) = &runner.story_start {
                 receipts::quest_events(
                     world,
@@ -4771,6 +4920,89 @@ fn w9_r3_restore_fixture_overrides_preserves_snapshot_on_missing_runtime_and_ret
     .expect("live TES4 runtime to verify restored fields");
     // Subsequent call on empty snapshot is a clean no-op Ok(false).
     assert_eq!(restore_fixture_overrides(&mut world, &mut snap), Ok(false));
+}
+
+#[cfg(test)]
+#[test]
+fn w10_set_condition_and_verify_handles_non_default_extra_after_expert_repair() {
+    use crate::test_fixtures::{base, item};
+    use fnv_sim::forms::{ActorBase, BaseData, FormStore, ItemKind};
+    use fnv_sim::refs::RefTable;
+
+    let sword = FormId(0x0010_C00C);
+    let absent = FormId(0x0010_DEAD);
+    let mut forms = FormStore::default();
+    forms.bases.insert(
+        FormId::PLAYER_BASE,
+        base(
+            FormId::PLAYER_BASE.0,
+            Some("Hero"),
+            BaseData::Actor(ActorBase {
+                entries: Vec::new(),
+                attributes: None,
+            }),
+        ),
+    );
+    let mut sword_form = base(sword.0, Some("SynthBlade"), item(ItemKind::Weapon));
+    sword_form.sig = *b"WEAP";
+    forms.bases.insert(sword, sword_form);
+    let mut absent_form = base(absent.0, Some("SynthAbsent"), item(ItemKind::Weapon));
+    absent_form.sig = *b"WEAP";
+    forms.bases.insert(absent, absent_form);
+    let forms: &'static FormStore = Box::leak(Box::new(forms));
+    let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
+
+    let mut world = World::new();
+    world.insert_resource(nvf_play::sim::SimState {
+        forms,
+        refs,
+        world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()),
+    });
+    world.insert_resource(minimal_tes4_script_state());
+
+    interactions::live(&mut world, |g| {
+        let player = FormId::PLAYER_REF;
+        g.world
+            .add_item(player, sword, 1)
+            .expect("add synth blade");
+        // Simulate `repair_expert` raising condition to 1.25 (non-default Extra key).
+        assert!(
+            g.world
+                .inventory_mut(player)
+                .expect("player inv")
+                .set_condition_one(sword, default(), 1.25),
+            "initial over-repair to 1.25 must succeed"
+        );
+
+        // Positive control: `set_condition_and_verify` locates the existing non-default
+        // Extra { condition: Some(1.25) } and updates it to 0.50 cleanly.
+        let mut errors = Vec::new();
+        assert!(
+            set_condition_and_verify(g, player, sword, 0.50, "repair", &mut errors),
+            "non-default Extra (1.25 -> 0.50) must succeed; errors={errors:?}"
+        );
+        assert!(errors.is_empty(), "expected zero errors, got {errors:?}");
+        let cond = g
+            .world
+            .peek(player)
+            .and_then(|p| p.inventory.as_ref())
+            .and_then(|inv| inv.groups().find(|&(k, _, c)| k == sword && c > 0))
+            .and_then(|(_, ex, _)| ex.condition)
+            .expect("updated condition present");
+        assert!((cond - 0.50).abs() <= 0.02, "expected ~0.50, got {cond}");
+
+        // Negative control: absent item fails closed and records an explicit diagnostic.
+        let mut neg_errors = Vec::new();
+        assert!(
+            !set_condition_and_verify(g, player, absent, 0.50, "repair", &mut neg_errors),
+            "absent item must return false"
+        );
+        assert!(
+            !neg_errors.is_empty(),
+            "absent item failure must record an explicit diagnostic error"
+        );
+    })
+    .expect("live TES4 runtime");
 }
 
 #[test]

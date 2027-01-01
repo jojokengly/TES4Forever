@@ -189,7 +189,7 @@ fn wanted(id: &str, tick: u16, a: &Act) -> bool {
         | ("sell", 1, Act::BarterTab(false))
         | ("buy" | "sell", 4, Act::BarterSelect(0))
         | ("buy" | "sell", 7, Act::BarterTransact)
-        | ("train", 1, Act::TrainNow)
+        | ("train", 1 | 4 | 8, Act::TrainNow)
         | ("recharge", 3, Act::RechargeSelect(1))
         | ("recharge", 8, Act::RechargeApply)
         | ("repair" | "repair_enchanted" | "repair_expert", 4, Act::RepairAll)
@@ -345,9 +345,15 @@ pub(super) struct Items {
     potions: Vec<FormId>,
     container: Option<FormId>,
     command: Option<&'static str>,
+    shift_release_tick: Option<u16>,
 }
 impl Items {
     pub(super) fn restore(&mut self, world: &mut World) {
+        if self.shift_release_tick.take().is_some() {
+            if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                keys.release(KeyCode::ShiftLeft);
+            }
+        }
         if let Some(level) = self.armorer.take() {
             interactions::live(world, |g| {
                 if let Some(o) = g.player.oblivion.as_mut() {
@@ -606,8 +612,15 @@ impl Items {
         if tick == 1 && id == "drop" {
             self.chosen = None;
         }
+        if self.shift_release_tick.is_some_and(|t| tick >= t) {
+            self.shift_release_tick = None;
+            if let Some(mut keys) = world.get_resource_mut::<ButtonInput<KeyCode>>() {
+                keys.release(KeyCode::ShiftLeft);
+            }
+        }
         use crate::oblivion_menu::{inventory::InvRowButton, submenus::SackAction};
-        if !(tick == 4 || (self.command.is_none() && (5..=9).contains(&tick))) {
+        let poll_end = if id == "take_all" { 18 } else { 9 };
+        if !(tick == 4 || (self.command.is_none() && (5..=poll_end).contains(&tick))) {
             return;
         }
         let Some(menu) = world
@@ -618,6 +631,9 @@ impl Items {
         };
         match (id, menu.mode) {
             ("take_all", Mode::Container(key)) => {
+                if menu.list(Side::Container).rows.is_empty() {
+                    return;
+                }
                 self.container = Some(key);
                 if button::<SackAction>(world, |a| matches!(a, SackAction::TakeAll)) {
                     self.command = Some("take_all");
@@ -639,7 +655,11 @@ impl Items {
                     .list(Side::Player)
                     .rows
                     .iter()
-                    .filter(|r| r.kind == Some(kind) && !r.equipped)
+                    .filter(|r| {
+                        r.kind == Some(kind)
+                            && !r.equipped
+                            && (id != "drop" || r.item != fnv_game::oblivion_scripts::GOLD_001)
+                    })
                     .map(|r| r.item)
                     .collect::<Vec<_>>();
                 if id == "drop" {
@@ -651,9 +671,16 @@ impl Items {
                     .into_iter()
                     .find(|item| button::<InvRowButton>(world, |r| r.1 == *item));
                 if id == "drop" {
-                    world
-                        .resource_mut::<ButtonInput<KeyCode>>()
-                        .release(KeyCode::ShiftLeft);
+                    if self.chosen.is_some() {
+                        // Hold ShiftLeft across BOTH the click tick and the next UI-processing
+                        // tick so oblivion_menu observes Shift held when handling the click,
+                        // then release cleanly on `tick + 2`.
+                        self.shift_release_tick = Some(tick.saturating_add(2));
+                    } else {
+                        world
+                            .resource_mut::<ButtonInput<KeyCode>>()
+                            .release(KeyCode::ShiftLeft);
+                    }
                 }
                 if self.chosen.is_some() {
                     self.command = match kind {
@@ -911,5 +938,52 @@ mod tests {
         items.tick(&mut world, "drop", 5);
         assert_eq!(items.chosen, Some(misc_item));
         assert_eq!(items.command, Some("drop"));
+    }
+
+    #[test]
+    fn w10_drop_holds_shift_across_ui_frame_and_releases_after() {
+        let mut world = World::new();
+        world.init_resource::<ButtonInput<KeyCode>>();
+        let mut items = Items::default();
+        // Simulate tick 4 successful drop click: ShiftLeft pressed & release scheduled at tick + 2 (6).
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        items.chosen = Some(FormId(0x0099_7702));
+        items.command = Some("drop");
+        items.shift_release_tick = Some(6);
+
+        // Tick 5 (UI-processing frame): ShiftLeft MUST remain pressed!
+        items.tick(&mut world, "drop", 5);
+        assert!(
+            world
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::ShiftLeft),
+            "ShiftLeft must remain held across the UI-processing tick (tick + 1)"
+        );
+        assert_eq!(items.shift_release_tick, Some(6));
+
+        // Tick 6 (tick + 2): ShiftLeft releases cleanly.
+        items.tick(&mut world, "drop", 6);
+        assert!(
+            !world
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::ShiftLeft),
+            "ShiftLeft must be released on tick + 2"
+        );
+        assert_eq!(items.shift_release_tick, None);
+
+        // Restore safety: aborting early while ShiftLeft is held also releases ShiftLeft.
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        items.shift_release_tick = Some(10);
+        items.restore(&mut world);
+        assert!(
+            !world
+                .resource::<ButtonInput<KeyCode>>()
+                .pressed(KeyCode::ShiftLeft),
+            "Items::restore must release any pending ShiftLeft hold"
+        );
     }
 }

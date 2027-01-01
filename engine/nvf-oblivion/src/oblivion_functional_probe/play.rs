@@ -183,7 +183,7 @@ impl Actions {
                     .get_resource::<nvf_play::book_menu::BookView>()
                     .filter(|v| v.active_serial == Some(open.serial))
                 {
-                    self.page = Some(view.page);
+                    self.page = Some(self.page.unwrap_or(0).max(view.page));
                 }
             }
             // Book navigation/take/close keys are injected in PreUpdate (`book_keys`) so
@@ -269,33 +269,35 @@ impl Actions {
         }
         if id == "level" {
             use fnv_game::oblivion_rpg::OblivionAttribute;
-            use nvf_play::levelup::OblivionLevelUpBtn;
+            use nvf_play::levelup::{OblivionLevelUpBtn, OblivionLevelUpState};
             let open = world
                 .get_resource::<nvf_play::levelup::LevelUpMenu>()
                 .is_some_and(|m| m.open.is_some());
-            if open {
-                match tick {
-                    4 => {
+            if open && tick >= 2 && tick % 2 == 0 {
+                let chosen = world
+                    .get_resource::<OblivionLevelUpState>()
+                    .map(|s| s.chosen.clone())
+                    .unwrap_or_default();
+                if chosen.len() < 3 {
+                    let order = [
+                        OblivionAttribute::Strength,
+                        OblivionAttribute::Endurance,
+                        OblivionAttribute::Intelligence,
+                        OblivionAttribute::Agility,
+                        OblivionAttribute::Willpower,
+                        OblivionAttribute::Speed,
+                        OblivionAttribute::Personality,
+                        OblivionAttribute::Luck,
+                    ];
+                    if let Some(&next_attr) = order.iter().find(|a| !chosen.contains(a)) {
                         super::services::button::<OblivionLevelUpBtn>(world, |b| {
-                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Strength))
+                            matches!(b, OblivionLevelUpBtn::Toggle(a) if *a == next_attr)
                         });
                     }
-                    8 => {
-                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
-                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Endurance))
-                        });
-                    }
-                    12 => {
-                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
-                            matches!(b, OblivionLevelUpBtn::Toggle(OblivionAttribute::Intelligence))
-                        });
-                    }
-                    16 => {
-                        super::services::button::<OblivionLevelUpBtn>(world, |b| {
-                            matches!(b, OblivionLevelUpBtn::Confirm)
-                        });
-                    }
-                    _ => {}
+                } else {
+                    super::services::button::<OblivionLevelUpBtn>(world, |b| {
+                        matches!(b, OblivionLevelUpBtn::Confirm)
+                    });
                 }
             }
         }
@@ -328,7 +330,10 @@ impl Actions {
                 .and_then(|s| s.rt.as_ref())
                 .is_some_and(|rt| rt.game.dialogue.is_some());
             if !talking {
-                if let Some((npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
+                let prefer_service = id == "portrait";
+                if let Some((npc_id, npc_pos)) =
+                    find_living_npc_in_loaded_cells_filtered(world, prefer_service)
+                {
                     stage_view(world, npc_pos, 54.0, tick - 4);
                     if tick == 12 || tick == 18 {
                         world.resource_mut::<nvf_play::activate::ActivateNext>().0 =
@@ -622,8 +627,8 @@ pub(super) fn book_keys(
         return;
     }
     let key = match (id, r.ticks) {
-        ("book", 5) => Some(KeyCode::ArrowRight),
-        ("book", 10) => Some(KeyCode::KeyE),
+        ("book", 6 | 8) if r.play.page.unwrap_or(0) == 0 => Some(KeyCode::ArrowRight),
+        ("book", 14) => Some(KeyCode::KeyE),
         ("scroll", 10) => Some(KeyCode::Escape),
         _ => None,
     };
@@ -734,8 +739,16 @@ pub(super) fn grab_keys(
 }
 
 fn find_living_npc_in_loaded_cells(world: &World) -> Option<(FormId, Vec3)> {
+    find_living_npc_in_loaded_cells_filtered(world, false)
+}
+
+fn find_living_npc_in_loaded_cells_filtered(
+    world: &World,
+    prefer_service: bool,
+) -> Option<(FormId, Vec3)> {
     let sim = world.get_resource::<SimState>()?;
     let g = &world.get_resource::<ScriptState>()?.rt.as_ref()?.game;
+    let ai = world.get_resource::<crate::ai::OblivionAiSystemState>();
     let player_pos = Vec3::from(world.get_resource::<Player>()?.feet);
     g.loaded_cells
         .iter()
@@ -748,10 +761,20 @@ fn find_living_npc_in_loaded_cells(world: &World) -> Option<(FormId, Vec3)> {
             if r.sig != *b"ACHR" {
                 return None;
             }
+            let awake = ai.is_none_or(|a| {
+                a.npcs
+                    .get(&key)
+                    .is_none_or(|n| !n.is_dead && n.unconscious_timer <= 0.0)
+            });
+            let has_service = prefer_service && g.services(key) != 0;
             let pos = Vec3::from(sim.world.peek(key).map_or(r.pos, |v| v.pos));
-            Some((player_pos.distance_squared(pos), key, pos))
+            Some((
+                (!awake, !has_service, player_pos.distance_squared(pos) as u32),
+                key,
+                pos,
+            ))
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .min_by_key(|a| a.0)
         .map(|(_, key, pos)| (key, pos))
 }
 

@@ -36,11 +36,70 @@ pub(super) fn live<T>(world: &mut World, f: impl FnOnce(&mut fnv_game::Game<'_>)
     })
 }
 
-pub(super) fn open_stocked_container(world: &mut World) {
-    let source = live(world, |g| source_for(g, false)).flatten();
+/// Ensures an unowned unlocked container in the loaded cell has at least `min_items`
+/// items (provisioning generic non-quest `MISC` items if `take_one` emptied it during
+/// `StepStage::Prepare`) and opens it through `OpenContainer`.
+pub(super) fn open_stocked_container_with_min_items(
+    world: &mut World,
+    min_items: i32,
+    errors: &mut Vec<String>,
+) -> bool {
+    let source = live(world, |g| {
+        let cid = source_for(g, false).or_else(|| nearest_unlocked_unowned_container(g))?;
+        let current_items: i32 = g
+            .world
+            .peek(cid)
+            .and_then(|r| r.inventory.as_ref())
+            .map_or(0, |inv| inv.groups().filter(|(_, _, c)| *c > 0).map(|(_, _, c)| c).sum());
+        if current_items < min_items {
+            let need = min_items - current_items;
+            if let Some(misc) = super::discover_generic_item(
+                g.world.forms,
+                *b"MISC",
+                |k| k != fnv_game::oblivion_scripts::GOLD_001,
+            ) {
+                if let Err(err) = g.world.add_item(cid, misc, need) {
+                    errors.push(format!(
+                        "take_all: add_item {:08X} to container {:08X} failed: {err:?}",
+                        misc.0, cid.0
+                    ));
+                    return None;
+                }
+            } else {
+                errors.push("take_all: unavailable_prerequisite: no generic MISC item in load order".into());
+                return None;
+            }
+        }
+        Some(cid)
+    })
+    .flatten();
     if let Some(id) = source {
         world.write_message(nvf_play::OpenContainer { container: id.0 });
+        true
+    } else {
+        false
     }
+}
+
+fn nearest_unlocked_unowned_container(g: &mut fnv_game::Game<'_>) -> Option<FormId> {
+    let feet = Vec3::from(g.world.peek(FormId::PLAYER_REF)?.pos);
+    let mut candidates = Vec::new();
+    for cell in &g.loaded_cells {
+        for &id in g.world.placed.by_cell.get(cell).into_iter().flatten() {
+            let Some(r) = g.world.placed.get(id) else {
+                continue;
+            };
+            if g.world.forms.sig(r.base) == Some(*b"CONT")
+                && g.present(id)
+                && r.lock.is_none()
+                && g.owned_by_other(id).is_none()
+            {
+                candidates.push((feet.distance_squared(r.pos.into()), id));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates.into_iter().next().map(|(_, id)| id)
 }
 
 fn source_for(g: &mut fnv_game::Game<'_>, theft: bool) -> Option<FormId> {
