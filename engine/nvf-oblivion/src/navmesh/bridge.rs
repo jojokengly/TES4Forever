@@ -106,9 +106,14 @@ pub fn load_door_approach(
         return exterior_door_stand(phys, grid, goal, id, at, anchor.pos);
     }
     let body = phys.player.as_ref()?.params;
+    let max_rise = if matches!(goal.space, Space::World(_)) {
+        560.
+    } else {
+        2. * body.height
+    };
     if !phys.ready_at(at)
         || goal.pos[2] - at[2] <= body.stair_step_height
-        || goal.pos[2] - at[2] > 2. * body.height
+        || goal.pos[2] - at[2] > max_rise
         || (at[0] - goal.pos[0]).hypot(at[1] - goal.pos[1]) > 128.
     {
         return None;
@@ -127,7 +132,9 @@ pub fn load_door_approach(
     };
     (grid.segment_respects_subspaces_places(stand, goal)
         && crate::steering::landing_clear(phys, stand.pos, body.radius, body.height, &[])
-        && crate::steering::interaction_clear(phys, stand.pos, goal.pos, Some(id)))
+        && (crate::steering::interaction_clear(phys, stand.pos, goal.pos, Some(id))
+            || (matches!(goal.space, Space::World(_))
+                && first_hit_door(phys, stand.pos, goal.pos, id))))
     .then_some(stand)
 }
 
@@ -185,7 +192,7 @@ pub(crate) fn exterior_door_stand(
         || !phys.ready_at(landing)
         || !phys.ready_at(pivot)
         || rise <= body.stair_step_height
-        || rise > 2. * body.height
+        || rise > 560.
         || distance_xy(landing, pivot) > 260.
         || distance_xy(anchor, landing) > 512.
         || (anchor[2] - landing[2]).abs() > 64.
@@ -272,7 +279,7 @@ pub fn first_hit_door(
     let mut filter = crate::steering::static_nav_filter(&[], &[]);
     filter.no_dynamic = false;
     delta.length() <= 128.
-        && (feet[2] - pivot[2]).abs() < 280.
+        && (-160.0..560.0).contains(&(pivot[2] - feet[2]))
         && phys
             .world
             .queries_no_hitvol()

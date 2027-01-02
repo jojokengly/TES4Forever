@@ -299,6 +299,7 @@ pub enum Observation {
 pub struct PickWindow {
     issued: Option<(u32, [f32; 3])>,
     missing_since: Option<f64>,
+    settle_until: Option<f64>,
 }
 
 impl PickWindow {
@@ -306,11 +307,36 @@ impl PickWindow {
         self.issued = Some((frame, direction));
     }
 
-    /// Discard any previously issued frame and pending deadline after a stance
-    /// adjustment or mode transition so the next observation starts fresh.
+    /// Discard any previously issued frame, pending deadline, and settle pause
+    /// after a stance adjustment or mode transition so the next observation
+    /// starts fresh.
     pub fn reset(&mut self) {
         self.issued = None;
         self.missing_since = None;
+        self.settle_until = None;
+    }
+
+    /// Begin a one-shot post-retry settle pause ending at `until` while
+    /// discarding any pre-stance pick state. Once `now >= until`, [`Self::settling`]
+    /// clears `settle_until` permanently so a subsequent `Observation::Pending`
+    /// frame cannot re-enter the pause and livelock.
+    pub fn reset_for_settle(&mut self, until: f64) {
+        self.issued = None;
+        self.missing_since = None;
+        self.settle_until = until.is_finite().then_some(until);
+    }
+
+    /// Returns `true` while the one-shot post-retry settle pause is still active,
+    /// discarding any pre-stance pick state. Clears the settle deadline
+    /// permanently as soon as `now >= until`.
+    pub fn settling(&mut self, now: f64) -> bool {
+        if self.settle_until.is_some_and(|until| now < until) {
+            self.issued = None;
+            self.missing_since = None;
+            return true;
+        }
+        self.settle_until = None;
+        false
     }
 
     pub fn poll(
@@ -334,6 +360,37 @@ impl PickWindow {
         } else {
             Observation::Pending
         }
+    }
+}
+
+/// Unit ray direction that `control::place_camera` and `activate::find_target`
+/// will publish on the current frame after `player.heading` and `player.pitch`
+/// have been updated in `PlaySet::Input`.
+///
+/// Unlike `Crosshair::ray(control.crosshair.as_ref(), eye, look).1`, which
+/// reads the *previous* frame's `Crosshair::dir` while third-person crosshair
+/// is active, this computes the current frame's camera/eye look direction so
+/// `PickWindow::issue` aligns with the `PickView` captured later on the same
+/// frame.
+pub fn expected_pick_dir(
+    player: &crate::player::Player,
+    control: &crate::control::PlayerControl,
+) -> [f32; 3] {
+    let third_view = crate::control::PlayerControl {
+        talk_orbit: false,
+        ..*control
+    }
+    .third_person_view();
+    if control.portrait.is_none()
+        && third_view
+        && (!control.orbit.active() || control.orbit.free)
+    {
+        let heading = control.view_heading(player.heading);
+        let pitch = (player.pitch + control.orbit.pitch)
+            .clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
+        space::look_dir(heading, pitch)
+    } else {
+        player.look_dir()
     }
 }
 
@@ -895,5 +952,179 @@ mod tests {
         assert!(phys.world.add_static_box(blocker_id, [0.0, 36.0, 100.0], [500.0, 4.0, 100.0]));
         phys.world.update_queries();
         assert!(retry_stance(&mut phys, wide_id, eye, None, |_, _| true).is_none());
+    }
+
+    #[test]
+    fn t12_pick_window_one_shot_settle_prevents_pending_livelock_and_preserves_expiry() {
+        let eye = [0.0, 0.0, 112.0];
+        let dir = [1.0, 0.0, 0.0];
+        let picked = target(0x0009_0040, 75.0, Source::Collision, Action::Talk);
+        let mut window = PickWindow::default();
+
+        // Simulate stale pre-retry state before arming a 0.25 s one-shot settle.
+        assert_eq!(window.poll(9.0, None, eye, dir, None), Observation::Pending);
+        window.issue(10, dir);
+        window.reset_for_settle(10.25);
+
+        // During the settle window, pre-stance observations stay suppressed.
+        let mut now = 10.0;
+        for _ in 0..14 {
+            assert!(window.settling(now), "expected settle active at {now}");
+            now += 1.0 / 60.0;
+        }
+
+        // First frame at/past settle deadline clears settle_until permanently.
+        let frame_k = 50;
+        let t_end = 10.25;
+        assert!(!window.settling(t_end));
+        assert_eq!(window.poll(t_end, None, eye, dir, None), Observation::Pending);
+        let since = t_end; // Mirrors `pilot.rs:7119`: Pending resets candidate dwell timer.
+        window.issue(frame_k, dir);
+
+        // Next 60 Hz frame has `now - since < 0.25`, yet settle MUST NOT re-enter.
+        let t_next = t_end + 1.0 / 60.0;
+        assert!(t_next - since < 0.25);
+        assert!(
+            !window.settling(t_next),
+            "one-shot settle must not re-enter after Pending updates `since`"
+        );
+        let view = PickView::capture(frame_k, Some(&picked), eye, dir, None, false);
+        assert_eq!(
+            window.poll(t_next, Some(view), eye, dir, None),
+            Observation::Ready
+        );
+
+        // Negative control 1: non-finite settle deadlines never lock settling open.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            window.reset_for_settle(bad);
+            assert!(!window.settling(20.0));
+        }
+
+        // Negative control 2: if Activation stops publishing after settle ends,
+        // PickWindow still expires fail-closed after 2.0 s instead of spinning.
+        window.reset_for_settle(30.25);
+        assert!(window.settling(30.1));
+        assert!(!window.settling(30.25));
+        assert_eq!(window.poll(30.25, None, eye, dir, None), Observation::Pending);
+        assert_eq!(window.poll(32.24, None, eye, dir, None), Observation::Pending);
+        assert_eq!(window.poll(32.25, None, eye, dir, None), Observation::Expired);
+    }
+
+    #[test]
+    fn t12_expected_pick_dir_tracks_current_frame_third_person_camera_not_stale_crosshair() {
+        use crate::control::{third_person_spot, Crosshair, PlayerControl, Pov};
+        use crate::player::{Player, MAX_PITCH};
+
+        let eye = [1646.0, 2240.0, 7205.0];
+        let pivot = [1646.0, 2240.0, 7210.0];
+        let (_, prev_cam) = third_person_spot(pivot, 0.0, 0.0, [40.0, -10.0], 150.0);
+        let prev_cross = Crosshair::placed(prev_cam, 0.0, 0.0, pivot);
+
+        let mut player = Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 112.0,
+            feet: [1646.0, 2240.0, 7093.0],
+            body_eye: Some(eye),
+            body_view: None,
+            placed: None,
+        };
+        let mut control = PlayerControl {
+            pov: Pov::Third,
+            crosshair: Some(prev_cross),
+            ..Default::default()
+        };
+
+        // Turn the player onto a shelf item in PlaySet::Input before place_camera runs.
+        let shelf_item = [1599.0, 2240.0, 7145.0];
+        let (h, p) = Crosshair::aim_at(control.crosshair.as_ref(), eye, shelf_item);
+        player.heading = h;
+        player.pitch = p.clamp(-MAX_PITCH, MAX_PITCH);
+
+        // Old `Crosshair::ray(cross, eye, look).1` lagged on the previous frame's dir.
+        let stale_dir = Crosshair::ray(control.crosshair.as_ref(), eye, player.look_dir()).1;
+        let expected = expected_pick_dir(&player, &control);
+        assert!(
+            Vec3::from(stale_dir).distance_squared(Vec3::from(expected)) > 0.1,
+            "previous crosshair dir must differ from the turned current-frame aim"
+        );
+
+        // Issue on frame 42 using `expected_pick_dir`, then simulate `place_camera`
+        // pulling the camera inward against an interior wall (shrinking shoulder).
+        let mut window = PickWindow::default();
+        window.issue(42, expected);
+        let (_, pulled_cam) = third_person_spot(pivot, player.heading, player.pitch, [7.5, -18.0], 60.0);
+        let new_cross = Crosshair::placed(pulled_cam, player.heading, player.pitch, pivot);
+        control.crosshair = Some(new_cross);
+
+        // `find_target` captures the new crosshair ray on frame 42.
+        let (origin, ray_dir) = Crosshair::ray(Some(&new_cross), eye, player.look_dir());
+        let picked = target(0x0009_0041, 62.0, Source::Collision, Action::Take { count: 1 });
+        let view = PickView::capture(42, Some(&picked), origin, ray_dir, None, false);
+
+        // Next frame polls `Ready` on the very first observation even though shoulder changed.
+        assert_eq!(
+            window.poll(1.0, Some(view), eye, player.look_dir(), Some(&new_cross)),
+            Observation::Ready
+        );
+        let mut phys = PhysState::default();
+        assert!(PickView::check(
+            Some(view),
+            &mut phys,
+            Some(&picked),
+            0x0009_0041,
+            eye,
+            player.look_dir(),
+            Some(&new_cross),
+            |_| false,
+        )
+        .is_ok());
+
+        // Detached camera (`orbit.free`) includes orbit yaw & pitch (clamped to MAX_PITCH).
+        control.orbit.free = true;
+        control.orbit.yaw = 0.45;
+        control.orbit.pitch = -0.2;
+        let detached_dir = expected_pick_dir(&player, &control);
+        let want_detached = space::look_dir(
+            control.view_heading(player.heading),
+            (player.pitch + control.orbit.pitch).clamp(-MAX_PITCH, MAX_PITCH),
+        );
+        assert!(Vec3::from(detached_dir).distance_squared(Vec3::from(want_detached)) <= 1e-10);
+
+        // Orbiting/returning (`orbit.active() && !orbit.free`) falls back to eye look_dir.
+        control.orbit.free = false;
+        control.orbit.yaw = 0.3;
+        control.orbit.pitch = 0.0;
+        assert_eq!(expected_pick_dir(&player, &control), player.look_dir());
+
+        // First-person and portrait mode use player.look_dir().
+        control.orbit.yaw = 0.0;
+        control.pov = Pov::First;
+        control.crosshair = None;
+        assert_eq!(expected_pick_dir(&player, &control), player.look_dir());
+
+        control.pov = Pov::Third;
+        control.portrait = Some(crate::control::Portrait {
+            yaw: 0.0,
+            distance: 80.0,
+            drop: 10.0,
+            pitch: 0.0,
+            shift: 0.0,
+        });
+        assert_eq!(expected_pick_dir(&player, &control), player.look_dir());
+
+        // Negative control: issuing the stale previous-frame direction fails `poll`
+        // against the newly captured frame-42 PickView and expires after 2.0 s.
+        let mut lagging = PickWindow::default();
+        lagging.issue(42, stale_dir);
+        assert_eq!(
+            lagging.poll(1.0, Some(view), eye, player.look_dir(), Some(&new_cross)),
+            Observation::Pending
+        );
+        lagging.issue(42, stale_dir);
+        assert_eq!(
+            lagging.poll(3.1, Some(view), eye, player.look_dir(), Some(&new_cross)),
+            Observation::Expired
+        );
     }
 }

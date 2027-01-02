@@ -2345,7 +2345,7 @@ fn valid_exterior_approach(
         }
     }
     let run = distance(*anchor, *pivot);
-    if !(64.0..LOAD_DOOR_MAX_DZ).contains(&(pivot[2] - anchor[2]))
+    if !(64.0..CITY_GATE_MAX_DZ).contains(&(pivot[2] - anchor[2]))
         || (landing[2] - anchor[2]).abs() > 64.
         || !(1.0..=DOOR_APPROACH_RUN).contains(&run)
         || !phys.ready_at(*anchor) || !phys.ready_at(*pivot)
@@ -2426,9 +2426,25 @@ fn route_local(
         }
         OblivionNavMode::Hybrid => 'hybrid: {
             let has_phys = phys.world.fixed_bounds().is_some();
+            if has_phys {
+                if let Some(step) = exit {
+                    if let Some(direct) = routing::direct_door_in_reach(
+                        grid, nav, from, phys, step.door, step.to_space, params,
+                    ) {
+                        break 'hybrid Ok((direct, "hybrid_door_reach"));
+                    }
+                }
+            }
             match route(grid, from, goal, params, nav) {
                 Ok(mut path) => {
                     if matches!(from.space, Space::World(_)) {
+                        if has_phys
+                            && routing::trim_path_to_direct_door(
+                                grid, nav, from, phys, &mut path, params,
+                            )
+                        {
+                            break 'hybrid Ok((path, "hybrid_door_reach"));
+                        }
                         let valid = |p: &mut fnv_nav::Path, phys: &mut nvf_play::phys::PhysState| {
                             // A queued exit is still a real XTEL. Supply the paired
                             // landing to the same stance validator as an unqueued
@@ -2457,20 +2473,12 @@ fn route_local(
                             // Search actual edges, including permitted XTELs that
                             // leave and re-enter the same world on a different island.
                             path = match routing::strict_retry(grid, nav, from, goal, params, |retry| {
-                                // An exit already in activation reach needs no walk
-                                // to its elevated pivot or its distant grid anchor.
-                                // The player stays on this side of the subspace.
-                                let first = &mut retry.legs[0];
-                                if has_phys && first.door.is_some_and(|door| {
-                                    door.door_at.is_some_and(|at| {
-                                        distance(from.pos, at) <= 48.
-                                            && (from.pos[2] - at[2]).abs() <= 96.
-                                            && crate::steering::interaction_clear(
-                                                phys, from.pos, at, Some(fnv_sim::FormId(door.door)),
-                                            )
-                                    })
-                                }) {
-                                    first.points.truncate(1);
+                                if has_phys
+                                    && routing::trim_path_to_direct_door(
+                                        grid, nav, from, phys, retry, params,
+                                    )
+                                {
+                                    return true;
                                 }
                                 valid(retry, phys)
                             }) {
@@ -7136,8 +7144,9 @@ pub fn route_with_portal_queue(
             return Err(RouteFailure::blocked("refused crossing", &path.legs[0].points));
         }
         let progress = routing::executable(queue, path, from, goal, grid, &effective, phys, exclude_refs)?;
-        if matches!(progress, RouteProgress::Frontier { .. }) && !frontier_accessible(grid, nav, goal, &effective) {
-            return Err(RouteFailure::blocked("destination portal refused", &[]));
+        let dest_params = routing::frontier_goal_params(from, goal, &progress, &effective);
+        if matches!(progress, RouteProgress::Frontier { .. }) && !frontier_accessible(grid, nav, goal, &dest_params) {
+            return Err(RouteFailure::destination_blocked("destination portal refused", &[]));
         }
         progress
     } else { RouteProgress::Complete(path) };
@@ -7227,18 +7236,26 @@ pub fn route_for_mode_with_portal_queue(
             } else {
                 door_target
             };
-            let local = route_local(
-                mode,
-                grid,
-                from,
-                target,
-                params,
-                nav,
-                phys,
-                nav_cache.as_deref_mut(),
-                exclude_refs,
-                queue.regional.then_some(step),
-            );
+            let local = if mode == crate::nav::OblivionNavMode::Hybrid && target == door_target {
+                routing::direct_door_in_reach(grid, nav, from, phys, step.door, step.to_space, params)
+                    .map(|direct| Ok((direct, "hybrid_door_reach")))
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                route_local(
+                    mode,
+                    grid,
+                    from,
+                    target,
+                    params,
+                    nav,
+                    phys,
+                    nav_cache.as_deref_mut(),
+                    exclude_refs,
+                    queue.regional.then_some(step),
+                )
+            });
             // Revalidate live local reachability to the planned exit door in the loaded space.
             let local = match local {
                 Ok(result) => Some(result),

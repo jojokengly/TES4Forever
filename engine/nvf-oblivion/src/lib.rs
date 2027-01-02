@@ -259,6 +259,9 @@ mod t137a_ammo_pack_onadd_tests;
 #[cfg(test)]
 mod t08_wave2_tests;
 
+#[cfg(test)]
+mod t12_wave3_tests;
+
 /// Adds [`OblivionFlipAnimPlugin`] if not already registered (e.g. by
 /// `OblivionCombatRenderPlugin`, which installs it unconditionally for both play and
 /// non-play TES4 rendering).

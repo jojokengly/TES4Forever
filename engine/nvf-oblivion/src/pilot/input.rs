@@ -163,7 +163,7 @@ pub fn melee_input(control: &mut nvf_play::control::PlayerControl, elapsed: f64)
     control.trigger = (elapsed * 6.0) as i64 % 2 == 0;
 }
 
-fn active_arrest(game: &fnv_game::Game<'_>, overlay: Option<&OblivionSubmenuOverlay>) -> bool {
+pub(super) fn active_arrest(game: &fnv_game::Game<'_>, overlay: Option<&OblivionSubmenuOverlay>) -> bool {
     let Some(ActiveOblivionSubmenu::GuardArrest(arrest)) = overlay.and_then(|o| o.active.as_ref())
     else {
         return false;
@@ -1569,6 +1569,114 @@ impl MenuProgress {
             }
             Some(fnv_game::pickpocket::Refusal::NotAllowed) => Ok(Some(false)),
         }
+    }
+
+    /// Clicks the live `GuardArrest` overlay button (`PayGold` or `ResistArrest` only)
+    /// when assisted Oblivion mode encounters an unanticipated guard arrest with no
+    /// `ArrestChoice` step in the remaining chain (`T11` Cluster 11A-2).
+    ///
+    /// Mirrors [`arrest_choice`] strictly through the real `SubmenuAction::GuardArrestChoice`
+    /// pointer observer — never mutates crime/combat state directly and never chooses `GoToJail`.
+    ///
+    /// Returns:
+    /// - `None`: overlay, `PlayState::Menu`, or live button not ready yet (retry next frame).
+    /// - `Some(Ok(()))`: live button clicked, arrest overlay closed, and real game outcome verified.
+    /// - `Some(Err(msg))`: preconditions no longer hold or click did not apply.
+    pub fn resolve_unanticipated_arrest(
+        world: &mut World,
+        choice: fnv_game::oblivion_systems::ArrestChoice,
+    ) -> Option<Result<(), String>> {
+        use crate::oblivion_functional_probe::button;
+        use fnv_game::oblivion_systems::ArrestChoice;
+        use nvf_play::{script::ScriptState, sim::SimState, PlayState};
+
+        if !matches!(choice, ArrestChoice::PayGold | ArrestChoice::ResistArrest) {
+            return Some(Err(
+                "unanticipated arrest only supports PayGold or ResistArrest".into(),
+            ));
+        }
+        let actor = {
+            let Some(rt) = world
+                .get_resource::<ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+            else {
+                return Some(Err("unanticipated arrest requires a live game".into()));
+            };
+            let g = &rt.game;
+            let bounty = g.oblivion_scripts.crime_gold;
+            if !g.is_oblivion() || bounty <= 0 || g.oblivion_scripts.player_in_jail {
+                return Some(Err("no active Oblivion arrest".into()));
+            }
+            if g.is_dead(FormId::PLAYER_REF)
+                || g.menu.is_some()
+                || g.front_box().is_some()
+                || g.dialogue.is_some()
+            {
+                return Some(Err("unanticipated arrest preconditions changed".into()));
+            }
+            let Some(ActiveOblivionSubmenu::GuardArrest(ga)) = world
+                .get_resource::<OblivionSubmenuOverlay>()
+                .and_then(|o| o.active.as_ref())
+            else {
+                return None;
+            };
+            if ga.resolved || ga.bounty != bounty {
+                return Some(Err("arrest changed before input".into()));
+            }
+            if world
+                .get_resource::<State<PlayState>>()
+                .is_none_or(|s| *s.get() != PlayState::Menu)
+            {
+                return None;
+            }
+            let Some(sim) = world.get_resource::<SimState>() else {
+                return Some(Err("arrest requires a live simulation".into()));
+            };
+            if !sim.present(ga.guard.0) || g.is_dead(ga.guard) {
+                return Some(Err("arresting guard unavailable".into()));
+            }
+            if choice == ArrestChoice::PayGold
+                && sim
+                    .world
+                    .peek(FormId::PLAYER_REF)
+                    .and_then(|p| p.inventory.as_ref())
+                    .map_or(0, |inv| inv.count(fnv_game::oblivion_scripts::GOLD_001))
+                    < bounty
+            {
+                return Some(Err(format!("insufficient gold to pay {bounty}g fine")));
+            }
+            ga.guard
+        };
+        if !button::<SubmenuAction>(
+            world,
+            |a| matches!(a, SubmenuAction::GuardArrestChoice(c) if *c == choice),
+        ) {
+            return None;
+        }
+        // The pointer observer runs synchronously. Verify both real state change and overlay close.
+        let Some(rt) = world
+            .get_resource::<ScriptState>()
+            .and_then(|s| s.rt.as_ref())
+        else {
+            return Some(Err("arrest game state lost after input".into()));
+        };
+        let g = &rt.game;
+        let applied = match choice {
+            ArrestChoice::PayGold => g.oblivion_scripts.crime_gold == 0,
+            ArrestChoice::ResistArrest => g.combat_target_of(actor) == Some(FormId::PLAYER_REF),
+            _ => false,
+        };
+        let closed = !matches!(
+            world
+                .get_resource::<OblivionSubmenuOverlay>()
+                .and_then(|o| o.active.as_ref()),
+            Some(ActiveOblivionSubmenu::GuardArrest(_))
+        );
+        Some(if closed && applied {
+            Ok(())
+        } else {
+            Err("unanticipated arrest choice was not applied".into())
+        })
     }
 }
 
@@ -3165,6 +3273,273 @@ mod tests {
             classify_attack_target(fg, fnv_acre, true, true),
             AttackAdmission::Refuse
         );
+    }
+
+    #[test]
+    fn t11_resolve_unanticipated_arrest_clicks_live_button_for_pay_gold_and_resist() {
+        use crate::oblivion_menu::{
+            live_submenus::{self, GuardArrestLive},
+            OblivionMenuCache,
+        };
+        use crate::same_cell_door_drop_tests::{sub, tes4_grup, tes4_plugin, tes4_rec};
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_game::oblivion_scripts::GOLD_001;
+        use fnv_game::oblivion_systems::ArrestChoice;
+        use nvf_play::{script::ScriptState, sim::SimState, PlayState};
+
+        let guard_base = FormId(0x0000_0901);
+        let guard_ref = FormId(0x0000_0902);
+        let cell_id = FormId(0x0000_0903);
+        let plugin = tes4_plugin(
+            "SynthArrestLive.esm",
+            &[],
+            &[
+                (
+                    b"NPC_",
+                    [
+                        tes4_rec(b"NPC_", 0, FormId::PLAYER_BASE.0, &sub(b"EDID", b"SynthHero\0")),
+                        tes4_rec(b"NPC_", 0, guard_base.0, &sub(b"EDID", b"SynthWatch\0")),
+                    ]
+                    .concat(),
+                ),
+                (
+                    b"MISC",
+                    tes4_rec(
+                        b"MISC",
+                        0,
+                        GOLD_001.0,
+                        &[sub(b"EDID", b"SynthCoin\0"), sub(b"FULL", b"Coin\0")].concat(),
+                    ),
+                ),
+                (
+                    b"CELL",
+                    tes4_grup(
+                        0i32.to_le_bytes(),
+                        2,
+                        &tes4_grup(
+                            0i32.to_le_bytes(),
+                            3,
+                            &[
+                                tes4_rec(b"CELL", 0, cell_id.0, &sub(b"EDID", b"SynthPlaza\0")),
+                                tes4_grup(
+                                    cell_id.0.to_le_bytes(),
+                                    6,
+                                    &tes4_grup(
+                                        cell_id.0.to_le_bytes(),
+                                        8,
+                                        &tes4_rec(
+                                            b"ACHR",
+                                            0x0000_0400,
+                                            guard_ref.0,
+                                            &[
+                                                sub(b"EDID", b"SynthWatchRef\0"),
+                                                sub(b"NAME", &guard_base.0.to_le_bytes()),
+                                                sub(b"DATA", &[0u8; 24]),
+                                            ]
+                                            .concat(),
+                                        ),
+                                    ),
+                                ),
+                            ]
+                            .concat(),
+                        ),
+                    ),
+                ),
+            ],
+        );
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let (forms, refs) = {
+            let g = &mut script.rt.as_mut().unwrap().game;
+            g.new_game();
+            g.player_entered(Some(cell_id));
+            g.oblivion_scripts.crime_gold = 25;
+            (g.world.forms, g.world.placed)
+        };
+        let mut sim_world = fnv_sim::World::new(forms, refs, Default::default());
+        sim_world.add_item(FormId::PLAYER_REF, GOLD_001, 500).unwrap();
+
+        let mut app = App::new();
+        live_submenus::install(&mut app);
+        app.init_resource::<UiScale>()
+            .init_resource::<nvf_play::dialogue_menu::DialogueMenu>()
+            .init_resource::<OblivionMenuCache>()
+            .add_message::<nvf_play::ui_sounds::PlayOblivionUiSfx>()
+            .insert_resource(State::new(PlayState::Menu))
+            .insert_resource(script)
+            .insert_resource(SimState {
+                forms,
+                refs,
+                world: sim_world,
+            });
+
+        let w = app.world_mut();
+        w.resource_mut::<OblivionSubmenuOverlay>().active =
+            Some(ActiveOblivionSubmenu::GuardArrest(GuardArrestLive {
+                guard: guard_ref,
+                guard_name: "SynthWatch".into(),
+                bounty: 25,
+                resolved: false,
+                status: None,
+            }));
+        let camera = w
+            .spawn(bevy::camera::RenderTarget::None {
+                size: UVec2::splat(64),
+            })
+            .id();
+        let spawn_btn = |w: &mut World, action: SubmenuAction| {
+            let id = w
+                .spawn((
+                    Node::default(),
+                    action,
+                    UiTargetCamera(camera),
+                    InheritedVisibility::VISIBLE,
+                ))
+                .id();
+            w.run_system_once(bevy::ui::update::propagate_ui_target_cameras)
+                .unwrap();
+            let target = w
+                .get::<bevy::app::Propagate<ComputedUiTargetCamera>>(id)
+                .unwrap()
+                .0;
+            w.entity_mut(id).insert(target);
+            w.get_mut::<ComputedNode>(id).unwrap().size = Vec2::splat(20.);
+            id
+        };
+        let pay_btn = spawn_btn(w, SubmenuAction::GuardArrestChoice(ArrestChoice::PayGold));
+        let resist_btn = spawn_btn(
+            w,
+            SubmenuAction::GuardArrestChoice(ArrestChoice::ResistArrest),
+        );
+
+        // 1. GoToJail is strictly refused (never sends player to jail automatically).
+        assert!(matches!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::GoToJail),
+            Some(Err(_))
+        ));
+        assert!(matches!(
+            w.resource::<OblivionSubmenuOverlay>().active,
+            Some(ActiveOblivionSubmenu::GuardArrest(_))
+        ));
+
+        // 2. Non-Menu play state waits cleanly without clicking.
+        w.insert_resource(State::new(PlayState::Playing));
+        assert_eq!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::PayGold),
+            None
+        );
+        w.insert_resource(State::new(PlayState::Menu));
+
+        // 3. PayGold clicks the real live observer button, deducts gold, clears bounty, and closes overlay.
+        assert_eq!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::PayGold),
+            Some(Ok(()))
+        );
+        assert!(w.resource::<OblivionSubmenuOverlay>().active.is_none());
+        assert_eq!(
+            w.resource::<ScriptState>()
+                .rt
+                .as_ref()
+                .unwrap()
+                .game
+                .oblivion_scripts
+                .crime_gold,
+            0
+        );
+        assert_eq!(
+            w.resource::<SimState>()
+                .world
+                .peek(FormId::PLAYER_REF)
+                .and_then(|p| p.inventory.as_ref())
+                .map_or(0, |inv| inv.count(GOLD_001)),
+            475
+        );
+
+        // 4. Insufficient gold for PayGold refuses; ResistArrest clicks live observer and starts combat.
+        w.resource_mut::<ScriptState>()
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .oblivion_scripts
+            .crime_gold = 535;
+        w.resource_mut::<OblivionSubmenuOverlay>().active =
+            Some(ActiveOblivionSubmenu::GuardArrest(GuardArrestLive {
+                guard: guard_ref,
+                guard_name: "SynthWatch".into(),
+                bounty: 535,
+                resolved: false,
+                status: None,
+            }));
+        assert!(matches!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::PayGold),
+            Some(Err(msg)) if msg.contains("insufficient gold")
+        ));
+        assert_eq!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::ResistArrest),
+            Some(Ok(()))
+        );
+        assert!(w.resource::<OblivionSubmenuOverlay>().active.is_none());
+        let g = &w.resource::<ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(g.combat_target_of(guard_ref), Some(FormId::PLAYER_REF));
+        assert!(g.oblivion_scripts.hostile_guards.contains(&guard_ref));
+        assert_eq!(g.oblivion_scripts.crime_gold, 535);
+
+        // 5. Negative controls: missing button waits (None), resolved overlay / script menu / FNV refuse.
+        w.entity_mut(pay_btn).despawn();
+        w.entity_mut(resist_btn).despawn();
+        w.resource_mut::<OblivionSubmenuOverlay>().active =
+            Some(ActiveOblivionSubmenu::GuardArrest(GuardArrestLive {
+                guard: guard_ref,
+                guard_name: "SynthWatch".into(),
+                bounty: 535,
+                resolved: false,
+                status: None,
+            }));
+        assert_eq!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::ResistArrest),
+            None
+        );
+
+        if let Some(ActiveOblivionSubmenu::GuardArrest(ga)) =
+            w.resource_mut::<OblivionSubmenuOverlay>().active.as_mut()
+        {
+            ga.resolved = true;
+        }
+        assert!(matches!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::ResistArrest),
+            Some(Err(_))
+        ));
+
+        if let Some(ActiveOblivionSubmenu::GuardArrest(ga)) =
+            w.resource_mut::<OblivionSubmenuOverlay>().active.as_mut()
+        {
+            ga.resolved = false;
+        }
+        w.resource_mut::<ScriptState>()
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .menu = Some(1008);
+        assert!(matches!(
+            MenuProgress::resolve_unanticipated_arrest(w, ArrestChoice::ResistArrest),
+            Some(Err(_))
+        ));
+
+        let mut fnv_app = App::new();
+        let fnv_plugins = t06_attack_plugin(false, 0x0005_9000, "SiblingArrest", false);
+        let mut fnv_script = ScriptState::over_plugins(&fnv_plugins);
+        fnv_script.rt.as_mut().unwrap().game.oblivion_scripts.crime_gold = 25;
+        fnv_app
+            .insert_resource(fnv_script)
+            .insert_resource(State::new(PlayState::Menu));
+        assert!(matches!(
+            MenuProgress::resolve_unanticipated_arrest(
+                fnv_app.world_mut(),
+                ArrestChoice::ResistArrest,
+            ),
+            Some(Err(_))
+        ));
     }
 }
 

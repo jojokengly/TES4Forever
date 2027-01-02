@@ -334,6 +334,13 @@ pub(super) fn space_label(space: Space) -> String {
     }
 }
 
+fn witness_target_ref(witnesses: &Value) -> Option<u32> {
+    witnesses
+        .get("target_ref")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+}
+
 fn finite_pos(pos: [f32; 3]) -> bool {
     pos.iter().all(|v| v.is_finite())
 }
@@ -1191,6 +1198,7 @@ impl MovementSupervisor {
         }
 
         // Replans and step restarts do not create a new gameplay boundary.
+        let rev2_target = witness_target_ref(&witnesses);
         if let Some(state) = &self.rev2 {
             let space = space_label(from.space);
             if self.any_invalidated
@@ -1206,8 +1214,8 @@ impl MovementSupervisor {
                     "invalid attempt or missing pre-placement health/geometry",
                 );
             }
-            if state.count(step, leg, &space) >= state.tuning.obstacle_commits.min(3)
-                || !state.distinct(step, leg, &space, to.pos)
+            if state.obstacle_exhausted(step, leg, &space, rev2_target)
+                || !state.distinct_for(step, leg, &space, rev2_target, to.pos)
             {
                 return self.refuse(
                     step,
@@ -1549,13 +1557,20 @@ impl MovementSupervisor {
 
         let id = self.next_id;
         let mut budget = self.budget_snapshot();
+        let space_id = space_label(from.space);
         if let Some(state) = &self.rev2 {
             budget["committed_at_obstacle"] =
-                json!(state.count(step, leg, &space_label(from.space)));
-            budget["obstacle"] = json!([step, leg, space_label(from.space)]);
+                json!(state.count_for(step, leg, &space_id, rev2_target));
+            budget["obstacle"] = match rev2_target {
+                Some(t) => json!([step, leg, &space_id, format!("ref:{t:08X}")]),
+                None => json!([step, leg, &space_id]),
+            };
         }
         let intent = InterventionIntent {
-            obstacle_id:self.rev2.as_ref().map(|_|format!("{}:{step}:{leg}:{}",self.ancestry_key,space_label(from.space))),
+            obstacle_id: self.rev2.as_ref().map(|_| match rev2_target {
+                Some(t) => format!("{}:{step}:{leg}:{space_id}:ref:{t:08X}", self.ancestry_key),
+                None => format!("{}:{step}:{leg}:{space_id}", self.ancestry_key),
+            }),
             policy_revision:self.rev2.as_ref().map(|_|2),
             local_validation:self.rev2.as_ref().map(|_|json!({"passed":safety.sweep_and_landing_safe,
                 "loaded":safety.geometry_loaded,"fresh":safety.geometry_revision_matches,
@@ -1731,11 +1746,14 @@ impl MovementSupervisor {
         }
 
         if let Some(state) = &mut self.rev2 {
-            state.record(
+            let target = witness_target_ref(&receipt.intent.witnesses);
+            state.record_obstacle(
                 receipt.intent.step,
                 receipt.intent.leg,
                 receipt.intent.from_space.clone(),
+                Some(receipt.intent.from_pos),
                 receipt.intent.to_pos,
+                target,
             );
         }
         match kind {

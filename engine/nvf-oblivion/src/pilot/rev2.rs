@@ -78,6 +78,10 @@ pub struct Landing {
     leg: usize,
     space: String,
     pos: [u32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<[u32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<u32>,
 }
 
 #[derive(Default)]
@@ -94,13 +98,35 @@ pub struct State {
     pub settle: bool,
 }
 
+fn same_target(recorded: Option<u32>, queried: Option<u32>) -> bool {
+    match (recorded, queried) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    }
+}
+
 impl State {
+    #[cfg(test)]
     pub(crate) fn record(&mut self, step: usize, leg: usize, space: String, pos: [f32; 3]) {
+        self.record_obstacle(step, leg, space, None, pos, None);
+    }
+
+    pub(crate) fn record_obstacle(
+        &mut self,
+        step: usize,
+        leg: usize,
+        space: String,
+        from: Option<[f32; 3]>,
+        pos: [f32; 3],
+        target: Option<u32>,
+    ) {
         self.committed.push(Landing {
             step,
             leg,
             space,
             pos: pos.map(f32::to_bits),
+            from: from.map(|p| p.map(f32::to_bits)),
+            target,
         });
         self.clock = Clock::default();
         self.loading = None;
@@ -114,11 +140,66 @@ impl State {
             .count()
     }
 
+    pub(crate) fn count_for(
+        &self,
+        step: usize,
+        leg: usize,
+        space: &str,
+        target: Option<u32>,
+    ) -> usize {
+        self.committed
+            .iter()
+            .filter(|x| {
+                x.step == step
+                    && x.leg == leg
+                    && x.space == space
+                    && same_target(x.target, target)
+            })
+            .count()
+    }
+
+    pub(crate) fn obstacle_exhausted(
+        &self,
+        step: usize,
+        leg: usize,
+        space: &str,
+        target: Option<u32>,
+    ) -> bool {
+        let limit = self.tuning.obstacle_commits.min(3);
+        self.count(step, leg, space) >= limit.saturating_mul(3)
+            || self.count_for(step, leg, space, target) >= limit
+    }
+
     pub(crate) fn distinct(&self, step: usize, leg: usize, space: &str, pos: [f32; 3]) -> bool {
         self.committed
             .iter()
             .filter(|x| x.step == step && x.leg == leg && x.space == space)
             .all(|x| Vec3::from(x.pos.map(f32::from_bits)).distance(Vec3::from(pos)) >= 24.)
+    }
+
+    pub(crate) fn distinct_for(
+        &self,
+        step: usize,
+        leg: usize,
+        space: &str,
+        target: Option<u32>,
+        pos: [f32; 3],
+    ) -> bool {
+        self.distinct(step, leg, space, pos)
+            && self
+                .committed
+                .iter()
+                .filter(|x| {
+                    x.step == step
+                        && x.leg == leg
+                        && x.space == space
+                        && same_target(x.target, target)
+                })
+                .all(|x| {
+                    x.from.is_none_or(|orig| {
+                        Vec3::from(orig.map(f32::from_bits)).distance(Vec3::from(pos)) >= 24.
+                    })
+                })
     }
 }
 
@@ -202,11 +283,13 @@ pub fn footing(
         expected_z,
         not_on,
         false,
+        TERRAIN_RANGE,
         &mut Rejections::default(),
     )
 }
 
 const TERRAIN_RANGE: f32 = 256.;
+const NON_DOOR_REF_MAX_DZ: f32 = 128.;
 
 fn probe_footing(
     phys: &mut PhysState,
@@ -214,6 +297,7 @@ fn probe_footing(
     expected_z: f32,
     not_on: Option<u32>,
     terrain: bool,
+    max_dz: f32,
     rejected: &mut Rejections,
 ) -> Option<[f32; 3]> {
     let body = phys.player.as_ref()?.params;
@@ -231,7 +315,7 @@ fn probe_footing(
     let step = body.stair_step_height.max(body.step_height) + body.skin;
     let dz = (feet[2] - expected_z).abs();
     let elevated = dz > step;
-    if !dz.is_finite() || (elevated && (!terrain || dz > TERRAIN_RANGE)) {
+    if !dz.is_finite() || (elevated && (!terrain || dz > max_dz)) {
         rejected.layer += 1;
         rejected.height += 1;
         return None;
@@ -625,6 +709,61 @@ pub fn recoverable_wait_exhausted(error: &super::RouteFailure) -> bool {
     }
 }
 
+/// Returns the winning plugin's reciprocal `XTEL` standing landing on this
+/// side of an exterior load door when its pivot sits above floor height
+/// (e.g. tall arched city/fortress gates up to `TALL_EXTERIOR_DOOR_MAX_RISE`),
+/// without bypassing live collision, subspace, or sightline checks [design].
+fn reciprocal_door_landing(
+    world: &fnv_sim::World<'_>,
+    id: FormId,
+    space: Space,
+    door_pos: [f32; 3],
+    stair_step: f32,
+) -> Option<[f32; 3]> {
+    if !matches!(space, Space::World(_)) || !world.present(id) {
+        return None;
+    }
+    let r = world.placed.get(id)?;
+    if world.forms.sig(r.base) != Some(*b"DOOR") || r.pos != door_pos {
+        return None;
+    }
+    let cell = r.cell?;
+    let placed_space = world
+        .placed
+        .world_of(cell)
+        .map_or(Space::Interior(cell.0), |w| Space::World(w.0));
+    if placed_space != space
+        || world
+            .peek(id)
+            .is_some_and(|live| live.cell != r.cell || live.pos != r.pos)
+    {
+        return None;
+    }
+    let peer = r.teleport?.door;
+    if !world.present(peer) {
+        return None;
+    }
+    let other = world.placed.get(peer)?;
+    if world.forms.sig(other.base) != Some(*b"DOOR")
+        || world
+            .peek(peer)
+            .is_some_and(|live| live.cell != other.cell || live.pos != other.pos)
+    {
+        return None;
+    }
+    let reverse = other.teleport.filter(|t| t.door == id)?;
+    let at = reverse.pos;
+    if !at.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let rise = door_pos[2] - at[2];
+    let horiz = (door_pos[0] - at[0]).hypot(door_pos[1] - at[1]);
+    (rise > stair_step
+        && rise <= super::routing::TALL_EXTERIOR_DOOR_MAX_RISE
+        && horiz <= 260.0)
+        .then_some(at)
+}
+
 impl MovementSupervisor {
     pub fn rev2_frame(&mut self, wall: f64, sim: f64, playable: bool) {
         if let Some(state) = &mut self.rev2 {
@@ -718,8 +857,9 @@ impl MovementSupervisor {
             return Decision::Refuse("not in freely controlled play".into());
         }
         let space = super::supervisor::space_label(here.space);
-        let committed = state.count(step, leg, &space);
-        if committed >= state.tuning.obstacle_commits.min(3) {
+        let target_id = goal.target.map(|id| id.0);
+        let committed = state.count_for(step, leg, &space, target_id);
+        if state.obstacle_exhausted(step, leg, &space, target_id) {
             return Decision::Refuse("unchanged obstacle commit limit".into());
         }
         if why == Reason::Long {
@@ -800,14 +940,30 @@ impl MovementSupervisor {
                     center[2]
                 };
             let body = nvf_play::player::safe::params(phys);
+            let stair_step = body.stair_step_height.max(body.step_height) + body.skin;
             let margin = trigger_margin(body.radius, body.height);
             let coordinate = boundary.target.is_none()
                 && !boundary.door
                 && !boundary.trigger
                 && why != Reason::Aim;
+            let non_door_ref = boundary.target.is_some()
+                && !boundary.door
+                && !boundary.trigger
+                && why != Reason::Aim;
             let terrain =
                 matches!(here.space, Space::World(_)) && why != Reason::Aim && !boundary.trigger;
-            let lifts: &[f32] = if terrain {
+            let max_dz = if non_door_ref {
+                if (here.pos[2] - center[2]).abs() <= 48. {
+                    64.
+                } else {
+                    NON_DOOR_REF_MAX_DZ
+                }
+            } else {
+                TERRAIN_RANGE
+            };
+            let lifts: &[f32] = if terrain && non_door_ref {
+                &[0., 32., -32., 96., -96.]
+            } else if terrain {
                 &[0., 32., -32., 96., -96., 192., -192.]
             } else {
                 &[0., 24., -24.]
@@ -819,7 +975,7 @@ impl MovementSupervisor {
             } else if goal.trigger {
                 &[margin, margin + 32., margin + 64.]
             } else if goal.door {
-                &[80., 108., 56., 136.]
+                &[56., 80., 108., 136.]
             } else if why == Reason::Aim {
                 &[76., 96., 120., 56.]
             } else {
@@ -842,15 +998,19 @@ impl MovementSupervisor {
                         // For a raised interaction pivot, require independent evidence
                         // of the local layer. A target surface alone cannot select a storey.
                         let p = crate::navmesh::interaction_approach(phys, g, here, at, id, 100.)?;
-                        let step = body.stair_step_height.max(body.step_height) + body.skin;
-                        ((p.pos[2] - center[2]).abs() <= step
+                        ((p.pos[2] - center[2]).abs() <= stair_step
                             || (Vec3::from(here.pos).distance(Vec3::from(p.pos)) <= 512.
-                                && (p.pos[2] - here.pos[2]).abs() <= step))
+                                && (p.pos[2] - here.pos[2]).abs() <= stair_step))
                             .then_some(p)
                     }
                 })
                 .filter(|p| p.space == here.space && p.pos.iter().all(|v| v.is_finite()));
-            rejected.hints += usize::from(hint.is_some());
+            let reciprocal_landing = (!boundary.trigger && why != Reason::Aim && boundary.door)
+                .then(|| boundary.target.zip(world))
+                .flatten()
+                .and_then(|(id, w)| reciprocal_door_landing(w, id, here.space, center, stair_step));
+            let ring_support_z = reciprocal_landing.map_or(support_z, |pos| pos[2]);
+            rejected.hints += usize::from(hint.is_some() || reciprocal_landing.is_some());
             let rings = radii.iter().flat_map(|&radius| {
                 [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.]
                     .into_iter()
@@ -861,17 +1021,26 @@ impl MovementSupervisor {
                         (
                             Vec3::from(center) + (dir * radius).extend(0.),
                             dir,
-                            support_z,
+                            ring_support_z,
                             lifts,
                             terrain,
+                            max_dz,
                         )
                     })
             });
-            let seed = hint.map(|p| {
-                let raw = Vec3::from(p.pos);
-                let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
-                (raw, dir, p.pos[2], &[0.][..], false)
-            });
+            let seed = hint
+                .map(|p| {
+                    let raw = Vec3::from(p.pos);
+                    let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
+                    (raw, dir, p.pos[2], &[0.][..], false, TERRAIN_RANGE)
+                })
+                .or_else(|| {
+                    reciprocal_landing.map(|pos| {
+                        let raw = Vec3::from(pos);
+                        let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
+                        (raw, dir, pos[2], &[0., 24., -24.][..], true, TERRAIN_RANGE)
+                    })
+                });
             let exterior_load_door = matches!(here.space, Space::World(_))
                 && boundary.door
                 && world.is_some_and(|w| {
@@ -881,7 +1050,9 @@ impl MovementSupervisor {
                         .is_some_and(|r| r.teleport.is_some())
                 });
             let enforce_near_side = boundary.trigger || (boundary.door && !exterior_load_door);
-            for (raw, dir, support_z, lifts, terrain) in seed.into_iter().chain(rings) {
+            for (raw, dir, support_z, lifts, terrain, probe_max_dz) in
+                seed.into_iter().chain(rings)
+            {
                 if enforce_near_side && !near_side(here.pos, center, raw.to_array()) {
                     rejected.side += 1;
                     rejected.boundary += 1;
@@ -895,6 +1066,7 @@ impl MovementSupervisor {
                         support_z,
                         boundary.target.map(|id| id.0),
                         terrain,
+                        probe_max_dz,
                         &mut rejected,
                     ) else {
                         continue;
@@ -909,7 +1081,9 @@ impl MovementSupervisor {
                         continue;
                     }
                     let delta = Vec3::from(feet) - Vec3::from(here.pos);
-                    if delta.truncate().length() < 24. || !state.distinct(step, leg, &space, feet) {
+                    if delta.truncate().length() < 24.
+                        || !state.distinct_for(step, leg, &space, target_id, feet)
+                    {
                         rejected.repeat += 1;
                         continue;
                     }
@@ -924,6 +1098,7 @@ impl MovementSupervisor {
                                 old.step == step
                                     && old.leg == leg
                                     && old.space == space
+                                    && same_target(old.target, target_id)
                                     && next > distance(old.pos.map(f32::from_bits))
                             })
                         {
@@ -971,10 +1146,18 @@ impl MovementSupervisor {
                         rejected.route += 1;
                         continue;
                     }
+                    let direct_clear =
+                        crate::steering::interaction_clear(phys, feet, center, boundary.target);
+                    let tall_door_clear = exterior_load_door
+                        && center[2] - feet[2] > stair_step
+                        && boundary.target.is_some_and(|id| {
+                            super::routing::tall_door_first_hit(phys, feet, center, id)
+                        });
                     if !coordinate
                         && !is_tail
                         && !boundary.trigger
-                        && !crate::steering::interaction_clear(phys, feet, center, boundary.target)
+                        && !direct_clear
+                        && !tall_door_clear
                         && !(why == Reason::Aim
                             && !boundary.door
                             && boundary.target.is_some_and(|id| {
@@ -996,11 +1179,16 @@ impl MovementSupervisor {
                         rejected.sight += 1;
                         continue;
                     }
+                    let face = if tall_door_clear && !direct_clear && center[2] - feet[2] > 144. {
+                        [center[0], center[1], feet[2] + 60.]
+                    } else {
+                        center
+                    };
                     state.loading = None;
                     return Decision::Place(Proposal {
                         kind,
                         at: Place { pos: feet, ..here },
-                        face: center,
+                        face,
                         reason: original,
                         boundary: goal,
                         pending_secs: state.clock.pending,

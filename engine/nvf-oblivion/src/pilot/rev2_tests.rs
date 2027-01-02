@@ -1265,3 +1265,423 @@ fn t07_rev2_interior_connected_subspace_allowed_while_sealed_chamber_rejected() 
         rev2::Decision::Refuse(_)
     ));
 }
+
+#[test]
+fn t10_tall_exterior_load_door_reciprocal_landing_and_archway_lintel() {
+    use fnv_sim::{refs::Teleport, FormId};
+
+    for base in [42u32, 8400u32] {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.sigs.insert(FormId(base + 50), *b"DOOR");
+        let here_pos = [1320., 1600., 1.];
+        let land_pos = [1528., 1600., 1.];
+
+        let run_tall = |interior: bool,
+                        door_z: f32,
+                        reciprocal: bool,
+                        coordinate_only: bool,
+                        block_chest: bool,
+                        low_ceiling: bool| {
+            let mut phys = if interior {
+                rev22_interior_floor()
+            } else {
+                rev22_floor()
+            };
+            let door_pos = [1600., 1600., door_z];
+            // Full-height portcullis collider embedded in the archway (z in [0, 700]),
+            // preventing a non-door coordinate at z=315 from landing on top of the gate leaf.
+            phys.world
+                .add_static_box(base, [1600., 1600., 350.], [8., 48., 350.]);
+            // Overhead stone archway facade above the gate opening (z in [155, 700])
+            // blocking the eye-to-pivot ray while leaving the chest-height activation
+            // ray clear underneath (and preventing standing on top of the lintel).
+            phys.world
+                .add_static_box(base + 90, [1570., 1600., 427.5], [6., 60., 272.5]);
+            if block_chest {
+                phys.world
+                    .add_static_box(base + 91, [1568., 1600., 350.], [4., 72., 350.]);
+                phys.world
+                    .add_static_box(base + 92, [1632., 1600., 350.], [4., 72., 350.]);
+                phys.world
+                    .add_static_box(base + 94, [1600., 1532., 350.], [36., 4., 350.]);
+                phys.world
+                    .add_static_box(base + 95, [1600., 1668., 350.], [36., 4., 350.]);
+            }
+            if low_ceiling {
+                phys.world
+                    .add_static_box(base + 93, [1600., 1600., 90.], [400., 400., 5.]);
+            }
+            phys.world.update_queries();
+
+            let space = if interior {
+                Space::Interior(7)
+            } else {
+                Space::World(7)
+            };
+            let cell_id = if interior { 7 } else { base + 70 };
+            let mut refs = fnv_sim::RefTable::default();
+            if !interior {
+                refs.cell_world.insert(FormId(cell_id), FormId(7));
+            }
+            let mut source = crate::test_fixtures::placed(base, base + 50, cell_id);
+            source.pos = door_pos;
+            let mut peer = crate::test_fixtures::placed(base + 1, base + 50, base + 71);
+            source.teleport = Some(Teleport {
+                door: peer.id,
+                pos: peer.pos,
+                rot: [0.; 3],
+                no_alarm: false,
+            });
+            peer.teleport = reciprocal.then_some(Teleport {
+                door: source.id,
+                pos: land_pos,
+                rot: [0.; 3],
+                no_alarm: false,
+            });
+            refs.refs.insert(source.id, source);
+            refs.refs.insert(peer.id, peer);
+            let world = fnv_sim::World::new(&forms, &refs, Default::default());
+
+            let here = Place {
+                space,
+                pos: here_pos,
+            };
+            let goal = rev2::Boundary {
+                at: Place {
+                    space,
+                    pos: door_pos,
+                },
+                target: (!coordinate_only).then_some(FormId(base)),
+                door: !coordinate_only,
+                trigger: false,
+                route_length: 0.,
+                tail: None,
+            };
+            let mut pilot = assisted_v2();
+            pilot.rev2_frame(0.1, 0.1, true);
+            pilot.destination_in_world(
+                0,
+                0,
+                Reason::Hard,
+                "tall_gate",
+                here,
+                goal,
+                &mut phys,
+                Some(&fnv_nav::PathGrids::default()),
+                &Default::default(),
+                Some(&world),
+            )
+        };
+
+        // Positive control: tall exterior portcullis (rise = 314u > TERRAIN_RANGE) resolves
+        // via winning reciprocal XTEL landing and aims chest-high onto the door leaf.
+        let ok = run_tall(false, 315., true, false, false, false);
+        let rev2::Decision::Place(p) = ok else {
+            panic!("base={base}: {ok:?}")
+        };
+        assert!(p.at.pos[2] < 5., "{:?}", p.at.pos);
+        assert!((p.at.pos[0] - 1528.).abs() <= 24., "{:?}", p.at.pos);
+        assert_eq!(p.face, [1600., 1600., p.at.pos[2] + 60.]);
+
+        // Negative controls: missing reciprocal XTEL, non-door coordinate at 315u,
+        // interior door, rise > 560u, chest-height occluding walls, and low ceiling.
+        assert!(matches!(
+            run_tall(false, 315., false, false, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_tall(false, 315., true, true, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_tall(true, 315., true, false, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_tall(false, 590., true, false, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_tall(false, 315., true, false, true, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_tall(false, 315., true, false, false, true),
+            rev2::Decision::Refuse(_)
+        ));
+    }
+}
+
+#[test]
+fn t10_non_door_exterior_ref_rejects_wrong_storey_and_preserves_upper_deck() {
+    // Scenario A: exterior non-door reference 209u above floor is refused (exceeds
+    // NON_DOOR_REF_MAX_DZ = 128u), while an exterior coordinate at 210u still resolves.
+    let mut phys = rev22_floor();
+    phys.world.update_queries();
+    let here = Place {
+        space: Space::World(7),
+        pos: [1300., 1600., 1.],
+    };
+    let ref_goal = rev2::Boundary {
+        at: Place {
+            space: Space::World(7),
+            pos: [1600., 1600., 210.],
+        },
+        target: Some(fnv_sim::FormId(42)),
+        door: false,
+        trigger: false,
+        route_length: 0.,
+        tail: None,
+    };
+    let mut pilot = assisted_v2();
+    pilot.rev2_frame(0.1, 0.1, true);
+    assert!(matches!(
+        pilot.destination(
+            0,
+            0,
+            Reason::Hard,
+            "elevated_npc",
+            here,
+            ref_goal,
+            &mut phys,
+            None,
+            &Default::default(),
+        ),
+        rev2::Decision::Refuse(_)
+    ));
+    let coord_goal = rev2::Boundary {
+        target: None,
+        ..ref_goal
+    };
+    let mut coord_pilot = assisted_v2();
+    coord_pilot.rev2_frame(0.1, 0.1, true);
+    assert!(matches!(
+        coord_pilot.destination(
+            0,
+            0,
+            Reason::Hard,
+            "elevated_coord",
+            here,
+            coord_goal,
+            &mut phys,
+            None,
+            &Default::default(),
+        ),
+        rev2::Decision::Place(_)
+    ));
+
+    // Scenario B: player on an upper deck (z = 181) targeting a wall activator (z = 170)
+    // lands on the upper deck, and refuses dropping 170u onto lower ground when no deck
+    // reaches the target.
+    let dock_probe = |deck_max_x: f32| {
+        let mut phys = calibration_world();
+        phys.world
+            .add_static_box(33, [1600., 1600., -10.], [400., 400., 10.]);
+        let half_x = (deck_max_x - 1200.) * 0.5;
+        let mid_x = 1200. + half_x;
+        phys.world
+            .add_static_box(34, [mid_x, 1600., 175.], [half_x, 150., 5.]);
+        phys.world.update_queries();
+        let mut pilot = assisted_v2();
+        pilot.rev2_frame(0.1, 0.1, true);
+        let dock_here = Place {
+            space: Space::World(7),
+            pos: [1420., 1600., 181.],
+        };
+        let poster_goal = rev2::Boundary {
+            at: Place {
+                space: Space::World(7),
+                pos: [1600., 1600., 170.],
+            },
+            target: Some(fnv_sim::FormId(42)),
+            door: false,
+            trigger: false,
+            route_length: 0.,
+            tail: None,
+        };
+        pilot.destination(
+            0,
+            0,
+            Reason::Hard,
+            "upper_deck_poster",
+            dock_here,
+            poster_goal,
+            &mut phys,
+            None,
+            &Default::default(),
+        )
+    };
+    let on_deck = dock_probe(1560.);
+    let rev2::Decision::Place(p) = on_deck else {
+        panic!("{on_deck:?}")
+    };
+    assert!(p.at.pos[2] >= 175., "{:?}", p.at.pos);
+    assert!(matches!(dock_probe(1440.), rev2::Decision::Refuse(_)));
+}
+
+#[test]
+fn t10_per_target_obstacle_budget_anti_ping_pong_and_checkpoint_roundtrip() {
+    let req = |sup: &mut MovementSupervisor, from: Place, to: Place, target: Option<u32>| {
+        let witnesses = match target {
+            Some(t) => json!({ "target_ref": t }),
+            None => json!({}),
+        };
+        sup.request_intervention(
+            0,
+            0,
+            "move_player",
+            InterventionKind::ApproachRelocation,
+            "blocked",
+            2.,
+            from,
+            to,
+            Some(1200.),
+            9,
+            Some(100.),
+            &safe_ctx(),
+            witnesses,
+        )
+    };
+
+    // Per-target budget: each distinct target_ref gets up to 3 commits with its own
+    // `:ref:XXXXXXXX` obstacle_id, bounded by the hard outer ceiling (3 * 3 = 9).
+    let mut sup = assisted_v2();
+    let mut slot = 1usize;
+    for target in [0x1001u32, 0x1002u32, 0x1003u32] {
+        for _ in 0..3 {
+            let to = world_at(100. * slot as f32, 0., 0.);
+            slot += 1;
+            let intent = req(&mut sup, world_at(0., 0., 0.), to, Some(target)).unwrap();
+            let suffix = format!(":ref:{target:08X}");
+            assert!(
+                intent
+                    .obstacle_id
+                    .as_deref()
+                    .is_some_and(|id| id.ends_with(&suffix)),
+                "{:?}",
+                intent.obstacle_id
+            );
+            assert_eq!(
+                sup.verify_next_frame(to.space, to.pos, Some(100.), true, false),
+                Ok(Some(intent.id))
+            );
+        }
+        // 4th commit on the same target is refused immediately.
+        assert_eq!(
+            req(&mut sup, world_at(0., 0., 0.), world_at(9500., 0., 0.), Some(target)).err(),
+            Some(RefusalReason::LegBudgetExhausted)
+        );
+    }
+    // 4th distinct target on the same (step, leg, space) hits the hard outer cap of 9.
+    assert_eq!(
+        req(
+            &mut sup,
+            world_at(0., 0., 0.),
+            world_at(9600., 0., 0.),
+            Some(0x1004)
+        )
+        .err(),
+        Some(RefusalReason::LegBudgetExhausted)
+    );
+
+    // Anti-ping-pong: committing from A -> B on target T refuses bouncing back within 24u of A
+    // for target T, while allowing forward progress or an unrelated target.
+    let mut ping = assisted_v2();
+    let first = req(
+        &mut ping,
+        world_at(100., 0., 0.),
+        world_at(200., 0., 0.),
+        Some(0x2001),
+    )
+    .unwrap();
+    ping.verify_next_frame(world_at(200., 0., 0.).space, [200., 0., 0.], Some(100.), true, false)
+        .unwrap();
+    assert_eq!(first.id, 1);
+
+    // Snapshot before any other target lands at 105 so checkpoint round-trip isolates `from`/`target`.
+    let saved = serde_json::to_vec(&ping.snapshot_budgets()).unwrap();
+
+    assert_eq!(
+        req(
+            &mut ping,
+            world_at(200., 0., 0.),
+            world_at(105., 0., 0.),
+            Some(0x2001)
+        )
+        .err(),
+        Some(RefusalReason::LegBudgetExhausted)
+    );
+    let other_target = req(
+        &mut ping,
+        world_at(200., 0., 0.),
+        world_at(105., 0., 0.),
+        Some(0x2002),
+    )
+    .unwrap();
+    ping.verify_next_frame(world_at(105., 0., 0.).space, [105., 0., 0.], Some(100.), true, false)
+        .unwrap();
+    assert_eq!(other_target.id, 2);
+
+    // Checkpoint round-trip preserves `from` and `target` anti-ping-pong enforcement.
+    let mut restored = assisted_v2();
+    restored.restore_budgets(&serde_json::from_slice(&saved).unwrap());
+    assert_eq!(
+        req(
+            &mut restored,
+            world_at(200., 0., 0.),
+            world_at(105., 0., 0.),
+            Some(0x2001)
+        )
+        .err(),
+        Some(RefusalReason::LegBudgetExhausted)
+    );
+    let forward = req(
+        &mut restored,
+        world_at(200., 0., 0.),
+        world_at(280., 0., 0.),
+        Some(0x2001),
+    )
+    .unwrap();
+    assert_eq!(forward.id, 2);
+    restored
+        .verify_next_frame(world_at(280., 0., 0.).space, [280., 0., 0.], Some(100.), true, false)
+        .unwrap();
+    let other_restored = req(
+        &mut restored,
+        world_at(280., 0., 0.),
+        world_at(105., 0., 0.),
+        Some(0x2002),
+    )
+    .unwrap();
+    assert_eq!(other_restored.id, 3);
+
+    // Legacy checkpoint entries lacking `from`/`target` deserialize cleanly and enforce the
+    // 3-commit cap across both untargeted and targeted queries.
+    let mut ckpt_json = serde_json::to_value(assisted_v2().snapshot_budgets()).unwrap();
+    let sp = space_label(world_at(0., 0., 0.).space);
+    ckpt_json["revision_two"] = json!([
+        1,
+        [
+            {"step": 0, "leg": 0, "space": sp, "pos": [10.0f32.to_bits(), 0, 0]},
+            {"step": 0, "leg": 0, "space": sp, "pos": [60.0f32.to_bits(), 0, 0]},
+            {"step": 0, "leg": 0, "space": sp, "pos": [110.0f32.to_bits(), 0, 0]}
+        ]
+    ]);
+    let legacy_ckpt: BudgetCheckpoint = serde_json::from_value(ckpt_json).unwrap();
+    let mut legacy = assisted_v2();
+    legacy.restore_budgets(&legacy_ckpt);
+    assert_eq!(
+        req(&mut legacy, world_at(0., 0., 0.), world_at(900., 0., 0.), None).err(),
+        Some(RefusalReason::LegBudgetExhausted)
+    );
+    assert_eq!(
+        req(
+            &mut legacy,
+            world_at(0., 0., 0.),
+            world_at(900., 0., 0.),
+            Some(0x3001)
+        )
+        .err(),
+        Some(RefusalReason::LegBudgetExhausted)
+    );
+}

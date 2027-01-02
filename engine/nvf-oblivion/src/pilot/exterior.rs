@@ -803,7 +803,8 @@ impl ExteriorTravel {
                 Err(RouteFailure::Blocked { .. }
                     | RouteFailure::NoValidApproach { .. }
                     | RouteFailure::Recovery { .. })
-            ) && self.regional.reject(first.door.door, grid)
+            ) && !result.as_ref().is_err_and(RouteFailure::is_destination_constraint)
+                && self.regional.reject(first.door.door, grid)
             {
                 self.clear();
                 queue.clear();

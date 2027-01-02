@@ -6,6 +6,7 @@ use nvf_play::phys::PhysState;
 #[derive(Debug)]
 pub enum BlockCause {
     Constraint,
+    DestinationConstraint,
     Obstruction,
     DirectedGraph,
     StartConnector(Box<RouteFailure>),
@@ -104,6 +105,28 @@ impl RouteFailure {
             cause: BlockCause::Constraint,
         }
     }
+
+    pub(super) fn destination_blocked(reason: &'static str, points: &[[f32; 3]]) -> Self {
+        Self::Blocked {
+            reason,
+            segment: points.last_chunk().copied(),
+            expanded: None,
+            cause: BlockCause::DestinationConstraint,
+        }
+    }
+
+    /// Returns `true` when the failure is a policy/access constraint on the
+    /// remote destination portal itself rather than a local failure of the
+    /// current departure gate [design].
+    pub(super) fn is_destination_constraint(&self) -> bool {
+        matches!(
+            self,
+            Self::Blocked {
+                cause: BlockCause::DestinationConstraint,
+                ..
+            }
+        )
+    }
     pub(super) fn classify(self, budget: usize) -> Self {
         match self {
             Self::Native(PathError::TooFar { expanded }) => Self::SearchLimited { expanded, budget },
@@ -130,6 +153,174 @@ impl RouteProgress {
             Self::Complete(path) | Self::Frontier { path, .. } => path,
         }
     }
+}
+
+/// Maximum vertical rise (`pivot.z - feet.z`) admitted for tall exterior
+/// load doors and city/fortress portcullises whose `REFR` pivot sits near the
+/// archway apex while the door collider extends down to the threshold floor [design].
+pub(super) const TALL_EXTERIOR_DOOR_MAX_RISE: f32 = 560.0;
+
+/// Adjusts `params` when checking `frontier_accessible` for a cross-space
+/// frontier leg (`from.space != goal.space`): crossing an unlocked departure
+/// gate into another space does not traverse `goal`, so a pickable lock on
+/// `goal` must not refuse the departure gate while disabled or policy-refused
+/// destination portals remain blocked [design].
+pub(super) fn frontier_goal_params<'a>(
+    from: Place,
+    goal: Place,
+    progress: &RouteProgress,
+    params: &'a PathParams,
+) -> std::borrow::Cow<'a, PathParams> {
+    if matches!(progress, RouteProgress::Frontier { .. })
+        && from.space != goal.space
+        && !params.open_locked
+    {
+        let mut adjusted = params.clone();
+        adjusted.open_locked = true;
+        std::borrow::Cow::Owned(adjusted)
+    } else {
+        std::borrow::Cow::Borrowed(params)
+    }
+}
+
+/// Verifies that a horizontal chest-height ray (`feet.z + 60`) within
+/// activation reach (`<= 128u`) hits `id` first, supporting tall exterior
+/// load doors/portcullises up to [`TALL_EXTERIOR_DOOR_MAX_RISE`] while
+/// rejecting intervening walls, closed gates, or wrong storeys [design].
+pub(super) fn tall_door_first_hit(
+    phys: &mut PhysState,
+    feet: [f32; 3],
+    pivot: [f32; 3],
+    id: FormId,
+) -> bool {
+    let delta = (Vec3::from(pivot) - Vec3::from(feet)).truncate();
+    let Some(dir) = delta.try_normalize() else {
+        return false;
+    };
+    let rise = pivot[2] - feet[2];
+    let mut filter = crate::steering::static_nav_filter(&[], &[]);
+    filter.no_dynamic = false;
+    delta.length() <= 128.0
+        && (-160.0..TALL_EXTERIOR_DOOR_MAX_RISE).contains(&rise)
+        && phys
+            .world
+            .queries_no_hitvol()
+            .ray(
+                [feet[0], feet[1], feet[2] + 60.0],
+                [dir.x, dir.y, 0.0],
+                128.0,
+                &filter,
+            )
+            .is_some_and(|h| {
+                matches!(h.owner, fnv_phys::Owner::Ref { form_id, .. } if form_id == id.0)
+            })
+}
+
+/// Returns a verified zero-walk single-point approach leg when the player is
+/// already standing on supported exterior ground within direct activation reach
+/// of a permitted load door (`<= 120u` horizontal, unobstructed sightline or
+/// chest-height first-hit on a tall door collider backed by a finite reciprocal
+/// landing, respecting `SBSP` subspaces and reciprocal landing elevation) [design].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn direct_door_in_reach(
+    grid: &PathGrids,
+    nav: &fnv_nav::NavGraph,
+    from: Place,
+    phys: &mut PhysState,
+    door: fnv_nav::graph::DoorEdge,
+    to_space: Space,
+    params: &PathParams,
+) -> Option<Path> {
+    if !matches!(from.space, Space::World(_))
+        || phys.world.fixed_bounds().is_none()
+        || !phys.ready_at(from.pos)
+        || phys.player.as_ref().is_some_and(|c| c.swimming)
+        || !phys.water_safe(from.pos, from.pos)
+        || !params.doors
+        || !params.opens_doors
+        || params.refused_doors.contains(&door.door)
+        || (!params.through_disabled && nav.disabled_doors.contains(&door.door))
+        || (!params.open_locked && crate::navmesh::portal_locked(nav, params, door))
+        || phys.ground_below(from.pos, 24.0, 24.0).is_none()
+    {
+        return None;
+    }
+    let at = door.door_at?;
+    let reciprocal = grid.reciprocal_landing(from.space, to_space, door);
+    if !phys.ready_at(at)
+        || distance(from.pos, at) > 120.0
+        || !grid.segment_respects_subspaces_places(from, Place { pos: at, ..from })
+        || reciprocal.is_some_and(|land| {
+            !land.iter().all(|v| v.is_finite()) || (land[2] - from.pos[2]).abs() > 96.0
+        })
+    {
+        return None;
+    }
+    let dz = at[2] - from.pos[2];
+    let id = FormId(door.door);
+    let direct_sight = (-48.0..=144.0).contains(&dz)
+        && crate::steering::interaction_clear(phys, from.pos, at, Some(id));
+    let tall_reciprocal = reciprocal.is_some_and(|land| {
+        let rise = at[2] - land[2];
+        rise > 0.0 && rise <= TALL_EXTERIOR_DOOR_MAX_RISE && distance(land, at) <= 260.0
+    });
+    let tall_sight = tall_reciprocal
+        && dz > 0.0
+        && dz < TALL_EXTERIOR_DOOR_MAX_RISE
+        && tall_door_first_hit(phys, from.pos, at, id);
+    if !direct_sight && !tall_sight {
+        return None;
+    }
+    Some(Path {
+        legs: vec![fnv_nav::Leg {
+            space: from.space,
+            points: vec![from.pos],
+            corridor: Vec::new(),
+            door: None,
+            door_stops: Vec::new(),
+            hops: Vec::new(),
+        }],
+        length: 0.0,
+        expanded: 0,
+        start_snap: 0.0,
+        goal_snap: 0.0,
+    })
+}
+
+/// Trims a multi-leg exterior path's first leg to a verified zero-walk stand
+/// at `from.pos` when the player is already within direct activation reach of
+/// the leg's exit load door, preventing needless walks back to a distant PGRD
+/// anchor or start-connector rejections [design].
+pub(crate) fn trim_path_to_direct_door(
+    grid: &PathGrids,
+    nav: &fnv_nav::NavGraph,
+    from: Place,
+    phys: &mut PhysState,
+    path: &mut Path,
+    params: &PathParams,
+) -> bool {
+    let (Some(door), Some(dest)) = (
+        path.legs.first().and_then(|l| l.door),
+        path.legs.get(1),
+    ) else {
+        return false;
+    };
+    if direct_door_in_reach(grid, nav, from, phys, door, dest.space, params).is_none() {
+        return false;
+    }
+    let first = &mut path.legs[0];
+    first.points.clear();
+    first.points.push(from.pos);
+    first.door_stops.clear();
+    first.hops.clear();
+    first.corridor.clear();
+    path.length = path
+        .legs
+        .iter()
+        .flat_map(|l| l.points.windows(2))
+        .map(|w| Vec3::from(w[0]).distance(Vec3::from(w[1])))
+        .sum();
+    true
 }
 
 pub(super) fn exclusions<'a>(ids: &'a [u32], params: &PathParams) -> std::borrow::Cow<'a, [u32]> {

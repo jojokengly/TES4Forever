@@ -1908,3 +1908,643 @@ fn t07_script_may_unlock_on_activate_receivers_and_key_operands() {
         assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_unresolved_key)));
     }
 }
+
+#[test]
+fn t10_cross_space_frontier_params_admits_pickable_dest_door_and_blocks_refused_or_same_space() {
+    for base in [1000u32, 9100u32] {
+        let mut grid = PathGrids::default();
+        let mut nav = NavGraph::default();
+        let from_space = World(base + 1);
+        let dest_space = World(base + 2);
+        let inner_space = Interior(base + 3);
+        let from = Place {
+            space: from_space,
+            pos: [100., 100., 1.],
+        };
+        let gate_at = Place {
+            space: from_space,
+            pos: [150., 100., 1.],
+        };
+        let dest_land = Place {
+            space: dest_space,
+            pos: [300., 200., 10.],
+        };
+        let dest_door_at = Place {
+            space: dest_space,
+            pos: [400., 200., 10.],
+        };
+        let inner = Place {
+            space: inner_space,
+            pos: [0., 0., 0.],
+        };
+        edge(&mut grid, gate_at, dest_land, base + 10);
+        let dest_door = base + 20;
+        edge(&mut grid, dest_door_at, inner, dest_door);
+        nav.door_locks.insert(
+            dest_door + 500,
+            fnv_nav::graph::DoorLock {
+                level: 38,
+                key: Some(base + 99),
+            },
+        );
+        let empty_path = fnv_nav::Path {
+            legs: vec![],
+            length: 0.,
+            expanded: 0,
+            start_snap: 0.,
+            goal_snap: 0.,
+        };
+        let frontier = RouteProgress::Frontier {
+            path: empty_path.clone(),
+            objective: gate_at,
+            destination: dest_door_at,
+        };
+        let complete = RouteProgress::Complete(empty_path);
+        let params = PathParams {
+            opens_doors: true,
+            open_locked: false,
+            ..default()
+        };
+
+        // Pass 1 raw params refuse the pickable lock on dest_door_at; cross-space
+        // frontier_goal_params admits crossing the unlocked departure gate.
+        assert!(!frontier_accessible(&grid, &nav, dest_door_at, &params));
+        let adj = routing::frontier_goal_params(from, dest_door_at, &frontier, &params);
+        assert!(adj.open_locked);
+        assert!(frontier_accessible(&grid, &nav, dest_door_at, &adj));
+
+        // Negative control 1: same-space frontier does NOT relax open_locked.
+        let same_adj = routing::frontier_goal_params(dest_land, dest_door_at, &frontier, &params);
+        assert!(!same_adj.open_locked);
+        assert!(!frontier_accessible(&grid, &nav, dest_door_at, &same_adj));
+
+        // Negative control 2: Complete progress never relaxes open_locked.
+        let comp_adj = routing::frontier_goal_params(from, dest_door_at, &complete, &params);
+        assert!(!comp_adj.open_locked);
+
+        // Negative control 3: explicitly refused destination portal stays blocked.
+        let refused = PathParams {
+            refused_doors: vec![dest_door],
+            ..params.clone()
+        };
+        let refused_adj = routing::frontier_goal_params(from, dest_door_at, &frontier, &refused);
+        assert!(!frontier_accessible(&grid, &nav, dest_door_at, &refused_adj));
+
+        // Negative control 4: disabled destination portal stays blocked.
+        nav.disabled_doors.insert(dest_door);
+        assert!(!frontier_accessible(&grid, &nav, dest_door_at, &adj));
+    }
+
+    assert!(RouteFailure::destination_blocked("destination portal refused", &[]).is_destination_constraint());
+    assert!(!RouteFailure::blocked("destination portal refused", &[]).is_destination_constraint());
+    assert!(!RouteFailure::blocked("portal policy cut", &[]).is_destination_constraint());
+    assert!(!RouteFailure::obstruction("destination portal refused", &[]).is_destination_constraint());
+    assert!(!RouteFailure::Pending("regional alternative").is_destination_constraint());
+}
+
+#[test]
+fn t10_regional_policy_resets_rejected_gates_when_open_locked_changes() {
+    for base in [2000u32, 8200u32] {
+        let from = Place {
+            space: World(base + 1),
+            pos: [0., 0., 0.],
+        };
+        let goal = Place {
+            space: World(base + 2),
+            pos: [1000., 0., 0.],
+        };
+        let mut grid = PathGrids::default();
+        let nav = NavGraph::default();
+        let near_gate = base + 10;
+        let far_gate = base + 11;
+        edge(
+            &mut grid,
+            Place {
+                pos: [60., 0., 0.],
+                ..from
+            },
+            goal,
+            near_gate,
+        );
+        edge(
+            &mut grid,
+            Place {
+                pos: [400., 0., 0.],
+                ..from
+            },
+            goal,
+            far_gate,
+        );
+        let pass1 = PathParams {
+            opens_doors: true,
+            open_locked: false,
+            ..default()
+        };
+        let pass2 = PathParams {
+            open_locked: true,
+            ..pass1.clone()
+        };
+        let mut r = regional::Regional::default();
+        assert_eq!(
+            select(&mut r, &grid, &nav, from, goal, &pass1, None).unwrap()[0]
+                .door
+                .door,
+            near_gate
+        );
+        assert!(r.reject(near_gate, &grid));
+        // Within Pass 1 (open_locked == false), rejection holds and selects far_gate.
+        assert_eq!(
+            select(&mut r, &grid, &nav, from, goal, &pass1, None).unwrap()[0]
+                .door
+                .door,
+            far_gate
+        );
+        // Switching to Pass 2 (open_locked == true) invalidates the stale Policy and
+        // re-admits the nearest gate cleanly.
+        assert_eq!(
+            select(&mut r, &grid, &nav, from, goal, &pass2, None).unwrap()[0]
+                .door
+                .door,
+            near_gate
+        );
+        // Negative control: rejecting again under Pass 2 keeps far_gate while policy matches.
+        assert!(r.reject(near_gate, &grid));
+        assert_eq!(
+            select(&mut r, &grid, &nav, from, goal, &pass2, None).unwrap()[0]
+                .door
+                .door,
+            far_gate
+        );
+    }
+}
+
+#[test]
+fn t10_direct_door_in_reach_and_trim_admit_porch_and_tall_gate_with_negative_controls() {
+    use fnv_nav::pathgrid::SubSpaceVolume;
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+
+    let mut phys = scene();
+    phys.reset(Loaded::Exterior);
+    phys.worldspace = 7;
+    if let Some(c) = phys.player.take() {
+        phys.world.remove_character(c);
+    }
+    let from_pos = [500., 500., 1.];
+    let mut body = phys.world.add_character(0, default(), from_pos);
+    body.grounded = true;
+    phys.player = Some(body);
+    phys.cells.insert(PhysCell::Exterior(0, 0), default());
+    assert!(phys
+        .world
+        .add_static_box(10, [500., 500., -10.], [400., 400., 10.]));
+
+    // Normal elevated exterior porch door (80u XY, +94u Z) and tall arched portcullis
+    // (72u XY, +314u Z) with an archway lintel blocking the eye-to-pivot ray.
+    let porch_id = 5101u32;
+    let porch_peer = 5102u32;
+    let porch_at = [580., 500., 95.];
+    let porch_dest = Place {
+        space: Interior(70),
+        pos: [0., 0., 0.],
+    };
+    assert!(phys
+        .world
+        .add_static_box(porch_id, [580., 500., 60.], [4., 32., 60.]));
+
+    let gate_id = 5201u32;
+    let gate_peer = 5202u32;
+    let gate_at = [500., 572., 315.];
+    let gate_dest = Place {
+        space: World(71),
+        pos: [0., 0., 0.],
+    };
+    assert!(phys
+        .world
+        .add_static_box(gate_id, [500., 572., 160.], [48., 6., 160.]));
+    assert!(phys
+        .world
+        .add_static_box(5299, [500., 540., 225.], [60., 12., 16.]));
+    phys.world.update_queries();
+
+    let from = Place {
+        space: World(7),
+        pos: from_pos,
+    };
+    let porch_edge = DoorEdge {
+        door: porch_id,
+        to_door: porch_peer,
+        arrival: porch_dest.pos,
+        arrival_heading: 0.,
+        to: 0,
+        door_at: Some(porch_at),
+    };
+    let gate_edge = DoorEdge {
+        door: gate_id,
+        to_door: gate_peer,
+        arrival: gate_dest.pos,
+        arrival_heading: 0.,
+        to: 0,
+        door_at: Some(gate_at),
+    };
+    let mut grid = PathGrids::default();
+    grid.connect(
+        Place {
+            space: World(7),
+            pos: porch_at,
+        },
+        porch_dest,
+        porch_edge,
+    );
+    grid.connect(
+        porch_dest,
+        Place {
+            space: World(7),
+            pos: [560., 500., 1.],
+        },
+        DoorEdge {
+            door: porch_peer,
+            to_door: porch_id,
+            arrival: [560., 500., 1.],
+            arrival_heading: 0.,
+            to: 0,
+            door_at: Some(porch_dest.pos),
+        },
+    );
+    grid.connect(
+        Place {
+            space: World(7),
+            pos: gate_at,
+        },
+        gate_dest,
+        gate_edge,
+    );
+    grid.connect(
+        gate_dest,
+        Place {
+            space: World(7),
+            pos: [500., 560., 2.],
+        },
+        DoorEdge {
+            door: gate_peer,
+            to_door: gate_id,
+            arrival: [500., 560., 2.],
+            arrival_heading: 0.,
+            to: 0,
+            door_at: Some(gate_dest.pos),
+        },
+    );
+    let mut nav = NavGraph::default();
+    let params = PathParams {
+        opens_doors: true,
+        ..default()
+    };
+
+    // Positive control 1: porch door directly in reach returns 1-point zero-walk leg,
+    // and trim_path_to_direct_door eliminates a detour back to a distant PGRD node.
+    let direct =
+        routing::direct_door_in_reach(&grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &params)
+            .expect("porch door in reach");
+    assert_eq!(direct.legs.len(), 1);
+    assert_eq!(direct.legs[0].points, vec![from_pos]);
+
+    let mut detour = fnv_nav::Path {
+        legs: vec![
+            fnv_nav::Leg {
+                space: World(7),
+                points: vec![from_pos, [300., 500., 1.], porch_at],
+                corridor: vec![],
+                door: Some(porch_edge),
+                door_stops: vec![],
+                hops: vec![],
+            },
+            fnv_nav::Leg {
+                space: porch_dest.space,
+                points: vec![porch_dest.pos],
+                corridor: vec![],
+                door: None,
+                door_stops: vec![],
+                hops: vec![],
+            },
+        ],
+        length: 480.,
+        expanded: 3,
+        start_snap: 0.,
+        goal_snap: 0.,
+    };
+    assert!(routing::trim_path_to_direct_door(
+        &grid, &nav, from, &mut phys, &mut detour, &params
+    ));
+    assert_eq!(detour.legs[0].points, vec![from_pos]);
+    assert_eq!(detour.legs[0].door, Some(porch_edge));
+    assert_eq!(detour.length, 0.0);
+
+    // Positive control 2: tall portcullis succeeds via chest-height first-hit despite
+    // the stone lintel blocking eye-to-pivot sightline.
+    assert!(!crate::steering::interaction_clear(
+        &mut phys,
+        from_pos,
+        gate_at,
+        Some(FormId(gate_id))
+    ));
+    assert!(routing::tall_door_first_hit(
+        &mut phys,
+        from_pos,
+        gate_at,
+        FormId(gate_id)
+    ));
+    let tall =
+        routing::direct_door_in_reach(&grid, &nav, from, &mut phys, gate_edge, gate_dest.space, &params)
+            .expect("tall exterior portcullis in reach");
+    assert_eq!(tall.legs[0].points, vec![from_pos]);
+
+    // Negative controls: locked without open_locked, refused, disabled, far, occluded,
+    // above TALL_EXTERIOR_DOOR_MAX_RISE, below floor, wrong storey, mid-air, swimming,
+    // interior space, and SBSP subspace barrier.
+    nav.door_locks.insert(
+        porch_id,
+        fnv_nav::graph::DoorLock {
+            level: 50,
+            key: None,
+        },
+    );
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &params
+    )
+    .is_none());
+    let unlocked_params = PathParams {
+        open_locked: true,
+        ..params.clone()
+    };
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &unlocked_params
+    )
+    .is_some());
+    nav.door_locks.clear();
+
+    let refused_params = PathParams {
+        refused_doors: vec![porch_id],
+        ..unlocked_params.clone()
+    };
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &refused_params
+    )
+    .is_none());
+
+    nav.disabled_doors.insert(porch_id);
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &params
+    )
+    .is_none());
+    nav.disabled_doors.clear();
+
+    assert!(routing::direct_door_in_reach(
+        &grid,
+        &nav,
+        Place {
+            pos: [360., 500., 1.],
+            ..from
+        },
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_none());
+
+    // Occluding chest-height wall in front of the tall gate rejects both helpers.
+    assert!(phys
+        .world
+        .add_static_box(5298, [500., 540., 60.], [60., 4., 60.]));
+    phys.world.update_queries();
+    assert!(!routing::tall_door_first_hit(
+        &mut phys,
+        from_pos,
+        gate_at,
+        FormId(gate_id)
+    ));
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, gate_edge, gate_dest.space, &params
+    )
+    .is_none());
+    assert!(phys.world.remove_ref(5298));
+    phys.world.update_queries();
+
+    let too_high = DoorEdge {
+        door_at: Some([500., 572., 565.]),
+        ..gate_edge
+    };
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, too_high, gate_dest.space, &params
+    )
+    .is_none());
+
+    let too_low = DoorEdge {
+        door_at: Some([580., 500., -60.]),
+        ..porch_edge
+    };
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, too_low, porch_dest.space, &params
+    )
+    .is_none());
+
+    let mut wrong_storey = PathGrids::default();
+    wrong_storey.connect(
+        Place {
+            space: World(7),
+            pos: porch_at,
+        },
+        porch_dest,
+        porch_edge,
+    );
+    wrong_storey.connect(
+        porch_dest,
+        Place {
+            space: World(7),
+            pos: [560., 500., 140.],
+        },
+        DoorEdge {
+            door: porch_peer,
+            to_door: porch_id,
+            arrival: [560., 500., 140.],
+            arrival_heading: 0.,
+            to: 0,
+            door_at: Some(porch_dest.pos),
+        },
+    );
+    assert!(routing::direct_door_in_reach(
+        &wrong_storey,
+        &nav,
+        from,
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_none());
+
+    assert!(routing::direct_door_in_reach(
+        &grid,
+        &nav,
+        Place {
+            pos: [500., 500., 50.],
+            ..from
+        },
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_none());
+
+    phys.player.as_mut().unwrap().swimming = true;
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &params
+    )
+    .is_none());
+    phys.player.as_mut().unwrap().swimming = false;
+
+    assert!(routing::direct_door_in_reach(
+        &grid,
+        &nav,
+        Place {
+            space: Interior(7),
+            pos: from_pos,
+        },
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_none());
+
+    // One-way tall door (no reciprocal landing in grid) must NOT promote via tall_sight,
+    // while a normal-height one-way porch door remains admitted via direct_sight.
+    let mut one_way = PathGrids::default();
+    one_way.connect(
+        Place {
+            space: World(7),
+            pos: gate_at,
+        },
+        gate_dest,
+        gate_edge,
+    );
+    one_way.connect(
+        Place {
+            space: World(7),
+            pos: porch_at,
+        },
+        porch_dest,
+        porch_edge,
+    );
+    assert!(routing::tall_door_first_hit(
+        &mut phys,
+        from_pos,
+        gate_at,
+        FormId(gate_id)
+    ));
+    assert!(routing::direct_door_in_reach(
+        &one_way,
+        &nav,
+        from,
+        &mut phys,
+        gate_edge,
+        gate_dest.space,
+        &params,
+    )
+    .is_none());
+    assert!(routing::direct_door_in_reach(
+        &one_way,
+        &nav,
+        from,
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_some());
+
+    // Non-finite reciprocal landing rejects even normal-height direct_sight, and a distant
+    // reciprocal landing (> 260u horizontal from the pivot) rejects tall_sight promotion.
+    let mut non_finite = PathGrids::default();
+    non_finite.connect(
+        Place {
+            space: World(7),
+            pos: porch_at,
+        },
+        porch_dest,
+        porch_edge,
+    );
+    non_finite.connect(
+        porch_dest,
+        Place {
+            space: World(7),
+            pos: [560., 500., f32::NAN],
+        },
+        DoorEdge {
+            door: porch_peer,
+            to_door: porch_id,
+            arrival: [560., 500., f32::NAN],
+            arrival_heading: 0.,
+            to: 0,
+            door_at: Some(porch_dest.pos),
+        },
+    );
+    assert!(routing::direct_door_in_reach(
+        &non_finite,
+        &nav,
+        from,
+        &mut phys,
+        porch_edge,
+        porch_dest.space,
+        &params,
+    )
+    .is_none());
+
+    let mut far_reciprocal = PathGrids::default();
+    far_reciprocal.connect(
+        Place {
+            space: World(7),
+            pos: gate_at,
+        },
+        gate_dest,
+        gate_edge,
+    );
+    far_reciprocal.connect(
+        gate_dest,
+        Place {
+            space: World(7),
+            pos: [500., 900., 2.],
+        },
+        DoorEdge {
+            door: gate_peer,
+            to_door: gate_id,
+            arrival: [500., 900., 2.],
+            arrival_heading: 0.,
+            to: 0,
+            door_at: Some(gate_dest.pos),
+        },
+    );
+    assert!(routing::direct_door_in_reach(
+        &far_reciprocal,
+        &nav,
+        from,
+        &mut phys,
+        gate_edge,
+        gate_dest.space,
+        &params,
+    )
+    .is_none());
+
+    grid.add_subspace(SubSpaceVolume::from_placement(
+        99,
+        World(7),
+        [500., 500., 0.],
+        [30., 30., 120.],
+        [0.; 3],
+        1.,
+    ));
+    assert!(routing::direct_door_in_reach(
+        &grid, &nav, from, &mut phys, porch_edge, porch_dest.space, &params
+    )
+    .is_none());
+}

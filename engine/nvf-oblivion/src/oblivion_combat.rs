@@ -2799,9 +2799,160 @@ pub enum PilotStrike {
     Approach,
 }
 
+/// Maximum seconds TES4 `live_hit` spends sidestepping a center-line blocker or
+/// re-approaching an out-of-reach target before failing closed without swinging.
+pub const LIVE_HIT_RECOVERY_SECS: f64 = 4.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiveHitApproach {
+    /// Same space and `pilot_strike` resolved an actionable melee lane (`Aim` or `Intercepted`).
+    InReach,
+    /// Continue walking (different space, or already tightened to minimum approach radius).
+    Walk,
+    /// Walk completed out of melee contact; rebuild walk with a tighter radius.
+    RetryCloser { next_radius: f32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LiveHitAim {
+    /// Hold the verified melee aim while waiting for settle or swing cooldown.
+    HoldAim { heading: f32, pitch: f32 },
+    /// Verified melee aim is clear and ready; arm `PilotMeleeIntent` and swing.
+    Swing { heading: f32, pitch: f32 },
+    /// Center-line bystander blocks the strike; sidestep without swinging.
+    Sidestep { right: f32, forward: f32 },
+    /// Target stepped out of melee contact; return to `Approach` with `walk_radius`.
+    Reapproach { walk_radius: f32 },
+    /// Persistent interception or out-of-reach exceeded `LIVE_HIT_RECOVERY_SECS`;
+    /// fail closed without ever falling through to an unguarded trigger press.
+    Failed(&'static str),
+}
+
 impl OblivionCombatState {
     pub fn melee_reach(&self) -> f32 {
         (110.0 * self.weapon_reach_mult).clamp(64.0, 190.0)
+    }
+
+    /// Whether the TES4 melee swing cooldown has elapsed so a new attack can start.
+    pub fn melee_attack_ready(&self) -> bool {
+        self.attack_cooldown_secs <= 0.0
+    }
+
+    /// Initial approach walk radius for TES4 melee `live_hit`; returns `fallback`
+    /// unchanged for FNV/FO3 and TES4 ranged weapons.
+    pub fn live_hit_approach_radius(&self, is_tes4: bool, fallback: f32) -> f32 {
+        if is_tes4 && self.active_weapon_kind().is_melee() {
+            (self.melee_reach() * 0.8).max(48.0)
+        } else {
+            fallback
+        }
+    }
+
+    /// Returns the `PilotMeleeIntent::current` guard for a TES4 melee `live_hit`
+    /// press or release frame; `None` for non-TES4 or ranged weapons.
+    pub fn live_hit_release_intent(&self, is_tes4: bool, target: FormId) -> Option<FormId> {
+        (is_tes4 && self.active_weapon_kind().is_melee()).then_some(target)
+    }
+
+    /// Port-owned TES4 melee approach decision for `Action::Hit` (`live_hit`).
+    /// Returns `None` outside TES4 melee so FNV/FO3 and TES4 ranged keep their
+    /// original path unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_hit_approach_step(
+        &self,
+        target: FormId,
+        same_space: bool,
+        walk_radius: f32,
+        eye: [f32; 3],
+        phys: &mut PhysState,
+        hitvols: Option<&HitVolumes>,
+        sim: &SimState,
+        script: &ScriptState,
+    ) -> Option<LiveHitApproach> {
+        if !sim.forms.is_tes4 || !self.active_weapon_kind().is_melee() {
+            return None;
+        }
+        if !same_space {
+            return Some(LiveHitApproach::Walk);
+        }
+        if !matches!(
+            self.pilot_strike(target, eye, phys, hitvols, sim, script),
+            PilotStrike::Approach
+        ) {
+            return Some(LiveHitApproach::InReach);
+        }
+        if walk_radius > 36.0 {
+            Some(LiveHitApproach::RetryCloser {
+                next_radius: crate::pilot::retry_melee_approach(walk_radius, self.melee_reach()),
+            })
+        } else {
+            Some(LiveHitApproach::Walk)
+        }
+    }
+
+    /// Port-owned TES4 melee aim/recovery decision for `Action::Hit` (`live_hit`).
+    /// Returns `None` outside TES4 melee. Never falls through from persistent
+    /// `Intercepted` or `Approach` into an unguarded trigger press.
+    #[allow(clippy::too_many_arguments)]
+    pub fn live_hit_aim_step(
+        &self,
+        target: FormId,
+        target_pos: [f32; 3],
+        eye: [f32; 3],
+        elapsed: f64,
+        aim_secs: f64,
+        combat_ready: bool,
+        phys: &mut PhysState,
+        hitvols: Option<&HitVolumes>,
+        sim: &SimState,
+        script: &ScriptState,
+    ) -> Option<LiveHitAim> {
+        if !sim.forms.is_tes4 || !self.active_weapon_kind().is_melee() {
+            return None;
+        }
+        let elapsed = if elapsed.is_finite() {
+            elapsed.max(0.0)
+        } else {
+            LIVE_HIT_RECOVERY_SECS
+        };
+        match self.pilot_strike(target, eye, phys, hitvols, sim, script) {
+            PilotStrike::Aim { heading, pitch, .. } => {
+                if elapsed >= aim_secs && combat_ready && self.melee_attack_ready() {
+                    Some(LiveHitAim::Swing { heading, pitch })
+                } else {
+                    Some(LiveHitAim::HoldAim { heading, pitch })
+                }
+            }
+            PilotStrike::Intercepted(blocker) => {
+                if elapsed < LIVE_HIT_RECOVERY_SECS {
+                    let bpos = phys
+                        .world
+                        .actor_volume(blocker.0)
+                        .map(|v| v.feet)
+                        .or_else(|| sim.world.peek(blocker).map(|s| s.pos))
+                        .or_else(|| sim.refs.get(blocker).map(|r| r.pos))
+                        .unwrap_or(eye);
+                    let (right, forward, _) =
+                        crate::pilot::avoid_blocker(eye, target_pos, bpos, elapsed, None, true);
+                    Some(LiveHitAim::Sidestep { right, forward })
+                } else {
+                    Some(LiveHitAim::Failed(
+                        "live hit melee target remained intercepted",
+                    ))
+                }
+            }
+            PilotStrike::Approach => {
+                if elapsed < LIVE_HIT_RECOVERY_SECS {
+                    Some(LiveHitAim::Reapproach {
+                        walk_radius: (self.melee_reach() * 0.8).max(48.0),
+                    })
+                } else {
+                    Some(LiveHitAim::Failed(
+                        "live hit melee target stayed out of reach",
+                    ))
+                }
+            }
+        }
     }
 
     /// Probe the same finite swing as release. The third-person shoulder
@@ -2847,9 +2998,11 @@ impl OblivionCombatState {
     }
 }
 
-/// Sweeps a 3-ray horizontal melee arc (center, -14°, +14°) via `PhysState::ray`
-/// plus a line-of-sight checked fallback cone against live actors to find the
-/// nearest struck actor without hitting through walls (`C2`, `P1-11`).
+/// Probes the direct center aim ray first, falling back to a 4-ray off-center
+/// melee assist fan (-14°/+14° yaw, -10°/+10° pitch) via `PhysState::ray` plus
+/// a line-of-sight checked fallback cone against live actors so a directly aimed
+/// target is never stolen by a closer side bystander while walls and center-line
+/// blockers still stop the swing (`C2`, `P1-11`).
 pub(crate) fn detect_melee_target(
     origin: [f32; 3],
     look_dir: [f32; 3],
@@ -2866,8 +3019,47 @@ pub(crate) fn detect_melee_target(
         let world_up = if look.z.abs() < 0.99 { Vec3::Z } else { Vec3::Y };
         let right = look.cross(world_up).normalize_or_zero();
         let up = right.cross(look).normalize_or_zero();
-        let fan_offsets: [(f32, f32); 5] = [
-            (0.0, 0.0),
+        let mut probe_ray = |ray_vec: Vec3| -> Option<(f32, FormId, [f32; 3])> {
+            if ray_vec.length_squared() <= 1e-6 {
+                return None;
+            }
+            let unit: [f32; 3] = ray_vec.into();
+            let mount_bonus = if mount.is_some() { (-ray_vec.z).max(0.0) * 45.0 } else { 0.0 };
+            let ray_reach = reach + mount_bonus;
+            let hit = melee_ray(
+                phys_st,
+                origin,
+                unit,
+                ray_reach,
+                crate::riding::attack_filter(mount),
+                game,
+            )?;
+            let form_id = match hit.owner {
+                Owner::Actor { form_id, .. } => form_id,
+                Owner::Character { id }
+                    if hitvols.is_none()
+                        && Some(id) != mount
+                        && !game.is_some_and(|g| g.is_dead(FormId(id))) =>
+                {
+                    id
+                }
+                _ => return None,
+            };
+            if form_id == FormId::PLAYER_REF.0
+                || !melee_contact_visible(phys_st, origin, look, form_id, Some(hit.point))
+            {
+                return None;
+            }
+            Some((hit.distance, FormId(form_id), hit.point))
+        };
+        // Prioritize the direct center aim ray so a live actor squarely under
+        // the crosshair is never stolen by an off-center assist ray grazing a
+        // closer side bystander; a genuine center-line blocker or wall is hit
+        // directly by this ray.
+        if let Some((_, fid, pt)) = probe_ray(look) {
+            return Some((fid, pt));
+        }
+        let fan_offsets: [(f32, f32); 4] = [
             (-0.24, 0.0),
             (0.24, 0.0),
             (0.0, -0.18),
@@ -2876,39 +3068,10 @@ pub(crate) fn detect_melee_target(
         let mut best: Option<(f32, FormId, [f32; 3])> = None;
         for (dyaw, dpitch) in fan_offsets {
             let ray_vec = (look + right * dyaw.tan() + up * dpitch.tan()).normalize_or_zero();
-            if ray_vec.length_squared() <= 1e-6 {
-                continue;
-            }
-            let unit: [f32; 3] = ray_vec.into();
-            let mount_bonus = if mount.is_some() { (-ray_vec.z).max(0.0) * 45.0 } else { 0.0 };
-            let ray_reach = reach + mount_bonus;
-            if let Some(hit) = melee_ray(
-                phys_st,
-                origin,
-                unit,
-                ray_reach,
-                crate::riding::attack_filter(mount),
-                game,
-            ) {
-                let hit_actor = match hit.owner {
-                    Owner::Actor { form_id, .. } => Some(form_id),
-                    Owner::Character { id }
-                        if hitvols.is_none()
-                            && Some(id) != mount
-                            && !game.is_some_and(|g| g.is_dead(FormId(id))) =>
-                    {
-                        Some(id)
-                    }
-                    _ => None,
-                };
-                if let Some(form_id) = hit_actor {
-                    if form_id != FormId::PLAYER_REF.0
-                        && best.is_none_or(|(d, _, _)| hit.distance < d)
-                        && melee_contact_visible(phys_st, origin, look, form_id, Some(hit.point))
-                    {
-                        best = Some((hit.distance, FormId(form_id), hit.point));
-                    }
-                }
+            if let Some(hit) =
+                probe_ray(ray_vec).filter(|&(dist, _, _)| best.is_none_or(|(d, _, _)| dist < d))
+            {
+                best = Some(hit);
             }
         }
         if let Some((_, fid, pt)) = best {

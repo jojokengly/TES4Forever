@@ -7046,7 +7046,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
                 a.points = None;
                 a.candidate = 0;
                 a.since = p.now;
-                a.window.reset();
+                a.window.reset_for_settle(p.now + AIM_SECS);
                 return None;
             }
             if p.now >= until || h.locks.movement || !h.nav.and_then(|nav| nav.pathgrids.as_ref())
@@ -7062,8 +7062,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
             return None;
         }
         // Do not consume a stale crosshair from before the change of stance.
-        if a.retried && a.candidate == 0 && p.now - a.since < AIM_SECS {
-            a.window.reset();
+        if a.window.settling(p.now) {
             if let Some(&point) = a.points.as_ref().and_then(|pts| pts.first()) {
                 (h.player.heading, h.player.pitch) = Crosshair::aim_at(h.control.crosshair.as_ref(), h.player.eye(), point);
                 if h.sim.forms.is_tes4 {
@@ -7178,9 +7177,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
     (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), h.player.eye(), point);
     if acquisition {
         h.player.pitch = h.player.pitch.clamp(-nvf_play::player::MAX_PITCH, nvf_play::player::MAX_PITCH);
-        let direction = if p.supervisor.is_active() {
-            nvf_oblivion::pilot::supervised::issue_direction(h.player.eye(), h.player.look_dir(), cross.as_ref())
-        } else { h.player.look_dir() };
+        let direction = nvf_play::activate::aim::expected_pick_dir(h.player, h.control);
         a.window.issue(p.picker_frame?, direction);
     }
     None
@@ -8093,8 +8090,34 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
             p.phase = phase;
             return out;
         }
-        if matches!(p.actions.get(p.i), Some(Action::Talk { .. })) {
-            return Ok(h.game(|g| runner::resolve(g, name).ok().filter(|&r| talk_is_with(g, r))).flatten());
+        if let Some(target_ref) = h.game(|g| runner::resolve(g, name).ok()).flatten() {
+            if matches!(p.actions.get(p.i), Some(Action::Talk { .. }))
+                && h.game(|g| talk_is_with(g, target_ref)) == Some(true)
+            {
+                return Ok(Some(target_ref));
+            }
+            if p.supervisor.rev2_enabled() && p.supervisor.is_active() {
+                if let Some(step) = p.actions.get(p.i) {
+                    use nvf_oblivion::pilot::assisted_interact::BystanderDismissAction;
+                    let assisted = &mut p.assisted_interact;
+                    let dismiss = h.game(|g| assisted.apply_bystander_dismissal(true, step, g, target_ref));
+                    match dismiss {
+                        Some(Ok(BystanderDismissAction::AdvanceLine)) => {
+                            let feet = h.feet();
+                            if let Phase::Walk(w) = &mut p.phase { w.seen = (p.now, feet); }
+                            hear(p, h);
+                            return Ok(None);
+                        }
+                        Some(Ok(BystanderDismissAction::EndTalk | BystanderDismissAction::PickChoice { .. })) => {
+                            let feet = h.feet();
+                            if let Phase::Walk(w) = &mut p.phase { w.seen = (p.now, feet); }
+                            return Ok(None);
+                        }
+                        Some(Err(reason)) => return Err(reason),
+                        Some(Ok(BystanderDismissAction::Refuse)) | None => {}
+                    }
+                }
+            }
         }
         return Ok(None);
     }
@@ -9369,18 +9392,22 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     p.talk_serial = rt.game.dialogue_serial;
                     p.part = 1;
                 }
-                if p.supervisor.rev2_enabled()
-                    && p.supervisor.is_active()
-                    && h.game(|g| {
-                        nvf_oblivion::pilot::assisted_interact::end_talk_yields_to_next_talk_choice(
-                            true,
-                            g,
-                            &p.actions[p.i + 1..],
-                        )
-                    }) == Some(true)
-                {
-                    info!("pilot: step {}: end_talk yields to offered choice", p.i);
-                    return Some(None);
+                if p.supervisor.rev2_enabled() && p.supervisor.is_active() {
+                    use nvf_oblivion::pilot::assisted_interact::ForcedEndTalkAction;
+                    let assisted = &mut p.assisted_interact;
+                    let tail = &p.actions[p.i + 1..];
+                    match h.game(|g| assisted.apply_forced_choice_end_talk(true, g, tail)) {
+                        Some(Ok(ForcedEndTalkAction::YieldToNextTalk)) => {
+                            info!("pilot: step {}: end_talk yields to offered choice", p.i);
+                            return Some(None);
+                        }
+                        Some(Ok(ForcedEndTalkAction::PickChoice { topic, info, .. })) => {
+                            info!("pilot: step {}: end_talk advances forced choice topic={topic} info={info}", p.i);
+                            return None;
+                        }
+                        Some(Err(reason)) => return Some(Some(reason)),
+                        Some(Ok(ForcedEndTalkAction::Refuse)) | None => {}
+                    }
                 }
                 match h.game(nvf_play::dialogue::end_talk)? {
                     Err(reason) => return Some(Some(reason)),
@@ -10743,7 +10770,10 @@ fn live_hit(
                 }
             }
         }
-        let walk = walk_to(place, Some(r), LIVE_HIT_REACH, p.now, h.feet());
+        let approach_reach = h.melee.as_ref().map_or(LIVE_HIT_REACH, |m| {
+            m.state.live_hit_approach_radius(h.sim.forms.is_tes4, LIVE_HIT_REACH)
+        });
+        let walk = walk_to(place, Some(r), approach_reach, p.now, h.feet());
         p.phase = Phase::LiveHit(LiveHit {
             target: r,
             stage: LiveHitStage::Approach,
@@ -10768,12 +10798,44 @@ fn live_hit(
             let feet = h.feet();
             let here_space = h.here().space;
             let away = hdist(feet, pos);
-            if target_space != Some(here_space) || away > LIVE_HIT_REACH {
-                if let Walked::No(why) = walk(p, &mut lh.walk, h) {
-                    return Some(Some(why));
+            let approach = h.melee.as_ref().and_then(|m| {
+                m.state.live_hit_approach_step(
+                    lh.target,
+                    target_space == Some(here_space),
+                    lh.walk.radius,
+                    h.player.eye(),
+                    h.phys,
+                    m.volumes,
+                    h.sim,
+                    h.script,
+                )
+            });
+            let in_reach = match approach {
+                Some(nvf_oblivion::oblivion_combat::LiveHitApproach::InReach) => true,
+                Some(_) => false,
+                None => target_space == Some(here_space) && away <= LIVE_HIT_REACH,
+            };
+            if !in_reach {
+                match walk(p, &mut lh.walk, h) {
+                    Walked::No(why) => return Some(Some(why)),
+                    Walked::Going => {
+                        p.phase = Phase::LiveHit(lh);
+                        return None;
+                    }
+                    Walked::There | Walked::Put => match approach {
+                        Some(nvf_oblivion::oblivion_combat::LiveHitApproach::RetryCloser { next_radius }) => {
+                            lh.walk = walk_to(Place { space: here_space, pos }, Some(lh.target), next_radius, p.now, feet);
+                            p.phase = Phase::LiveHit(lh);
+                            return None;
+                        }
+                        Some(nvf_oblivion::oblivion_combat::LiveHitApproach::Walk)
+                            if target_space == Some(here_space) =>
+                        {
+                            return Some(Some("live hit melee target stayed out of reach".into()));
+                        }
+                        _ => {}
+                    },
                 }
-                p.phase = Phase::LiveHit(lh);
-                return None;
             }
             h.intent.forward = 0.0;
             h.intent.right = 0.0;
@@ -10794,16 +10856,68 @@ fn live_hit(
                 return Some(Some(format!("{target_name} is not in the world")));
             };
             let eye = h.player.eye();
-            let aim_at = [pos[0], pos[1], pos[2] + 60.0];
-            let want_h = heading_of([aim_at[0] - eye[0], aim_at[1] - eye[1]]);
-            let d_xy = hdist(eye, aim_at).max(1.0);
-            let want_p = (aim_at[2] - eye[2]).atan2(d_xy);
-            h.player.heading = turn_towards(h.player.heading, want_h, TURN_RATE * h.dt);
-            h.player.pitch = turn_towards(h.player.pitch, want_p, TURN_RATE * h.dt);
-            let ready = h.combat.is_none_or(|c| c.player_attack_ready());
-            if p.now - settled_since < LIVE_HIT_AIM_SECS || !ready {
-                p.phase = Phase::LiveHit(lh);
-                return None;
+            let combat_ready = h.combat.is_none_or(|c| c.player_attack_ready());
+            let tes4_aim = h.melee.as_ref().and_then(|m| {
+                m.state.live_hit_aim_step(
+                    lh.target,
+                    pos,
+                    eye,
+                    p.now - settled_since,
+                    LIVE_HIT_AIM_SECS,
+                    combat_ready,
+                    h.phys,
+                    m.volumes,
+                    h.sim,
+                    h.script,
+                )
+            });
+            match tes4_aim {
+                Some(nvf_oblivion::oblivion_combat::LiveHitAim::Swing { heading, pitch }) => {
+                    (h.player.heading, h.player.pitch) = (heading, pitch);
+                    if let Some(view) = h.melee.as_mut() {
+                        view.input.current = view.state.live_hit_release_intent(h.sim.forms.is_tes4, lh.target);
+                    }
+                }
+                Some(nvf_oblivion::oblivion_combat::LiveHitAim::HoldAim { heading, pitch }) => {
+                    (h.player.heading, h.player.pitch) = (heading, pitch);
+                    p.phase = Phase::LiveHit(lh);
+                    return None;
+                }
+                Some(nvf_oblivion::oblivion_combat::LiveHitAim::Sidestep { right, forward }) => {
+                    h.intent.right = right;
+                    if forward > 0.0 {
+                        h.intent.forward = forward;
+                    }
+                    p.phase = Phase::LiveHit(lh);
+                    return None;
+                }
+                Some(nvf_oblivion::oblivion_combat::LiveHitAim::Reapproach { walk_radius }) => {
+                    lh.walk = walk_to(
+                        Place { space: h.here().space, pos },
+                        Some(lh.target),
+                        walk_radius,
+                        p.now,
+                        h.feet(),
+                    );
+                    lh.stage = LiveHitStage::Approach;
+                    p.phase = Phase::LiveHit(lh);
+                    return None;
+                }
+                Some(nvf_oblivion::oblivion_combat::LiveHitAim::Failed(why)) => {
+                    return Some(Some(why.into()));
+                }
+                None => {
+                    let aim_at = [pos[0], pos[1], pos[2] + 60.0];
+                    let want_h = heading_of([aim_at[0] - eye[0], aim_at[1] - eye[1]]);
+                    let d_xy = hdist(eye, aim_at).max(1.0);
+                    let want_p = (aim_at[2] - eye[2]).atan2(d_xy);
+                    h.player.heading = turn_towards(h.player.heading, want_h, TURN_RATE * h.dt);
+                    h.player.pitch = turn_towards(h.player.pitch, want_p, TURN_RATE * h.dt);
+                    if p.now - settled_since < LIVE_HIT_AIM_SECS || !combat_ready {
+                        p.phase = Phase::LiveHit(lh);
+                        return None;
+                    }
+                }
             }
             let (pre_player_hit_serial, pre_swing_health) = h
                 .game(|g| {
@@ -10832,6 +10946,9 @@ fn live_hit(
         } => {
             h.intent.forward = 0.0;
             h.intent.right = 0.0;
+            if let Some(view) = h.melee.as_mut() {
+                view.input.current = view.state.live_hit_release_intent(h.sim.forms.is_tes4, lh.target);
+            }
             h.control.trigger = false;
             lh.stage = LiveHitStage::AwaitingConfirmation {
                 swung_at: p.now,
@@ -12626,6 +12743,42 @@ fn drive(
         p.next(Some(format!("{op} requires active play outside menus")));
         return;
     }
+    if !p.done
+        && p.given_applied
+        && p.follow.is_none()
+        && !loading.active()
+        && !paused.0
+        && *state.get() == PlayState::Menu
+        && !scripts_menu
+        && oblivion
+        && p.supervisor.rev2_enabled()
+        && p.supervisor.is_active()
+    {
+        if let Some(choice) = script.rt.as_ref().and_then(|rt| {
+            nvf_oblivion::pilot::assisted_interact::unanticipated_arrest_choice(
+                true,
+                &rt.game,
+                &sim.world,
+                overlay.as_deref(),
+                p.actions.get(p.i..).unwrap_or_default(),
+            )
+        }) {
+            (intent.forward, intent.right, intent.jump, control.trigger) = (0.0, 0.0, false, false);
+            let stamp = (p.chains_done, p.i);
+            commands.queue(move |world: &mut World| {
+                if !world.resource::<Pilot>().accepts(stamp) {
+                    return;
+                }
+                if let Some(res) = nvf_oblivion::pilot::MenuProgress::resolve_unanticipated_arrest(world, choice) {
+                    match res {
+                        Ok(()) => info!("pilot: step {}: resolved unanticipated guard arrest via {choice:?}", stamp.1),
+                        Err(e) => warn!("pilot: step {}: unanticipated guard arrest failed: {e}", stamp.1),
+                    }
+                }
+            });
+            return;
+        }
+    }
     if p.done || loading.active() || !(matches!(*state.get(), PlayState::Playing | PlayState::Dialogue) || scripts_menu) || script.rt.is_none() {
         return;
     }
@@ -12694,6 +12847,15 @@ fn drive(
         p.finding("player_died", format!("the player died at step {} of chain {}: the {left} steps left of it are not played (a player loads a save here). {how}", p.i, p.chain));
         p.i = p.actions.len();
         (p.phase, p.part, p.step_from) = (Phase::Begin, 0, p.now);
+        if oblivion {
+            p.defend = None;
+            p.errand = None;
+            p.errands.clear();
+            p.menu_progress = Default::default();
+            h.control.trigger = false;
+            h.control.sneak = false;
+            (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
+        }
         return;
     }
     if !p.given_applied {
@@ -13167,7 +13329,12 @@ fn drive(
         }
     }
     // Something attacks the player or the actor it is with: fought first (module notes).
-    if *state.get() == PlayState::Playing && !matches!(p.phase, Phase::Fight(..) | Phase::Shoot(..) | Phase::LiveHit(..)) {
+    let halt_post_death = nvf_oblivion::pilot::assisted_interact::tes4_halt_post_death_activity(
+        oblivion,
+        h.game(|g| g.is_dead(FormId::PLAYER_REF)) == Some(true),
+        p.i >= p.actions.len(),
+    );
+    if !halt_post_death && *state.get() == PlayState::Playing && !matches!(p.phase, Phase::Fight(..) | Phase::Shoot(..) | Phase::LiveHit(..)) {
         // Not while the collar's errand is in hand or waiting: it comes first.
         let collar = p.errands.iter().chain(p.errand.as_ref().map(|e| &e.0)).any(|e| matches!(e, Errand::Silence(_) | Errand::Away(_)));
         if p.defend.is_none() && !collar && p.now >= p.threat_check
@@ -13264,7 +13431,7 @@ fn drive(
         }
     }
     // Errands (module notes): the one in hand, else the next, before the step goes on.
-    if *state.get() != PlayState::Dialogue && p.defend.is_none() {
+    if !halt_post_death && *state.get() != PlayState::Dialogue && p.defend.is_none() {
         if p.errand.is_none() {
             if let Some(next) = p.errands.pop_front() {
                 let feet = h.feet();
@@ -13564,7 +13731,11 @@ fn drive(
         return;
     }
     // The save after the chain is asked for once nothing holds the game, then waited for.
-    if p.campaign && !p.saved {
+    let dead_skip_save = nvf_oblivion::pilot::assisted_interact::tes4_skip_dead_campaign_save(
+        oblivion,
+        h.game(|g| g.is_dead(FormId::PLAYER_REF)) == Some(true),
+    );
+    if p.campaign && !p.saved && !dead_skip_save {
         if *state.get() != PlayState::Playing {
             leave_talk(p, &mut h, TalkExit::Leave);
             return;
