@@ -426,15 +426,23 @@ impl WorldIndex {
         world.is_some_and(|w| w.persistent_cell == Some(stored) && w.grid.get(&crate::cell_of(position[0], position[1])) == Some(&cell))
     }
 
-    /// Winning placement of reference `fid` with [`Self::bos`] applied to its base and,
-    /// where the rule names them, its position, rotation and scale.
+    /// Winning placement of reference `fid` with [`Self::bos`] applied to its base,
+    /// transform, and (for non-persistent references without an `XESP` enable parent)
+    /// `|disable` rules.
     pub fn placement(&self, lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<crate::placed::Placement> {
         let mut p = crate::placed::placement(lo, schema, fid)?;
         if let Some(s) = p.base.and_then(|base| self.swap(fid, base, p.position)) {
-            p.base = Some(s.base);
-            p.position = s.transform.position.unwrap_or(p.position);
-            p.rotation = s.transform.rotation.unwrap_or(p.rotation);
-            p.scale = s.transform.scale.unwrap_or(p.scale);
+            if s.disable {
+                let in_persistent_group = self.refs.get(&fid).is_some_and(|e| e.persistent);
+                if !in_persistent_group && (p.flags & crate::placed::ref_flags::PERSISTENT == 0) && p.enable_parent.is_none() {
+                    p.flags |= crate::placed::ref_flags::INITIALLY_DISABLED;
+                }
+            } else {
+                p.base = Some(s.base);
+                p.position = s.transform.position.unwrap_or(p.position);
+                p.rotation = s.transform.rotation.unwrap_or(p.rotation);
+                p.scale = s.transform.scale.unwrap_or(p.scale);
+            }
         }
         Some(p)
     }

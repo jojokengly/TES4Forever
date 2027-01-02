@@ -651,7 +651,19 @@ impl TreeGeometry {
         let bytes = data.read(&rec.model)?;
         // A broken file (an error or a panic) draws the billboard instead.
         let (spt, g, fronds, native_scale) = match nvf_assets::guard::guarded(|| {
-            let entries = fnv_spt::parse_entries(&bytes).map_err(|e| e.to_string())?;
+            let (entries, trailing_ext) = if tes4 {
+                fnv_spt::parse_entries_with_trailing_extensions(&bytes).map_err(|e| e.to_string())?
+            } else {
+                (fnv_spt::parse_entries(&bytes).map_err(|e| e.to_string())?, None)
+            };
+            if let Some(ext) = trailing_ext {
+                bevy::log::info!(
+                    "{}: ignoring unsupported trailing SpeedTree extension tag {} at offset {:#x}; building 3D tree from decoded core sections",
+                    rec.model,
+                    ext.tag,
+                    ext.offset
+                );
+            }
             let mut spt = fnv_spt::Tree::from_entries(&entries).map_err(|e| e.to_string())?;
             if tes4 {
                 spt.seed = variant_seed(spt.seed, &rec.seeds);

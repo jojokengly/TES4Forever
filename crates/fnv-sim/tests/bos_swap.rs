@@ -218,3 +218,51 @@ SynItemOrig|SynItemFormSwap
     assert_eq!(restored.item_count(FormId(REF_CONT_SWAPPED), FormId(ITEM_C)).unwrap(), 4);
     assert_eq!(restored.item_count(FormId(REF_CONT_SWAPPED), FormId(ITEM_B)).unwrap(), 2);
 }
+
+#[test]
+fn bos_disable_aligns_world_placement_ref_table_and_sim_world() {
+    let schema = schema();
+    const REF_PERSISTENT: u32 = 0x0000_3010;
+    const REF_PARENTED: u32 = 0x0000_3011;
+    let player_base = record(b"NPC_", 0, 0x0000_0007, &[sub(b"EDID", z("Player"))]);
+    let misc = record(b"MISC", 0, ITEM_A, &[sub(b"EDID", z("SynItemOrig")), sub(b"DATA", value_weight(5, 1.0))]);
+    let cell = record(b"CELL", 0, CELL_A, &[sub(b"EDID", z("SynBosCell")), sub(b"DATA", vec![1])]);
+    let xesp = sub(b"XESP", cat(&[&REF_PERSISTENT.to_le_bytes(), &[0u8, 0, 0, 0]]));
+    let ref_normal = refr(REF_ITEM_FORM_SWAP, ITEM_A, [10.0, 0.0, 0.0]);
+    let ref_persistent = record(
+        b"REFR",
+        fnv_world::placed::ref_flags::PERSISTENT,
+        REF_PERSISTENT,
+        &[sub(b"NAME", ITEM_A.to_le_bytes().to_vec()), sub(b"DATA", posrot([20.0, 0.0, 0.0], [0.0; 3]))],
+    );
+    let ref_parented = record(
+        b"REFR",
+        0,
+        REF_PARENTED,
+        &[sub(b"NAME", ITEM_A.to_le_bytes().to_vec()), sub(b"DATA", posrot([30.0, 0.0, 0.0], [0.0; 3])), xesp],
+    );
+    let label = CELL_A.to_le_bytes();
+    let children = group(label, 6, &group(label, 9, &cat(&[&ref_normal, &ref_persistent, &ref_parented])));
+    let cell_top = top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat())));
+    let bytes = cat(&[&tes4(&[]), &top(b"NPC_", &player_base), &top(b"MISC", &misc), &cell_top]);
+    let plugins = vec![Plugin::parse(&bytes, "SynMaster.esm".into()).expect("parse master")];
+    let lo = LoadOrder::new(&plugins).expect("load order");
+    let forms = FormStore::build(&lo, &schema);
+
+    let mut ix = WorldIndex::build(&lo, &schema);
+    ix.apply_bos(BosTable::load_from_sources(&lo, [("disable.ini", "[Transforms]\nSynItemOrig|disable\n")]));
+    let refs = RefTable::from_index(&lo, &schema, &ix);
+    let w = World::new(&forms, &refs, SimConfig { seed: 7, ..SimConfig::default() });
+
+    // Non-persistent unparented ref is disabled in placement, RefTable, and fnv_sim::World.
+    assert!(ix.placement(&lo, &schema, REF_ITEM_FORM_SWAP).unwrap().initially_disabled());
+    assert!(refs.get(FormId(REF_ITEM_FORM_SWAP)).unwrap().initially_disabled());
+    assert!(!w.is_enabled(FormId(REF_ITEM_FORM_SWAP)).unwrap());
+
+    // Persistent and XESP-parented refs stay enabled across all three layers.
+    for protected in [REF_PERSISTENT, REF_PARENTED] {
+        assert!(!ix.placement(&lo, &schema, protected).unwrap().initially_disabled());
+        assert!(!refs.get(FormId(protected)).unwrap().initially_disabled());
+        assert!(w.is_enabled(FormId(protected)).unwrap());
+    }
+}

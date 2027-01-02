@@ -2,10 +2,10 @@
 //! (`docs/spec-notes/base-object-swapper.md`).
 //!
 //! Discovers and compiles data-driven base-object swap rules (`[Forms]`, `[References]`,
-//! sections limited to one cell (`[Forms|CellEditorID]`), headerless files,
-//! `0xHEX~Plugin.esm` and `EditorID` specifiers, comma-separated swap target lists,
-//! `posA` / `rot` / `scale` transforms, and `chanceS` / `chanceR` rolls) against the active
-//! [`LoadOrder`].
+//! `[Transforms]` `|disable`, sections limited to one cell (`[Forms|CellEditorID]`),
+//! headerless files, `0xHEX~Plugin.esm` and `EditorID` specifiers, comma-separated swap
+//! target lists, `posA` / `rot` / `scale` transforms, and `chanceS` / `chanceR` rolls)
+//! against the active [`LoadOrder`].
 //!
 //! When no swap files exist or no valid rules are compiled, [`BosTable::is_empty`] is
 //! `true` and [`BosTable::resolve`] returns the original base FormID immediately without
@@ -53,15 +53,21 @@ pub struct Transform {
 pub struct Swap {
     pub base: u32,
     pub transform: Transform,
+    /// When `true`, marks the reference `INITIALLY_DISABLED` (only for non-persistent
+    /// references without an `XESP` enable parent) instead of swapping its base object.
+    pub disable: bool,
 }
 
-/// One compiled swap rule targeting either a specific reference (`[References]`) or a
-/// base form (`[Forms]`).
+/// One compiled swap rule targeting either a specific reference (`[References]`, or
+/// `[Transforms]` on a placed reference) or a base form (`[Forms]`, or `[Transforms]` on
+/// a base form).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SwapRule {
     /// Resolved replacement base FormIDs (one entry for a single target; multiple for
-    /// comma-separated variant lists).
+    /// comma-separated variant lists). Empty when [`Self::disable`] is `true`.
     pub targets: Vec<u32>,
+    /// When `true`, disables matching references instead of swapping their base object.
+    pub disable: bool,
     pub chance: Chance,
     pub transform: Transform,
     /// The cell a conditional section (`[Forms|CellEditorID]`) limits the rule to.
@@ -184,6 +190,7 @@ impl Default for BosTable {
 enum Section {
     Forms,
     References,
+    Transforms,
     Unsupported,
 }
 
@@ -276,6 +283,16 @@ impl<'a> FormResolver<'a> {
             Some(sig) if &sig == b"CELL" => Ok(fid),
             _ => Err(SkipReason::UnsupportedSection),
         }
+    }
+
+    /// Whether `fid` resolves to a placed reference (`REFR`/`ACHR`/`ACRE`) rather than a
+    /// base form. Used to dispatch `[Transforms]` rules to `by_ref` vs `by_form`.
+    fn is_placed_ref(&self, fid: u32) -> bool {
+        let def = self.lo.index.get(&fid).and_then(|d| d.last());
+        matches!(
+            def.map(|d| self.lo.records[d.plugin as usize][d.ordinal as usize].header.sig),
+            Some(sig) if matches!(&sig, b"REFR" | b"ACHR" | b"ACRE")
+        )
     }
 }
 
@@ -402,7 +419,7 @@ fn parse_transform(raw: &str) -> Result<(Transform, bool), SkipReason> {
 
 /// The last rule that fires. `in_cell` says whether the reference is in a cell; only rules
 /// of a conditional section ask.
-fn evaluate_rules(rules: &[SwapRule], ref_id: u32, random_seed: u64, in_cell: &impl Fn(u32) -> bool) -> Option<Swap> {
+fn evaluate_rules(rules: &[SwapRule], ref_id: u32, orig_base: u32, random_seed: u64, in_cell: &impl Fn(u32) -> bool) -> Option<Swap> {
     let mut chosen = None;
     for rule in rules {
         if rule.cell.is_some_and(|c| !in_cell(c)) {
@@ -430,7 +447,14 @@ fn evaluate_rules(rules: &[SwapRule], ref_id: u32, random_seed: u64, in_cell: &i
                 }
             }
         };
-        if !fires || rule.targets.is_empty() {
+        if !fires {
+            continue;
+        }
+        if rule.disable {
+            chosen = Some(Swap { base: orig_base, transform: rule.transform, disable: true });
+            continue;
+        }
+        if rule.targets.is_empty() {
             continue;
         }
         let target = if rule.targets.len() == 1 {
@@ -443,7 +467,7 @@ fn evaluate_rules(rules: &[SwapRule], ref_id: u32, random_seed: u64, in_cell: &i
             let idx = (splitmix64(key ^ salt) as usize) % rule.targets.len();
             rule.targets[idx]
         };
-        chosen = Some(Swap { base: target, transform: rule.transform });
+        chosen = Some(Swap { base: target, transform: rule.transform, disable: false });
     }
     chosen
 }
@@ -483,7 +507,7 @@ impl BosTable {
         if self.is_empty() {
             return None;
         }
-        let fired = |rules: Option<&Vec<SwapRule>>| evaluate_rules(rules?, ref_id, self.random_seed, &in_cell);
+        let fired = |rules: Option<&Vec<SwapRule>>| evaluate_rules(rules?, ref_id, orig_base, self.random_seed, &in_cell);
         fired(self.by_ref.get(&ref_id)).or_else(|| fired(self.by_form.get(&orig_base)))
     }
 
@@ -530,6 +554,8 @@ impl BosTable {
                         Section::Forms
                     } else if header.eq_ignore_ascii_case("References") {
                         Section::References
+                    } else if header.eq_ignore_ascii_case("Transforms") {
+                        Section::Transforms
                     } else {
                         Section::Unsupported
                     };
@@ -553,22 +579,71 @@ impl BosTable {
                     table.report.note(file, SkipReason::Malformed, at);
                     continue;
                 }
-                let (transform, unknown_transform) = match parse_transform(cols.get(2).unwrap_or(&"")) {
-                    Ok(t) => t,
-                    Err(why) => {
-                        table.report.note(file, why, at);
-                        continue;
+                let is_disable = cols[1].eq_ignore_ascii_case("disable");
+                if section == Section::Transforms && !is_disable {
+                    table.report.note(file, SkipReason::UnsupportedSection, at);
+                    continue;
+                }
+
+                let (transform, unknown_transform, chance) = if is_disable {
+                    match cols.len() {
+                        2 => (Transform::default(), false, Chance::Always),
+                        3 => {
+                            if let Ok(c) = parse_chance_traits(cols[2]) {
+                                (Transform::default(), false, c)
+                            } else if cols[2].split([',', ' ', '\t']).any(|tok| {
+                                tok.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("chances") || p.eq_ignore_ascii_case("chancer"))
+                            }) {
+                                table.report.note(file, SkipReason::Malformed, at);
+                                continue;
+                            } else {
+                                match parse_transform(cols[2]) {
+                                    Ok((t, u)) => (t, u, Chance::Always),
+                                    Err(why) => {
+                                        table.report.note(file, why, at);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        4 => {
+                            let (t, u) = match parse_transform(cols[2]) {
+                                Ok(v) => v,
+                                Err(why) => {
+                                    table.report.note(file, why, at);
+                                    continue;
+                                }
+                            };
+                            let c = match parse_chance_traits(cols[3]) {
+                                Ok(c) => c,
+                                Err(()) => {
+                                    table.report.note(file, SkipReason::Malformed, at);
+                                    continue;
+                                }
+                            };
+                            (t, u, c)
+                        }
+                        _ => unreachable!(),
                     }
-                };
-                let chance = match cols.get(3) {
-                    Some(&traits) => match parse_chance_traits(traits) {
-                        Ok(c) => c,
-                        Err(()) => {
-                            table.report.note(file, SkipReason::Malformed, at);
+                } else {
+                    let (t, u) = match parse_transform(cols.get(2).unwrap_or(&"")) {
+                        Ok(v) => v,
+                        Err(why) => {
+                            table.report.note(file, why, at);
                             continue;
                         }
-                    },
-                    None => Chance::Always,
+                    };
+                    let c = match cols.get(3) {
+                        Some(&traits) => match parse_chance_traits(traits) {
+                            Ok(c) => c,
+                            Err(()) => {
+                                table.report.note(file, SkipReason::Malformed, at);
+                                continue;
+                            }
+                        },
+                        None => Chance::Always,
+                    };
+                    (t, u, c)
                 };
 
                 let orig = match resolver.resolve(cols[0]) {
@@ -579,45 +654,52 @@ impl BosTable {
                     }
                 };
 
-                let mut targets = Vec::new();
-                let mut had_missing_plugin = false;
-                let mut had_unknown = false;
-                for spec in cols[1].split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    match resolver.resolve(spec) {
-                        Ok(fid) => targets.push(fid),
-                        Err(ResolveErr::MissingPlugin) => had_missing_plugin = true,
-                        Err(ResolveErr::UnknownForm) => had_unknown = true,
-                        Err(ResolveErr::Malformed) => {}
+                let targets = if is_disable {
+                    Vec::new()
+                } else {
+                    let mut targets = Vec::new();
+                    let mut had_missing_plugin = false;
+                    let mut had_unknown = false;
+                    for spec in cols[1].split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        match resolver.resolve(spec) {
+                            Ok(fid) => targets.push(fid),
+                            Err(ResolveErr::MissingPlugin) => had_missing_plugin = true,
+                            Err(ResolveErr::UnknownForm) => had_unknown = true,
+                            Err(ResolveErr::Malformed) => {}
+                        }
                     }
-                }
-                if targets.is_empty() {
-                    let why = if had_missing_plugin {
-                        SkipReason::MissingPlugin
-                    } else if had_unknown {
-                        SkipReason::UnknownForm
-                    } else {
-                        SkipReason::Malformed
-                    };
-                    table.report.note(file, why, at);
-                    continue;
-                }
+                    if targets.is_empty() {
+                        let why = if had_missing_plugin {
+                            SkipReason::MissingPlugin
+                        } else if had_unknown {
+                            SkipReason::UnknownForm
+                        } else {
+                            SkipReason::Malformed
+                        };
+                        table.report.note(file, why, at);
+                        continue;
+                    }
+                    targets
+                };
                 if unknown_transform {
                     table.report.note(file, SkipReason::UnknownTransform, at);
                 }
 
-                let bucket = match section {
-                    Section::Forms => {
-                        table.report.form_rules += 1;
-                        table.by_form.entry(orig).or_default()
-                    }
-                    Section::References => {
-                        table.report.reference_rules += 1;
-                        table.by_ref.entry(orig).or_default()
-                    }
+                let is_ref_rule = match section {
+                    Section::Forms => false,
+                    Section::References => true,
+                    Section::Transforms => resolver.is_placed_ref(orig),
                     Section::Unsupported => unreachable!(),
                 };
+                let bucket = if is_ref_rule {
+                    table.report.reference_rules += 1;
+                    table.by_ref.entry(orig).or_default()
+                } else {
+                    table.report.form_rules += 1;
+                    table.by_form.entry(orig).or_default()
+                };
                 let rule_index = bucket.len() as u32;
-                bucket.push(SwapRule { targets, chance, transform, cell, rule_index });
+                bucket.push(SwapRule { targets, disable: is_disable, chance, transform, cell, rule_index });
             }
         }
 
@@ -1075,5 +1157,219 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
             .filter(|&rid| session_a.resolve(rid, 0x0000_1003) != session_b.resolve(rid, 0x0000_1003))
             .count();
         assert!(r_diffs > 20, "expected distinct chanceR outcomes across sessions, got {r_diffs} diffs");
+    }
+
+    fn rec_with_flags(sig: &[u8; 4], flags: u32, fid: u32, subs: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> = subs.iter().flat_map(|s| s.iter().copied()).collect();
+        let mut out = Vec::with_capacity(24 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn xesp(parent_fid: u32, flags: u8) -> Vec<u8> {
+        let mut data = Vec::with_capacity(8);
+        data.extend_from_slice(&parent_fid.to_le_bytes());
+        data.push(flags);
+        data.extend_from_slice(&[0, 0, 0]);
+        sub(b"XESP", &data)
+    }
+
+    fn build_disable_fixture() -> Vec<Plugin> {
+        const LIGHT_BASE: u32 = 0x0001_0042;
+        const BARREL_ORIG: u32 = 0x0000_1001;
+        const BARREL_SWAP: u32 = 0x0000_1002;
+        const CAVE_CELL: u32 = 0x0000_0200;
+        const OTHER_CELL: u32 = 0x0000_0201;
+
+        let light = rec(b"LIGH", LIGHT_BASE, &[sub(b"EDID", &z("CaveAmbLight"))]);
+        let stats = [
+            stat(BARREL_ORIG, "OrigBarrel", "clutter\\orig_barrel.nif"),
+            stat(BARREL_SWAP, "SwapBarrel", "clutter\\swap_barrel.nif"),
+        ]
+        .concat();
+
+        let cave_cell = rec(b"CELL", CAVE_CELL, &[sub(b"EDID", &z("CaveCell")), sub(b"DATA", &[1])]);
+        let ref_normal = refr(0x0000_3001, LIGHT_BASE, None);
+        let ref_persistent = rec_with_flags(
+            b"REFR",
+            crate::placed::ref_flags::PERSISTENT,
+            0x0000_3002,
+            &[sub(b"NAME", &LIGHT_BASE.to_le_bytes()), sub(b"DATA", &[0u8; 24])],
+        );
+        let ref_with_xesp = rec_with_flags(
+            b"REFR",
+            0,
+            0x0000_3003,
+            &[
+                sub(b"NAME", &LIGHT_BASE.to_le_bytes()),
+                sub(b"DATA", &[0u8; 24]),
+                xesp(0x0000_3002, 0),
+            ],
+        );
+        let ref_barrel = refr(0x0000_3004, BARREL_ORIG, None);
+        let ref_persistent_group = refr(0x0000_3006, LIGHT_BASE, None);
+        let cave_refs = [ref_normal, ref_persistent, ref_with_xesp, ref_barrel].concat();
+        let cave_children = grup(
+            CAVE_CELL.to_le_bytes(),
+            6,
+            &[grup(CAVE_CELL.to_le_bytes(), 8, &ref_persistent_group), grup(CAVE_CELL.to_le_bytes(), 9, &cave_refs)].concat(),
+        );
+
+        let other_cell = rec(b"CELL", OTHER_CELL, &[sub(b"EDID", &z("OtherCell")), sub(b"DATA", &[1])]);
+        let ref_other = refr(0x0000_3005, LIGHT_BASE, None);
+        let other_children = grup(OTHER_CELL.to_le_bytes(), 6, &grup(OTHER_CELL.to_le_bytes(), 9, &ref_other));
+
+        let cells = grup(
+            *b"CELL",
+            0,
+            &grup(
+                0i32.to_le_bytes(),
+                2,
+                &grup(0i32.to_le_bytes(), 3, &[cave_cell, cave_children, other_cell, other_children].concat()),
+            ),
+        );
+        let bytes = [tes4(&[]), grup(*b"LIGH", 0, &light), grup(*b"STAT", 0, &stats), cells].concat();
+        vec![Plugin::parse(&bytes, "CustomMaster.esm".into()).unwrap()]
+    }
+
+    #[test]
+    fn disable_rules_work_across_headerless_forms_references_and_transforms() {
+        let plugins = build_disable_fixture();
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+
+        // 1. Headerless [Forms] with 0xHEX~Plugin.esm|disable.
+        let bos_headerless = BosTable::load_from_sources(&lo, [("01_lights.ini", "0x00010042~CustomMaster.esm|disable\n")]);
+        assert_eq!(bos_headerless.report().form_rules, 1);
+        assert_eq!(bos_headerless.report().skipped_unknown_form, 0);
+        assert_eq!(bos_headerless.report().total_skipped(), 0);
+        assert_eq!(bos_headerless.resolve(0x0000_3001, 0x0001_0042), 0x0001_0042);
+
+        let mut ix = crate::WorldIndex::build(&lo, &schema);
+        ix.apply_bos(bos_headerless);
+        let p_normal = ix.placement(&lo, &schema, 0x0000_3001).unwrap();
+        assert!(p_normal.initially_disabled(), "non-persistent ref without XESP must be disabled");
+        assert_eq!(p_normal.base, Some(0x0001_0042));
+        // Negative controls: PERSISTENT flag, persistent-children group, and XESP enable_parent refs must NOT be disabled.
+        let p_persistent = ix.placement(&lo, &schema, 0x0000_3002).unwrap();
+        assert!(!p_persistent.initially_disabled(), "PERSISTENT ref must not be disabled by |disable");
+        let p_persistent_group = ix.placement(&lo, &schema, 0x0000_3006).unwrap();
+        assert!(!p_persistent_group.initially_disabled(), "persistent-group ref must not be disabled by |disable");
+        let p_xesp = ix.placement(&lo, &schema, 0x0000_3003).unwrap();
+        assert_eq!(p_xesp.enable_parent, Some((0x0000_3002, false)));
+        assert!(!p_xesp.initially_disabled(), "ref with XESP enable_parent must not be disabled by |disable");
+        // Unconditional rule also disables matching non-persistent ref in OtherCell.
+        assert!(ix.placement(&lo, &schema, 0x0000_3005).unwrap().initially_disabled());
+
+        // 2. Explicit [Forms] with bare EditorID (case-insensitive |DISABLE) + normal swap.
+        let bos_forms = BosTable::load_from_sources(
+            &lo,
+            [("02_forms.ini", "[Forms]\nCaveAmbLight|DISABLE\nOrigBarrel|SwapBarrel\n")],
+        );
+        assert_eq!(bos_forms.report().form_rules, 2);
+        assert_eq!(bos_forms.report().total_skipped(), 0);
+        ix.apply_bos(bos_forms);
+        assert!(ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
+        assert!(!ix.placement(&lo, &schema, 0x0000_3002).unwrap().initially_disabled());
+        assert!(!ix.placement(&lo, &schema, 0x0000_3003).unwrap().initially_disabled());
+        let p_barrel = ix.placement(&lo, &schema, 0x0000_3004).unwrap();
+        assert_eq!(p_barrel.base, Some(0x0000_1002), "normal base-swap must remain unchanged");
+        assert!(!p_barrel.initially_disabled());
+
+        // 3. Explicit [References] with |disable targets only that placed reference.
+        let bos_refs = BosTable::load_from_sources(&lo, [("03_refs.ini", "[References]\n0x00003004~CustomMaster.esm|disable\n")]);
+        assert_eq!(bos_refs.report().reference_rules, 1);
+        assert_eq!(bos_refs.report().form_rules, 0);
+        assert_eq!(bos_refs.report().total_skipped(), 0);
+        ix.apply_bos(bos_refs);
+        assert!(!ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
+        assert!(ix.placement(&lo, &schema, 0x0000_3004).unwrap().initially_disabled());
+
+        // 4. [Transforms] dispatches base forms to by_form and placed refs to by_ref.
+        let bos_transforms = BosTable::load_from_sources(
+            &lo,
+            [(
+                "04_transforms.ini",
+                "[Transforms]\n0x00010042~CustomMaster.esm|disable\n0x00003004~CustomMaster.esm|disable\n",
+            )],
+        );
+        assert_eq!(bos_transforms.report().form_rules, 1);
+        assert_eq!(bos_transforms.report().reference_rules, 1);
+        assert_eq!(bos_transforms.report().total_skipped(), 0);
+        ix.apply_bos(bos_transforms);
+        assert!(ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
+        assert!(!ix.placement(&lo, &schema, 0x0000_3002).unwrap().initially_disabled());
+        assert!(!ix.placement(&lo, &schema, 0x0000_3003).unwrap().initially_disabled());
+        assert!(ix.placement(&lo, &schema, 0x0000_3004).unwrap().initially_disabled());
+    }
+
+    #[test]
+    fn disable_rules_respect_cell_scope_chance_and_missing_forms() {
+        let plugins = build_disable_fixture();
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+        let mut ix = crate::WorldIndex::build(&lo, &schema);
+
+        // Cell-scoped [Forms|OtherCell] and [Transforms|OtherCell] do not affect CaveCell.
+        for ini in [
+            "[Forms|OtherCell]\nCaveAmbLight|disable\n",
+            "[Transforms|OtherCell]\n0x00010042~CustomMaster.esm|disable\n",
+        ] {
+            let bos = BosTable::load_from_sources(&lo, [("scoped.ini", ini)]);
+            assert_eq!(bos.report().form_rules, 1);
+            assert_eq!(bos.report().total_skipped(), 0);
+            ix.apply_bos(bos);
+            assert!(!ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled(), "CaveCell ref must not be disabled");
+            assert!(ix.placement(&lo, &schema, 0x0000_3005).unwrap().initially_disabled(), "OtherCell ref must be disabled");
+        }
+
+        // chanceS(0) does NOT disable; chanceS(100) DOES disable (both 3-col and 4-col forms).
+        for ini in [
+            "[Transforms]\nCaveAmbLight|disable|chanceS(0)\n",
+            "[Transforms]\nCaveAmbLight|disable|NONE|chanceS(0)\n",
+        ] {
+            let bos = BosTable::load_from_sources(&lo, [("c0.ini", ini)]);
+            assert_eq!(bos.report().form_rules, 1);
+            assert_eq!(bos.report().total_skipped(), 0);
+            ix.apply_bos(bos);
+            assert!(!ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
+        }
+        for ini in [
+            "[Transforms]\nCaveAmbLight|disable|chanceS(100)\n",
+            "[Transforms]\nCaveAmbLight|disable|NONE|chanceS(100)\n",
+        ] {
+            let bos = BosTable::load_from_sources(&lo, [("c100.ini", ini)]);
+            assert_eq!(bos.report().form_rules, 1);
+            assert_eq!(bos.report().total_skipped(), 0);
+            ix.apply_bos(bos);
+            assert!(ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
+        }
+
+        // Missing plugin, unknown orig form, malformed chance, and non-disable [Transforms] lines.
+        let bos_err = BosTable::load_from_sources(
+            &lo,
+            [(
+                "errors.ini",
+                "\
+[Transforms]
+0x00010042~NoSuchPlugin.esm|disable
+NoSuchLight|disable
+CaveAmbLight|disable|chanceS(bad)
+0x00003004~CustomMaster.esm|posA(1,2,3)
+",
+            )],
+        );
+        let r = bos_err.report();
+        assert_eq!(r.total_rules(), 0);
+        assert_eq!(r.skipped_missing_plugin, 1);
+        assert_eq!(r.skipped_unknown_form, 1);
+        assert_eq!(r.skipped_malformed, 1);
+        assert_eq!(r.skipped_unsupported_section, 1);
     }
 }

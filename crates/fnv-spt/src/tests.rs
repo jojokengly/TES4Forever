@@ -95,6 +95,133 @@ fn rejects_unknown_tags_and_truncation() {
 }
 
 #[test]
+fn trailing_extension_tolerance_positive_and_strict_parity() {
+    let base = sample();
+    let expected_offset = base.len();
+    let mut tailed = base.clone();
+    tailed.extend(25_000u32.to_le_bytes());
+    tailed.extend([0x01, 0x02, 0x03, 0x04, 0xDE, 0xAD, 0xBE, 0xEF, 0x42]);
+
+    // Strict APIs remain fail-closed on tag 25000.
+    assert_eq!(
+        parse_entries(&tailed),
+        Err(SptError::UnknownTag { tag: 25_000, offset: expected_offset })
+    );
+    assert_eq!(
+        Tree::parse(&tailed),
+        Err(SptError::UnknownTag { tag: 25_000, offset: expected_offset })
+    );
+
+    // Tolerant API reports None on an untailed file.
+    let (base_entries, base_ext) = parse_entries_with_trailing_extensions(&base).unwrap();
+    assert_eq!(base_ext, None);
+    let base_tree = Tree::parse(&base).unwrap();
+
+    // Tolerant API stops cleanly at tag 25000 and preserves exact entries, Tree, and 3D geometry.
+    let (tailed_entries, tailed_ext) = parse_entries_with_trailing_extensions(&tailed).unwrap();
+    assert_eq!(tailed_ext, Some(TrailingExtension { tag: 25_000, offset: expected_offset }));
+    assert_eq!(tailed_entries, base_entries);
+
+    let (tailed_tree, tree_ext) = Tree::parse_with_trailing_extensions(&tailed).unwrap();
+    assert_eq!(tree_ext, Some(TrailingExtension { tag: 25_000, offset: expected_offset }));
+    assert_eq!(tailed_tree, base_tree);
+
+    let (base_wood, base_fronds) = generate::generate_tes4_with_fronds(&base_tree);
+    let (wood, fronds) = generate::generate_tes4_with_fronds(&tailed_tree);
+    assert_eq!((&wood, &fronds), (&base_wood, &base_fronds));
+    assert!(!wood.positions.is_empty());
+    assert!(!wood.indices.is_empty());
+    assert!(!wood.leaves.is_empty());
+    assert!(wood.positions.iter().flatten().all(|v| v.is_finite()));
+    assert!(wood.normals.iter().flatten().all(|v| v.is_finite()));
+    assert!(wood.uvs.iter().flatten().all(|v| v.is_finite()));
+    assert!(wood.leaves.iter().all(|l| {
+        l.position.iter().all(|v| v.is_finite())
+            && l.normal.iter().all(|v| v.is_finite())
+            && l.size.iter().all(|v| v.is_finite())
+            && l.pivot.iter().all(|v| v.is_finite())
+            && l.wind_weight.is_finite()
+    }));
+    assert!(fronds.positions.iter().flatten().all(|v| v.is_finite()));
+    assert!(fronds.normals.iter().flatten().all(|v| v.is_finite()));
+}
+
+#[test]
+fn trailing_extension_tolerance_rejects_negative_controls() {
+    // Unknown non-section tags and float garbage at the tail must still fail closed.
+    for bad_tag in [99u32, 22_001, 25_001, 1.0f32.to_bits()] {
+        let mut data = sample();
+        let offset = data.len();
+        data.extend(bad_tag.to_le_bytes());
+        assert_eq!(
+            parse_entries_with_trailing_extensions(&data),
+            Err(SptError::UnknownTag { tag: bad_tag, offset }),
+            "expected fail-closed for tail tag {bad_tag}"
+        );
+    }
+
+    // Tag 25000 before the UV section closes (10001) must fail closed.
+    let mut pre_uv = File::default();
+    pre_uv
+        .str(1000, "__IdvSpt_02_")
+        .level([0.1, 0.1], 0.01, [-90.0, -90.0], 30.0)
+        .tag(1007)
+        .str(4003, "C:\\x\\\\Leaf.dds")
+        .tag(1008);
+    let pre_uv_offset = pre_uv.0.len();
+    pre_uv.tag(25_000);
+    assert_eq!(
+        parse_entries_with_trailing_extensions(&pre_uv.0),
+        Err(SptError::UnknownTag { tag: 25_000, offset: pre_uv_offset })
+    );
+
+    // Tag 25000 inside an unclosed post-UV block (18000..18001) must fail closed.
+    let mut in_18000 = sample();
+    in_18000.extend(18_000u32.to_le_bytes());
+    let in_18000_offset = in_18000.len();
+    in_18000.extend(25_000u32.to_le_bytes());
+    in_18000.extend(18_001u32.to_le_bytes());
+    assert_eq!(
+        parse_entries_with_trailing_extensions(&in_18000),
+        Err(SptError::UnknownTag { tag: 25_000, offset: in_18000_offset })
+    );
+
+    // Tag 25000 inside an unclosed branch level block (1016..1017) must fail closed.
+    let mut in_level = sample();
+    in_level.extend(1016u32.to_le_bytes());
+    let in_level_offset = in_level.len();
+    in_level.extend(25_000u32.to_le_bytes());
+    in_level.extend(1017u32.to_le_bytes());
+    assert_eq!(
+        parse_entries_with_trailing_extensions(&in_level),
+        Err(SptError::UnknownTag { tag: 25_000, offset: in_level_offset })
+    );
+
+    // Mismatched closing tag (1016 closed by 10001) or stray unmatched 10001 must fail closed.
+    let mut mismatched = File::default();
+    mismatched
+        .str(1000, "__IdvSpt_02_")
+        .level([0.1, 0.1], 0.01, [-90.0, -90.0], 30.0)
+        .tag(1016)
+        .tag(10001);
+    let mismatched_offset = mismatched.0.len();
+    mismatched.tag(25_000);
+    assert_eq!(
+        parse_entries_with_trailing_extensions(&mismatched.0),
+        Err(SptError::UnknownTag { tag: 25_000, offset: mismatched_offset })
+    );
+
+    let mut stray_end = sample();
+    stray_end.extend(10001u32.to_le_bytes());
+    let stray_offset = stray_end.len();
+    stray_end.extend(25_000u32.to_le_bytes());
+    assert_eq!(
+        parse_entries_with_trailing_extensions(&stray_end),
+        Err(SptError::UnknownTag { tag: 25_000, offset: stray_offset })
+    );
+}
+
+#[test]
 fn parses_oblivion_tags_10003_and_20002() {
     let mut f = File::default();
     f.tag(10003);

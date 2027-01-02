@@ -138,17 +138,85 @@ fn kind(tag: u32) -> Option<Kind> {
     })
 }
 
-/// Every entry of a file, in order. Fails on a tag outside the table or a payload that
-/// runs past the end.
-pub fn parse_entries(data: &[u8]) -> Result<Vec<Entry>, SptError> {
+/// An unsupported trailing section tag ignored by [`parse_entries_with_trailing_extensions`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrailingExtension {
+    pub tag: u32,
+    pub offset: usize,
+}
+
+fn is_plausible_trailing_extension_tag(tag: u32) -> bool {
+    (23_000..=99_999).contains(&tag) && tag.is_multiple_of(1_000)
+}
+
+fn block_end_for_begin(tag: u32) -> Option<u32> {
+    Some(match tag {
+        1016 => 1017,
+        1007 => 1008,
+        8000 => 8001,
+        9000 => 9001,
+        10000 => 10001,
+        11000 => 11001,
+        12000 => 12001,
+        13000 => 13001,
+        14000 => 14001,
+        15000 => 15001,
+        16000 => 16001,
+        18000 => 18001,
+        19000 => 19001,
+        20000 => 20001,
+        _ => return None,
+    })
+}
+
+fn is_block_end_tag(tag: u32) -> bool {
+    matches!(
+        tag,
+        1017 | 1008
+            | 8001
+            | 9001
+            | 10001
+            | 11001
+            | 12001
+            | 13001
+            | 14001
+            | 15001
+            | 16001
+            | 18001
+            | 19001
+            | 20001
+    )
+}
+
+fn parse_entries_inner(
+    data: &[u8],
+    allow_trailing_extensions: bool,
+) -> Result<(Vec<Entry>, Option<TrailingExtension>), SptError> {
     let mut out = Vec::new();
     let mut o = 0;
+    let mut saw_magic = false;
+    let mut closed_levels: usize = 0;
+    let mut saw_uv_end = false;
+    let mut open_blocks: Vec<u32> = Vec::new();
+    let mut unbalanced_blocks = false;
     let u32_at = |o: usize| data.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
     while o < data.len() {
         let offset = o;
         let tag = u32_at(o).ok_or(SptError::Truncated { tag: 0, offset })?;
         o += 4;
-        let k = kind(tag).ok_or(SptError::UnknownTag { tag, offset })?;
+        let Some(k) = kind(tag) else {
+            if allow_trailing_extensions
+                && is_plausible_trailing_extension_tag(tag)
+                && saw_magic
+                && closed_levels >= 1
+                && saw_uv_end
+                && open_blocks.is_empty()
+                && !unbalanced_blocks
+            {
+                return Ok((out, Some(TrailingExtension { tag, offset })));
+            }
+            return Err(SptError::UnknownTag { tag, offset });
+        };
         let short = SptError::Truncated { tag, offset };
         let take = |o: usize, n: usize| data.get(o..o + n).ok_or(short.clone());
         let payload = match k {
@@ -182,9 +250,45 @@ pub fn parse_entries(data: &[u8]) -> Result<Vec<Entry>, SptError> {
                 Payload::UvList(f.as_chunks::<8>().0.to_vec())
             }
         };
+        if out.is_empty() && tag == 1000 && payload.str() == Some("__IdvSpt_02_") {
+            saw_magic = true;
+        }
+        if let Some(expected_end) = block_end_for_begin(tag) {
+            open_blocks.push(expected_end);
+        } else if is_block_end_tag(tag) {
+            if open_blocks.last() == Some(&tag) {
+                open_blocks.pop();
+                if tag == 1017 {
+                    closed_levels = closed_levels.saturating_add(1);
+                } else if tag == 10001 {
+                    saw_uv_end = true;
+                }
+            } else {
+                unbalanced_blocks = true;
+            }
+        }
         out.push(Entry { tag, offset, payload });
     }
-    Ok(out)
+    Ok((out, None))
+}
+
+/// Every entry of a file, in order. Fails on a tag outside the table or a payload that
+/// runs past the end.
+pub fn parse_entries(data: &[u8]) -> Result<Vec<Entry>, SptError> {
+    parse_entries_inner(data, false).map(|(entries, _)| entries)
+}
+
+/// Parses a SpeedTree `.spt` entry stream like [`parse_entries`], but stops cleanly
+/// when an unsupported trailing section tag (`23000..=99999`, multiple of `1000`)
+/// appears after the magic header, at least one closed branch level (`1017`), and a
+/// closed UV section (`10001`) with zero open blocks.
+///
+/// Any unknown tag appearing mid-block, before core sections close, or outside the
+/// trailing section range still fails closed with [`SptError::UnknownTag`].
+pub fn parse_entries_with_trailing_extensions(
+    data: &[u8],
+) -> Result<(Vec<Entry>, Option<TrailingExtension>), SptError> {
+    parse_entries_inner(data, true)
 }
 
 /// Per-level segment packing and root flare parameters (tags `16002..=16012`).
@@ -478,6 +582,13 @@ impl Default for Tree {
 impl Tree {
     pub fn parse(data: &[u8]) -> Result<Tree, SptError> {
         Tree::from_entries(&parse_entries(data)?)
+    }
+
+    pub fn parse_with_trailing_extensions(
+        data: &[u8],
+    ) -> Result<(Tree, Option<TrailingExtension>), SptError> {
+        let (entries, trailing) = parse_entries_with_trailing_extensions(data)?;
+        Ok((Tree::from_entries(&entries)?, trailing))
     }
 
     pub fn from_entries(entries: &[Entry]) -> Result<Tree, SptError> {

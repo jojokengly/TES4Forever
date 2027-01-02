@@ -153,6 +153,18 @@ fn is_oblivion_data(data_dir: &Path) -> bool {
     !has_ci("FalloutNV.esm") && has_ci("Oblivion.esm")
 }
 
+/// Whether `plugins` represents a classic Oblivion load order (`Oblivion.esm` active and
+/// `FalloutNV.esm` absent, matching `fnv_install::GameKind` so TTW/hybrid installs stay FNV),
+/// which enables classic Oblivion BSA prefix matching.
+pub fn plugins_use_oblivion_bsa_prefix(plugins: &[&str]) -> bool {
+    let has = |target: &str| {
+        plugins
+            .iter()
+            .any(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).eq_ignore_ascii_case(target))
+    };
+    !has("FalloutNV.esm") && has("Oblivion.esm")
+}
+
 /// Default base archive list for Oblivion or Fallout: New Vegas (lowest precedence first).
 pub const fn default_archive_list_for(oblivion: bool) -> &'static [&'static str] {
     if oblivion { &OBLIVION_DEFAULT_ARCHIVE_LIST } else { &DEFAULT_ARCHIVE_LIST }
@@ -563,12 +575,13 @@ impl Vfs {
         if let Some(n) = find("Update.bsa") {
             push(n.clone(), n);
         }
+        let oblivion_prefix = plugins_use_oblivion_bsa_prefix(plugins);
         let stems = plugin_stems(plugins);
         for stem in &stems {
             let mut own: Vec<(u64, &(String, String))> = owned
                 .iter()
-                .filter(|(n, _)| archive_owner(&stems, n) == Some(stem.as_str()))
-                .filter_map(|e| plugin_archive_piece(stem, &e.0).map(|k| (k, e)))
+                .filter(|(n, _)| archive_owner(&stems, n, oblivion_prefix) == Some(stem.as_str()))
+                .filter_map(|e| plugin_archive_piece_for(stem, &e.0, oblivion_prefix).map(|k| (k, e)))
                 .collect();
             // Unnumbered archives by name, then the numbered pieces in number order.
             own.sort_by_key(|(k, (n, _))| (*k, n.to_ascii_lowercase()));
@@ -1633,9 +1646,13 @@ fn plugin_stems(plugins: &[&str]) -> Vec<String> {
 /// A plugin owns `<stem>.bsa`, space-suffixed archives `<stem> *.bsa` (including
 /// `<stem> - *.bsa` and modlist suites such as `NS A Content T 00.bsa`, #3756), and the
 /// numbered pieces a packer splits a big archive into, `<stem>N.bsa` / `<stem>N *.bsa`
-/// (#2521; docs/design/mod-folders.md). The piece's number (0 for an unnumbered archive)
-/// when `name` is `stem`'s. `stem` is lowercase, as [`plugin_stems`] gives it.
-fn plugin_archive_piece(stem: &str, name: &str) -> Option<u64> {
+/// (#2521; docs/design/mod-folders.md). When `oblivion_prefix` is true (classic Oblivion
+/// load orders), any `<stem><suffix>.bsa` whose suffix after `stem` does not start with
+/// `'.'` (e.g. `<stem>_*.bsa`, `<stem>-*.bsa`, `<stem>Textures.bsa`) is also claimed as an
+/// unnumbered piece (`0`), while `<stem>.esp.bsa` stays excluded. The piece's number (`0`
+/// for an unnumbered archive) when `name` is `stem`'s. `stem` is lowercase, as
+/// [`plugin_stems`] gives it.
+fn plugin_archive_piece_for(stem: &str, name: &str, oblivion_prefix: bool) -> Option<u64> {
     if stem.is_empty() {
         return None;
     }
@@ -1643,13 +1660,28 @@ fn plugin_archive_piece(stem: &str, name: &str) -> Option<u64> {
     let rest = l.strip_prefix(stem)?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let (num, tail) = rest.split_at(digits);
-    (tail == ".bsa" || (tail.starts_with(' ') && tail.ends_with(".bsa"))).then(|| num.parse().unwrap_or(0))
+    if tail == ".bsa" || (tail.starts_with(' ') && tail.ends_with(".bsa")) {
+        return Some(num.parse().unwrap_or(0));
+    }
+    if oblivion_prefix && rest.ends_with(".bsa") && !rest.starts_with('.') {
+        return Some(0);
+    }
+    None
+}
+
+/// Strict FNV/base plugin-archive piece matcher (`oblivion_prefix = false`).
+fn plugin_archive_piece(stem: &str, name: &str) -> Option<u64> {
+    plugin_archive_piece_for(stem, name, false)
 }
 
 /// The plugin that owns archive `name`: of the stems that claim it, the longest, so
 /// `Foo - Bar.bsa` is `Foo - Bar.esp`'s, not `Foo.esp`'s (#996).
-fn archive_owner<'a>(stems: &'a [String], name: &str) -> Option<&'a str> {
-    stems.iter().filter(|s| plugin_archive_piece(s, name).is_some()).max_by_key(|s| s.len()).map(String::as_str)
+fn archive_owner<'a>(stems: &'a [String], name: &str, oblivion_prefix: bool) -> Option<&'a str> {
+    stems
+        .iter()
+        .filter(|s| plugin_archive_piece_for(s, name, oblivion_prefix).is_some())
+        .max_by_key(|s| s.len())
+        .map(String::as_str)
 }
 
 fn bsa_scan_roots(layers: &[PathBuf]) -> Vec<PathBuf> {
@@ -2147,6 +2179,131 @@ mod tests {
         // Without NS.esp loaded, none of the NS* archives are auto-mounted.
         let order = Vfs::archive_order(&data, &[], &["Middle.esp"]);
         assert_eq!(order, ["Middle.bsa"]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn oblivion_prefix_matching_mounts_mod_bsas_with_longest_stem_and_excludes_dot_suffix() {
+        assert!(plugins_use_oblivion_bsa_prefix(&["Oblivion.esm", "MyMod.esp"]));
+        assert!(plugins_use_oblivion_bsa_prefix(&["OBLIVION.ESM"]));
+        assert!(!plugins_use_oblivion_bsa_prefix(&["FalloutNV.esm", "Oblivion.esm"]));
+        assert!(!plugins_use_oblivion_bsa_prefix(&["FalloutNV.esm", "MyMod.esp"]));
+        assert!(!plugins_use_oblivion_bsa_prefix(&[]));
+
+        let dir = std::env::temp_dir().join(format!("nvf-vfs-obl-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in [
+            "Oblivion - Meshes.bsa",
+            "Oblivion_Retex.bsa",
+            "MyMod.bsa",
+            "MyMod - Textures.bsa",
+            "MyMod_Textures.bsa",
+            "MyMod-Meshes.bsa",
+            "MyModAssets.bsa",
+            "MyMod1.bsa",
+            "MyMod2.bsa",
+            "MyMod_Patch.bsa",
+            "MyMod_Patch_Tex.bsa",
+            "MyMod.esp.bsa",
+            "Stray.bsa",
+        ] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let order = Vfs::archive_order(&dir, &OBLIVION_DEFAULT_ARCHIVE_LIST, &["Oblivion.esm", "MyMod.esp", "MyMod_Patch.esp"]);
+        assert_eq!(
+            order,
+            [
+                "Oblivion - Meshes.bsa",
+                "Oblivion_Retex.bsa",
+                "MyMod - Textures.bsa",
+                "MyMod-Meshes.bsa",
+                "MyMod.bsa",
+                "MyMod_Textures.bsa",
+                "MyModAssets.bsa",
+                "MyMod1.bsa",
+                "MyMod2.bsa",
+                "MyMod_Patch.bsa",
+                "MyMod_Patch_Tex.bsa",
+            ]
+        );
+        // `is_game_archive` keeps strict FNV rules and never treats prefix-matched mod BSAs as base game archives.
+        assert!(!is_game_archive("DeadMoneyFixes.bsa"));
+        assert!(!is_game_archive_for("Oblivion_Retex.bsa", true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn hybrid_ttw_and_fnv_load_orders_keep_strict_fnv_bsa_matching() {
+        let dir = std::env::temp_dir().join(format!("nvf-vfs-obl-neg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in [
+            "NS.bsa",
+            "NS - Textures.bsa",
+            "NS_Other.bsa",
+            "NS-Other.bsa",
+            "NSExtra.bsa",
+            "MyMod.bsa",
+            "MyMod - Textures.bsa",
+            "MyMod_Textures.bsa",
+            "MyMod-Meshes.bsa",
+            "MyModAssets.bsa",
+            "MyMod1.bsa",
+            "MyMod2.bsa",
+        ] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        // Hybrid / TTW negative control: FalloutNV.esm present keeps FNV matching.
+        let ttw = Vfs::archive_order(&dir, &[], &["FalloutNV.esm", "Oblivion.esm", "NS.esp"]);
+        assert_eq!(ttw, ["NS - Textures.bsa", "NS.bsa"]);
+        // Pure FNV negative control: underscore, hyphen, and bare-suffix archives stay unmounted.
+        let fnv = Vfs::archive_order(&dir, &[], &["FalloutNV.esm", "MyMod.esp"]);
+        assert_eq!(fnv, ["MyMod - Textures.bsa", "MyMod.bsa", "MyMod1.bsa", "MyMod2.bsa"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn oblivion_prefix_matching_works_across_layered_mod_roots() {
+        let base = std::env::temp_dir().join(format!("nvf-vfs-obl-layered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (data, mod_a, mod_b) = (base.join("Data"), base.join("mods").join("ModA"), base.join("mods").join("ModB"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&mod_a).unwrap();
+        std::fs::create_dir_all(&mod_b).unwrap();
+        std::fs::write(data.join("Oblivion - Meshes.bsa"), b"").unwrap();
+        for n in ["MyMod.bsa", "MyMod_Textures.bsa", "MyMod-Meshes.bsa", "MyMod.esp.bsa"] {
+            std::fs::write(mod_a.join(n), b"").unwrap();
+        }
+        for n in ["MyMod_Textures.bsa", "MyModAssets.bsa", "MyMod_Patch_Tex.bsa", "Stray.bsa"] {
+            std::fs::write(mod_b.join(n), b"").unwrap();
+        }
+        let roots = [mod_a.clone(), mod_b.clone()];
+        let layered = Vfs::archive_files_layered(
+            &data,
+            &roots,
+            &OBLIVION_DEFAULT_ARCHIVE_LIST,
+            &["Oblivion.esm", "MyMod.esp", "MyMod_Patch.esp"],
+        );
+        let names: Vec<&str> = layered.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Oblivion - Meshes.bsa",
+                "MyMod-Meshes.bsa",
+                "MyMod.bsa",
+                "MyMod_Textures.bsa",
+                "MyModAssets.bsa",
+                "MyMod_Patch_Tex.bsa",
+            ]
+        );
+        // Higher layer (mod_b) wins for MyMod_Textures.bsa; mod_a provides MyMod-Meshes.bsa and MyMod.bsa.
+        assert_eq!(layered[0].1, data.join("Oblivion - Meshes.bsa"));
+        assert_eq!(layered[1].1, mod_a.join("MyMod-Meshes.bsa"));
+        assert_eq!(layered[2].1, mod_a.join("MyMod.bsa"));
+        assert_eq!(layered[3].1, mod_b.join("MyMod_Textures.bsa"));
+        assert_eq!(layered[4].1, mod_b.join("MyModAssets.bsa"));
+        assert_eq!(layered[5].1, mod_b.join("MyMod_Patch_Tex.bsa"));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
