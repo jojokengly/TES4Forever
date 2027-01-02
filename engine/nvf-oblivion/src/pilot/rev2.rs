@@ -284,6 +284,7 @@ pub fn footing(
         not_on,
         false,
         TERRAIN_RANGE,
+        false,
         &mut Rejections::default(),
     )
 }
@@ -291,6 +292,7 @@ pub fn footing(
 const TERRAIN_RANGE: f32 = 256.;
 const NON_DOOR_REF_MAX_DZ: f32 = 128.;
 
+#[allow(clippy::too_many_arguments)]
 fn probe_footing(
     phys: &mut PhysState,
     at: [f32; 3],
@@ -298,6 +300,7 @@ fn probe_footing(
     not_on: Option<u32>,
     terrain: bool,
     max_dz: f32,
+    allow_submerged_safe: bool,
     rejected: &mut Rejections,
 ) -> Option<[f32; 3]> {
     let body = phys.player.as_ref()?.params;
@@ -321,10 +324,11 @@ fn probe_footing(
         return None;
     }
     if !phys.water_safe(feet, feet)
-        || phys
-            .world
-            .water_surface_for(feet)
-            .is_some_and(|level| level - feet[2] >= body.swim_depth)
+        || (!allow_submerged_safe
+            && phys
+                .world
+                .water_surface_for(feet)
+                .is_some_and(|level| level - feet[2] >= body.swim_depth))
     {
         rejected.water += 1;
         return None;
@@ -483,12 +487,40 @@ fn interior_subspace_connected(
             && grid.is_locally_reachable(from, to, 4096))
 }
 
+/// Resolves a dead TES4 actor's resting ragdoll center in the current space.
+/// Returns `None` for non-TES4 games, living actors, cross-space targets,
+/// non-finite coordinates, or unready physics cells.
+pub fn resolved_dead_ragdoll_pos(
+    is_oblivion: bool,
+    is_dead: bool,
+    same_space: bool,
+    phys: &PhysState,
+    id: FormId,
+) -> Option<[f32; 3]> {
+    if !is_oblivion || !is_dead || !same_space {
+        return None;
+    }
+    phys.world
+        .ragdoll_center(id.0)
+        .filter(|c| c.iter().all(|v| v.is_finite()) && phys.ready_at(*c))
+}
+
 impl Objective<'_> {
     pub fn resolve(
         &self,
         game: &fnv_game::Game<'_>,
         phys: &PhysState,
         cfg: &AssistanceConfig,
+    ) -> Result<Boundary, &'static str> {
+        self.resolve_for(game, phys, cfg, false)
+    }
+
+    pub(crate) fn resolve_for(
+        &self,
+        game: &fnv_game::Game<'_>,
+        phys: &PhysState,
+        cfg: &AssistanceConfig,
+        for_aim: bool,
     ) -> Result<Boundary, &'static str> {
         if game.furniture_use(FormId::PLAYER_REF).is_some()
             || game.menu.is_some()
@@ -523,9 +555,26 @@ impl Objective<'_> {
             return Err("unresolved door refusal");
         }
         let goal = match id {
-            Some(id) => point_space(game, id).ok_or("missing live target")?,
+            Some(id) => {
+                let mut p = point_space(game, id).ok_or("missing live target")?;
+                if let Some(rag) = resolved_dead_ragdoll_pos(
+                    game.is_oblivion(),
+                    game.is_dead(id),
+                    p.space == here.space,
+                    phys,
+                    id,
+                ) {
+                    p.pos = rag;
+                }
+                p
+            }
             None => self.goal,
         };
+        // A stance retry during `Phase::Aim` must never silently swap the target
+        // to an exit load door when the target actor has already left this space.
+        if for_aim && here.space != goal.space {
+            return Err("target left current space");
+        }
         let leg = self
             .follower
             .and_then(|f| f.path.legs.get(f.leg).map(|l| (l, f)))
@@ -710,17 +759,20 @@ pub fn recoverable_wait_exhausted(error: &super::RouteFailure) -> bool {
 }
 
 /// Returns the winning plugin's reciprocal `XTEL` standing landing on this
-/// side of an exterior load door when its pivot sits above floor height
-/// (e.g. tall arched city/fortress gates up to `TALL_EXTERIOR_DOOR_MAX_RISE`),
+/// side of a load door when its pivot sits above floor height:
+/// - exterior load doors up to `TALL_EXTERIOR_DOOR_MAX_RISE` (`560u`) and `260u` horizontal;
+/// - interior load doors up to `2 * body_height` and `128u` horizontal, strictly on the
+///   player's `near_side` of the doorway (never crossing to the far side of an interior door),
 /// without bypassing live collision, subspace, or sightline checks [design].
 fn reciprocal_door_landing(
     world: &fnv_sim::World<'_>,
     id: FormId,
-    space: Space,
+    here: Place,
     door_pos: [f32; 3],
     stair_step: f32,
+    body_height: f32,
 ) -> Option<[f32; 3]> {
-    if !matches!(space, Space::World(_)) || !world.present(id) {
+    if !world.present(id) {
         return None;
     }
     let r = world.placed.get(id)?;
@@ -732,7 +784,7 @@ fn reciprocal_door_landing(
         .placed
         .world_of(cell)
         .map_or(Space::Interior(cell.0), |w| Space::World(w.0));
-    if placed_space != space
+    if placed_space != here.space
         || world
             .peek(id)
             .is_some_and(|live| live.cell != r.cell || live.pos != r.pos)
@@ -758,10 +810,11 @@ fn reciprocal_door_landing(
     }
     let rise = door_pos[2] - at[2];
     let horiz = (door_pos[0] - at[0]).hypot(door_pos[1] - at[1]);
-    (rise > stair_step
-        && rise <= super::routing::TALL_EXTERIOR_DOOR_MAX_RISE
-        && horiz <= 260.0)
-        .then_some(at)
+    let (max_rise, max_horiz, side_ok) = match here.space {
+        Space::World(_) => (super::routing::TALL_EXTERIOR_DOOR_MAX_RISE, 260.0, true),
+        Space::Interior(_) => (2.0 * body_height, 128.0, near_side(here.pos, door_pos, at)),
+    };
+    (side_ok && rise > stair_step && rise <= max_rise && horiz <= max_horiz).then_some(at)
 }
 
 impl MovementSupervisor {
@@ -843,6 +896,26 @@ impl MovementSupervisor {
         grid: Option<&fnv_nav::PathGrids>,
         triggers: &nvf_play::script_trigger::Triggers,
         world: Option<&fnv_sim::World<'_>>,
+    ) -> Decision {
+        self.destination_with_actors(
+            step, leg, why, cause, here, goal, phys, grid, triggers, world, &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn destination_with_actors(
+        &mut self,
+        step: usize,
+        leg: usize,
+        why: Reason,
+        cause: &str,
+        here: Place,
+        goal: Boundary,
+        phys: &mut PhysState,
+        grid: Option<&fnv_nav::PathGrids>,
+        triggers: &nvf_play::script_trigger::Triggers,
+        world: Option<&fnv_sim::World<'_>>,
+        live_actors: &[[f32; 3]],
     ) -> Decision {
         let cfg = *self.config();
         let Some(state) = self.rev2.as_mut() else {
@@ -979,7 +1052,9 @@ impl MovementSupervisor {
             } else if why == Reason::Aim {
                 &[76., 96., 120., 56.]
             } else {
-                &[40., 72., 96., 140.]
+                // Stay outside `body.radius * 2` (44u) so unspawned actor targets
+                // never trip `live_landing`'s logical occupancy guard on ring 0.
+                &[56., 72., 96., 140.]
             };
             let delta = (Vec3::from(here.pos) - Vec3::from(center))
                 .truncate()
@@ -1008,7 +1083,9 @@ impl MovementSupervisor {
             let reciprocal_landing = (!boundary.trigger && why != Reason::Aim && boundary.door)
                 .then(|| boundary.target.zip(world))
                 .flatten()
-                .and_then(|(id, w)| reciprocal_door_landing(w, id, here.space, center, stair_step));
+                .and_then(|(id, w)| {
+                    reciprocal_door_landing(w, id, here, center, stair_step, body.height)
+                });
             let ring_support_z = reciprocal_landing.map_or(support_z, |pos| pos[2]);
             rejected.hints += usize::from(hint.is_some() || reciprocal_landing.is_some());
             let rings = radii.iter().flat_map(|&radius| {
@@ -1038,17 +1115,32 @@ impl MovementSupervisor {
                     reciprocal_landing.map(|pos| {
                         let raw = Vec3::from(pos);
                         let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
-                        (raw, dir, pos[2], &[0., 24., -24.][..], true, TERRAIN_RANGE)
+                        (
+                            raw,
+                            dir,
+                            pos[2],
+                            &[0., 24., -24.][..],
+                            matches!(here.space, Space::World(_)),
+                            TERRAIN_RANGE,
+                        )
                     })
                 });
-            let exterior_load_door = matches!(here.space, Space::World(_))
-                && boundary.door
+            let is_load_door = boundary.door
                 && world.is_some_and(|w| {
                     boundary
                         .target
                         .and_then(|id| w.placed.get(id))
                         .is_some_and(|r| r.teleport.is_some())
                 });
+            let exterior_load_door = matches!(here.space, Space::World(_)) && is_load_door;
+            let submerged_load_door = is_load_door
+                && !boundary.trigger
+                && !is_tail
+                && phys.water_safe(center, center)
+                && phys
+                    .world
+                    .water_surface_for(center)
+                    .is_some_and(|level| level - center[2] >= body.swim_depth);
             let enforce_near_side = boundary.trigger || (boundary.door && !exterior_load_door);
             for (raw, dir, support_z, lifts, terrain, probe_max_dz) in
                 seed.into_iter().chain(rings)
@@ -1067,10 +1159,18 @@ impl MovementSupervisor {
                         boundary.target.map(|id| id.0),
                         terrain,
                         probe_max_dz,
+                        submerged_load_door,
                         &mut rejected,
                     ) else {
                         continue;
                     };
+                    if live_actors.iter().any(|&actor| {
+                        let d = Vec3::from(actor) - Vec3::from(feet);
+                        d.truncate().length() < body.radius * 2. && d.z.abs() < body.height
+                    }) {
+                        rejected.occupied += 1;
+                        continue;
+                    }
                     let landed = Place { pos: feet, ..here };
                     if grid.is_some_and(|g| {
                         (matches!(here.space, Space::Interior(_))
@@ -1107,12 +1207,16 @@ impl MovementSupervisor {
                         }
                     }
                     let body = nvf_play::player::safe::params(phys);
+                    let feet_submerged = submerged_load_door
+                        && phys
+                            .world
+                            .water_surface_for(feet)
+                            .is_some_and(|level| level - feet[2] >= body.swim_depth);
                     let stride_ok = |phys: &mut PhysState, step: Vec2| {
                         let end = (Vec3::from(feet) + (step * 8.).extend(0.)).to_array();
-                        phys.ready_near(end, body.radius)
-                            && phys.water_safe(feet, end)
-                            && super::safe_walk(phys, feet, end)
-                            && !triggers.volumes().any(|s| {
+                        if !phys.ready_near(end, body.radius)
+                            || !phys.water_safe(feet, end)
+                            || triggers.volumes().any(|s| {
                                 super::swept_trigger_intersects(
                                     s,
                                     feet,
@@ -1121,6 +1225,27 @@ impl MovementSupervisor {
                                     body.height,
                                 )
                             })
+                        {
+                            return false;
+                        }
+                        if super::safe_walk(phys, feet, end) {
+                            return true;
+                        }
+                        if feet_submerged
+                            && phys
+                                .world
+                                .water_surface_for(end)
+                                .is_some_and(|level| level - end[2] >= body.swim_depth)
+                        {
+                            let mut filter = super::player_filter(phys);
+                            filter.no_dynamic = false;
+                            return phys
+                                .world
+                                .queries_no_hitvol()
+                                .sweep_capsule(feet, end, body.radius, body.height, &filter)
+                                .is_none();
+                        }
+                        false
                     };
                     let forward_end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
                     let forward_trigger_hit = triggers.volumes().any(|s| {
@@ -1159,21 +1284,24 @@ impl MovementSupervisor {
                         && !direct_clear
                         && !tall_door_clear
                         && !(why == Reason::Aim
-                            && !boundary.door
                             && boundary.target.is_some_and(|id| {
                                 let eye = (Vec3::from(feet)
                                     + Vec3::Z * nvf_play::player::EYE_HEIGHT)
                                     .to_array();
                                 // Keep intervening actors and solids in the query. Only a real
                                 // first hit can nominate this stance for the ordinary picker.
-                                crate::navmesh::visible_interaction_surface(
-                                    phys,
-                                    id,
-                                    eye,
-                                    center,
-                                    180.,
-                                    fnv_phys::Filter::default(),
-                                )
+                                if boundary.door {
+                                    super::has_surface(phys, id, eye, None)
+                                } else {
+                                    crate::navmesh::visible_interaction_surface(
+                                        phys,
+                                        id,
+                                        eye,
+                                        center,
+                                        180.,
+                                        fnv_phys::Filter::default(),
+                                    )
+                                }
                             }))
                     {
                         rejected.sight += 1;
@@ -1326,6 +1454,27 @@ impl MovementSupervisor {
 
 /// Collision can stream ahead of script and actor updates. Do not infer an
 /// empty destination from a yet-unpublished trigger or actor volume.
+/// Classifies whether `id` is a live, present, living actor using the same
+/// runtime rule as `SimState::is_actor` (placed `ACHR`/`ACRE`, materialized
+/// TES4 `REFR -> LVLC`, or dynamically created `0xFF...` actor via live
+/// `world.peek(id)` base signature) without requiring a static `placed` entry.
+fn is_live_actor(game: &fnv_game::Game<'_>, id: FormId) -> bool {
+    if id == FormId::PLAYER_REF || !game.world.present(id) || game.is_dead(id) {
+        return false;
+    }
+    let placed = game.world.placed.get(id);
+    let created = id
+        .is_dynamic()
+        .then(|| game.world.peek(id).and_then(|s| game.world.forms.sig(s.base)))
+        .flatten();
+    nvf_play::sim::actor_ref(placed.map(|p| p.sig), created)
+        || placed
+            .and_then(|p| nvf_play::sim::SimState::materialized_lvlc_actor(&game.world, p))
+            .is_some()
+}
+
+/// Collision can stream ahead of script and actor updates. Do not infer an
+/// empty destination from a yet-unpublished trigger or actor volume.
 pub fn live_landing(
     rt: &nvf_play::script::Runtime,
     phys: &PhysState,
@@ -1342,6 +1491,12 @@ pub fn live_landing(
             .ok_or("missing destination cell")?,
     };
     let body = nvf_play::player::safe::params(phys);
+    for pos in collect_live_actors(game, at.space, &[at.pos], proposal.boundary.target) {
+        let delta = Vec3::from(pos) - Vec3::from(at.pos);
+        if delta.truncate().length() < body.radius * 2. && delta.z.abs() < body.height {
+            return Err("occupied actor stance".into());
+        }
+    }
     for &id in refs.by_cell.get(&cell).into_iter().flatten() {
         if id == FormId::PLAYER_REF || !game.world.present(id) {
             continue;
@@ -1352,13 +1507,6 @@ pub fn live_landing(
         let Some(pos) = point_space(game, id).filter(|p| p.space == at.space) else {
             continue;
         };
-        let delta = Vec3::from(pos.pos) - Vec3::from(at.pos);
-        if matches!(&reference.sig, b"ACHR" | b"ACRE")
-            && delta.truncate().length() < body.radius * 2.
-            && delta.z.abs() < body.height
-        {
-            return Err("occupied actor stance".into());
-        }
         if Some(id) != proposal.boundary.target
             && game.world.forms.sig(reference.base) == Some(*b"DOOR")
             && reference.teleport.is_none()
@@ -1381,6 +1529,85 @@ pub fn live_landing(
         }
     }
     Ok(())
+}
+
+/// Shared runtime actor collector used identically by `plan_live` ring search
+/// and `live_landing`. Merges static `placed.by_cell` with runtime moved-in and
+/// dynamically created (`0xFF...`) references from `world.changed_in_cell`,
+/// deduplicates IDs, and excludes moved-out, disabled, deleted, and dead actors.
+fn collect_live_actors(
+    game: &fnv_game::Game<'_>,
+    space: Space,
+    anchors: &[[f32; 3]],
+    target: Option<FormId>,
+) -> Vec<[f32; 3]> {
+    let refs = game.world.placed;
+    let mut cells = Vec::new();
+    let mut push_cell = |cell: FormId| {
+        if !cells.contains(&cell) {
+            cells.push(cell);
+        }
+    };
+    match space {
+        Space::Interior(cell) => push_cell(FormId(cell)),
+        Space::World(world) => {
+            let w = FormId(world);
+            if let Some(&pers) = refs.world_persistent.get(&w) {
+                push_cell(pers);
+            }
+            for &anchor in anchors {
+                if !anchor.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                for dx in [-4096., 0., 4096.] {
+                    for dy in [-4096., 0., 4096.] {
+                        if let Some(cell) =
+                            refs.world_cell_at(w, [anchor[0] + dx, anchor[1] + dy, anchor[2]])
+                        {
+                            push_cell(cell);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut record_actor = |id: FormId, expected_cell: Option<FormId>| {
+        if seen_ids.contains(&id) || !is_live_actor(game, id) {
+            return;
+        }
+        let Some((Some(live_cell), pos)) = super::route_pose(game, id) else {
+            return;
+        };
+        if expected_cell.is_some_and(|want| live_cell != want) {
+            return;
+        }
+        if !pos.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let live_space = refs
+            .world_of(live_cell)
+            .map_or(Space::Interior(live_cell.0), |w| Space::World(w.0));
+        if live_space == space && seen_ids.insert(id) {
+            out.push(pos);
+        }
+    };
+    if let Some(tid) = target {
+        record_actor(tid, None);
+    }
+    let mut changed = Vec::new();
+    for cell in cells {
+        changed.clear();
+        game.world.changed_in_cell(cell, &mut changed);
+        for &id in refs.by_cell.get(&cell).into_iter().flatten() {
+            record_actor(id, Some(cell));
+        }
+        for &id in &changed {
+            record_actor(id, Some(cell));
+        }
+    }
+    out
 }
 
 impl MovementSupervisor {
@@ -1406,12 +1633,20 @@ impl MovementSupervisor {
         if rt.game.front_box_state().is_some_and(|b| b.waiting()) {
             return waiting_box(why).map_err(|e| format!("{cause}: {e}"));
         }
-        let boundary = with_world(rt, sim, |rt| obj.resolve(&rt.game, phys, self.config()))
-            .map_err(|e| format!("{cause}: {e}"))?;
+        let (boundary, live_actors) = with_world(rt, sim, |rt| {
+            let boundary = obj.resolve_for(&rt.game, phys, self.config(), why == Reason::Aim)?;
+            let mut anchors = vec![obj.here.pos, boundary.at.pos];
+            if let Some(tail) = boundary.tail {
+                anchors.push(tail);
+            }
+            let actors = collect_live_actors(&rt.game, obj.here.space, &anchors, boundary.target);
+            Ok::<_, &'static str>((boundary, actors))
+        })
+        .map_err(|e| format!("{cause}: {e}"))?;
         let water =
             nvf_play::radiation::WaterPolicy::for_player(index, &rt.game, rt.session_epoch(), phys);
         let old = std::mem::replace(&mut phys.route_water, water);
-        let decision = self.destination_in_world(
+        let decision = self.destination_with_actors(
             step,
             leg,
             why,
@@ -1422,6 +1657,7 @@ impl MovementSupervisor {
             obj.grid,
             &rt.triggers,
             Some(&sim.world),
+            &live_actors,
         );
         phys.route_water = old;
         if let Decision::Place(proposal) = &decision {

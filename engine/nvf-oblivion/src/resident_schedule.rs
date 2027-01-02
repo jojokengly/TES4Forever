@@ -1150,7 +1150,7 @@ fn settle_walk_step(
     }
 }
 
-fn eligible(game: &Game<'_>, actor: FormId) -> bool {
+fn eligible_base(game: &Game<'_>, actor: FormId) -> bool {
     !game.oblivion_scripts.companion_arrivals.contains_key(&actor)
         && game.present(actor)
         && nvf_play::activate::mounted_oblivion_horse_id(game) != Some(actor.0)
@@ -1167,10 +1167,20 @@ fn eligible(game: &Game<'_>, actor: FormId) -> bool {
         && game.combat_target_of(actor).is_none()
         && game.dialogue_actor() != Some(actor)
         && !game.is_teammate(actor)
-        && !game
-            .extra
-            .get(&actor)
-            .is_some_and(|e| e.restrained || e.low_trip.is_some())
+        && !game.extra.get(&actor).is_some_and(|e| e.restrained)
+}
+
+fn eligible(game: &Game<'_>, actor: FormId) -> bool {
+    eligible_base(game, actor)
+        && !game.extra.get(&actor).is_some_and(|e| e.low_trip.is_some())
+}
+
+/// Behind-loading-screen bound placement may hand off an unloaded resident with an
+/// active `low_trip` once full authorized portal and `PGRD` connectivity into the
+/// newly loaded destination cell is proved; `low_trip` is cleared strictly on commit
+/// so refused or failed placements leave any in-progress low trip untouched [design].
+fn eligible_for_bound_placement(game: &Game<'_>, actor: FormId) -> bool {
+    eligible_base(game, actor)
 }
 
 /// Resolves the cells a package's locations lie in (`NearReference` / `InCell`).
@@ -1793,6 +1803,49 @@ fn local_space_reachable(grid: &PathGrids, _nav: &NavGraph, from: Place, to: Pla
     grid.is_locally_reachable(from, to, max_expanded)
 }
 
+/// Maximum PGRD snap radius used strictly for behind-loading-screen bound placement
+/// onto a `FURN` (`PLDT` `NearReference` / `NearLinked`) destination, matching real
+/// 2006 Oblivion furniture placements on daises, thrones, and chapel pews (493/513
+/// `FURN` `PLDT` targets in `Oblivion.esm` exceed `48 u`, max `270.8 u`; `288 u` =
+/// 6× `WAYPOINT_ARRIVAL_RADIUS`) while keeping non-`FURN` targets fail-closed at their
+/// authored radius [design].
+const FURN_BOUND_SNAP_RADIUS: f32 = 288.0;
+
+fn is_furniture_destination(game: &Game<'_>, actor: FormId, pkg: FormId) -> bool {
+    let Some(def) = game.package_def(&pkg) else {
+        return false;
+    };
+    if def.ty == PackageType::Find || game.player_meeting_marker(def).is_some() {
+        return false;
+    }
+    let target_ref = match def.location.map(|l| l.kind) {
+        Some(LocationKind::NearReference(Some(r))) => r,
+        Some(LocationKind::NearLinked) => match game.linked_ref(actor) {
+            Some(r) => r,
+            None => return false,
+        },
+        _ => return false,
+    };
+    let Some(base) = game
+        .world
+        .peek(target_ref)
+        .map(|s| s.base)
+        .or_else(|| game.world.placed.get(target_ref).map(|p| p.base))
+    else {
+        return false;
+    };
+    game.world.forms.sig(base) == Some(*b"FURN")
+}
+
+fn bound_point_snap_radius(game: &Game<'_>, actor: FormId, pkg: FormId, radius: f32) -> f32 {
+    let base = radius.max(crate::ai::WAYPOINT_ARRIVAL_RADIUS);
+    if is_furniture_destination(game, actor, pkg) {
+        base.max(FURN_BOUND_SNAP_RADIUS)
+    } else {
+        base
+    }
+}
+
 /// Places an unloaded, out-of-sight Oblivion resident at its active package's destination
 /// in a currently loaded cell once a real, authorized, unlocked/keyed/owned and
 /// script-permitted portal chain AND supported final destination pose have been proved via
@@ -1812,7 +1865,7 @@ pub fn place_bound_resident(
     if !game.is_oblivion() || !game.runs_packages() || actor == FormId::PLAYER_REF {
         return None;
     }
-    if !eligible(game, actor) {
+    if !eligible_for_bound_placement(game, actor) {
         return None;
     }
     let (from_cell, from_pos) = pose(game, actor)?;
@@ -1826,14 +1879,15 @@ pub fn place_bound_resident(
     // while a higher-priority package leads into the loaded cell, let it finish that
     // legitimate same-cell walk first so OnPackageDone scripts run normally before
     // re-evaluating. Never bypass a hold whose goal cannot genuinely be reached!
-    if resolve_walk_location(game, actor, pkg)
-        .is_some_and(|(ty, c, _, _)| ty == PackageType::Travel && c == from_cell)
+    if game.extra.get(&actor).is_none_or(|e| e.low_trip.is_none())
+        && resolve_walk_location(game, actor, pkg)
+            .is_some_and(|(ty, c, _, _)| ty == PackageType::Travel && c == from_cell)
         && game.package_held(actor).is_some()
     {
         let linked_hash = compute_linked_hash(game);
         let grid_gen = grid.toggle_generation();
         let _ = walk(game, grid, nav, actor, pkg, 4096.0, linked_hash, grid_gen, &mut None);
-        if !eligible(game, actor) {
+        if !eligible_for_bound_placement(game, actor) {
             return None;
         }
         pkg = game.sync_resident_package(actor)?;
@@ -1844,6 +1898,7 @@ pub fn place_bound_resident(
         return None;
     }
     let (ty, dest_cell, dest_point, radius) = resolve_walk_location(game, actor, pkg)?;
+    let snap_radius = bound_point_snap_radius(game, actor, pkg, radius);
     // Require the package's resolved destination cell to be currently loaded.
     let resolved_dest_cell = if let Some(pt) = dest_point {
         game.world
@@ -1874,7 +1929,7 @@ pub fn place_bound_resident(
                     space: dest_space,
                     pos: pt,
                 },
-                radius.max(crate::ai::WAYPOINT_ARRIVAL_RADIUS),
+                snap_radius,
                 |pos| match dest_space {
                     Space::World(w) => game
                         .world
@@ -2032,7 +2087,7 @@ pub fn place_bound_resident(
             // against live post-script state without re-running earlier scripts, and
             // aborting immediately if a script moves the actor or the resolved goal (`H2`).
             let post_script_context_unchanged = |game: &Game<'_>| -> bool {
-                if !eligible(game, actor)
+                if !eligible_for_bound_placement(game, actor)
                     || game.extra.get(&actor).and_then(|e| e.current_package) != Some(pkg)
                 {
                     return false;
@@ -2051,7 +2106,11 @@ pub fn place_bound_resident(
                 else {
                     return false;
                 };
-                if post_ty != ty || (post_radius - radius).abs() > 1e-3 {
+                if post_ty != ty
+                    || (post_radius - radius).abs() > 1e-3
+                    || (bound_point_snap_radius(game, actor, pkg, post_radius) - snap_radius).abs()
+                        > 1e-3
+                {
                     return false;
                 }
                 let post_resolved_cell = post_dest_point
@@ -2127,6 +2186,8 @@ pub fn place_bound_resident(
             post_ty == ty
                 && post_resolved_cell == resolved_dest_cell
                 && (post_radius - radius).abs() <= 1e-3
+                && (bound_point_snap_radius(game, actor, pkg, post_radius) - snap_radius).abs()
+                    <= 1e-3
                 && match (dest_point, post_dest_point) {
                     (Some(a), Some(b)) => distance(a, b) <= 1e-3,
                     (None, None) => true,
@@ -2134,7 +2195,7 @@ pub fn place_bound_resident(
                 }
         },
     );
-    if !eligible(game, actor)
+    if !eligible_for_bound_placement(game, actor)
         || game.extra.get(&actor).and_then(|e| e.current_package) != Some(pkg)
         || pose(game, actor)
             .is_none_or(|(c, p)| c != cur_cell || distance(p, cur_pos) > 1e-3)
@@ -2145,6 +2206,9 @@ pub fn place_bound_resident(
     }
     game.set_actor_place(actor, Some(to_cell), to_pos, heading)
         .ok()?;
+    if let Some(e) = game.extra.get_mut(&actor) {
+        e.low_trip = None;
+    }
     game.moved.insert(actor);
     game.teleported.insert(actor);
     arrive(game, actor, pkg, ty);

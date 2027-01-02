@@ -114,6 +114,58 @@ pub fn journal_notice(game: &fnv_game::Game<'_>) -> bool {
             .is_some_and(|b| b.waiting() && b.buttons == 1 && b.hidden.is_empty())
 }
 
+/// Strict predicate for whether `game` is currently showing ONLY a passive
+/// single-button TES4 `Quest Updated` journal notice in `MessageMenu` (`1001`).
+///
+/// Ordinary exterior arrival proximity scripts (e.g. `GetDistance` quest stage
+/// updates) open this single-button journal notice on the very tick the player
+/// arrives near a location. Multi-button prompts, arbitrary script `MessageBox`
+/// popups without `quest_update`, `activate_menu`, dialogue, death, and all
+/// other menus fail closed (`false`).
+pub fn passive_arrival_journal_notice(game: &fnv_game::Game<'_>) -> bool {
+    game.is_oblivion()
+        && game.menu == Some(fnv_game::game::menus::MESSAGE)
+        && game.dialogue.is_none()
+        && !game.is_dead(fnv_sim::FormId::PLAYER_REF)
+        && journal_notice(game)
+}
+
+/// Whether post-intervention state on the verification frame represents an
+/// unexpected state change that must invalidate the intervention [design].
+///
+/// For TES4 (`is_oblivion`), a passive single-button `Quest Updated` journal
+/// notice in `PlayState::Menu` (with no pause, loading, movement lock,
+/// dialogue, death, lockpick, or submenu overlay) is an expected arrival
+/// notification rather than an invalidation hazard. All other non-`Playing`
+/// states, overlays, lockpick screens, dialogue, movement locks, deaths, and
+/// non-TES4 games remain strictly unexpected (`true`).
+#[allow(clippy::too_many_arguments)]
+pub fn post_intervention_unexpected_state(
+    is_oblivion: bool,
+    is_playing: bool,
+    is_menu: bool,
+    paused: bool,
+    loading: bool,
+    movement_locked: bool,
+    dialogue_open: bool,
+    dead: bool,
+    overlay_active: bool,
+    lockpick_open: bool,
+    passive_journal_notice: bool,
+) -> bool {
+    if paused || loading || movement_locked || dialogue_open || dead {
+        return true;
+    }
+    if is_playing {
+        return false;
+    }
+    !(is_oblivion
+        && is_menu
+        && !overlay_active
+        && !lockpick_open
+        && passive_journal_notice)
+}
+
 /// A bounds hint is not a pick. Request one controller-driven adjustment
 /// and re-run the live stance and aim checks after movement.
 pub fn door_retry(

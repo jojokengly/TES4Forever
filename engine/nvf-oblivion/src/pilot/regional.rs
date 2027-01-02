@@ -267,14 +267,14 @@ pub fn script_may_unlock_on_activate(
 }
 
 const INSPECTIONS: usize = 16_384;
-const LABELS: usize = 2048;
+const LABELS: usize = 4096;
 const RELAX: usize = 8192;
 const REFINES: usize = 64;
 const SHORTLIST: usize = 4;
 
 #[derive(Default)]
 pub(crate) struct Regional {
-    pub(super) secondary: Vec<u32>,
+    pub(crate) secondary: Vec<u32>,
     state: Option<Box<Request>>,
 }
 
@@ -518,6 +518,16 @@ impl Request {
         Ok(())
     }
 
+    fn dominated_by_choices(&self, t: &PortalTopology, r: Rank) -> bool {
+        let Some(best) = self.choices.first().map(|c| c.rank) else {
+            return false;
+        };
+        (r.0, r.1) > (best.0, best.1)
+            || ((r.0, r.1) == (best.0, best.1)
+                && t.arcs.len() > 64
+                && (self.choices.len() == SHORTLIST || r.2 > best.2 + 1))
+    }
+
     fn forward_step(
         &mut self,
         t: &PortalTopology,
@@ -530,15 +540,7 @@ impl Request {
                 .forward
                 .peek()
                 .map(|Reverse((a, b, c, _, _))| (*a, *b, *c));
-            if !self.choices.is_empty()
-                && next.is_none_or(|r| {
-                    let best = self.choices[0].rank;
-                    (r.0, r.1) > (best.0, best.1)
-                        || ((r.0, r.1) == (best.0, best.1)
-                            && (t.arcs.len() > 64
-                                && (self.choices.len() == SHORTLIST || r.2 > best.2 + 1)))
-                })
-            {
+            if !self.choices.is_empty() && next.is_none_or(|r| self.dominated_by_choices(t, r)) {
                 self.pricing = Some((0, 0));
                 return Ok(());
             }
@@ -614,7 +616,33 @@ impl Request {
             }
         } else {
             let r = add(rank, tail);
-            if !self.choices.is_empty() && r.0 > self.choices[0].rank.0 {
+            // Only `(best.0, best.1)` is monotonically non-increasing as new
+            // choices arrive (`choices` sorts by `(locks, secondary, rough, hops)`).
+            // Keep hop-count (`best.2 + 1`) and `SHORTLIST` cutoffs at pop time
+            // (`dominated_by_choices`) so a cheaper-rough choice with more hops
+            // widening `best.2 + 1` never loses previously enqueued continuations.
+            if self
+                .choices
+                .first()
+                .is_some_and(|best| (r.0, r.1) > (best.rank.0, best.rank.1))
+            {
+                return Ok(());
+            }
+            // Lossless dead-end pruning: if no outgoing arc from this non-goal
+            // space can legally continue (every exit is an immediate U-turn,
+            // lacks reverse reachability, fails access/policy rank, or was
+            // already seen for this `(first, via)`), skip pushing a label.
+            let can_continue = t.outgoing(at.space).iter().any(|&out_id| {
+                let out_arc = &t.arcs[out_id];
+                let u_turn = arc.door.to_door == out_arc.door.door
+                    && arc.source.space == out_arc.destination
+                    && arc.source.pos == out_arc.door.arrival;
+                !u_turn
+                    && self.reverse.contains_key(&out_arc.destination)
+                    && !self.seen.contains(&(Some(first), Some(id), out_id))
+                    && self.rank(out_arc, p, nav, access).is_some()
+            });
+            if !can_continue {
                 return Ok(());
             }
             let idx = self.labels.len();

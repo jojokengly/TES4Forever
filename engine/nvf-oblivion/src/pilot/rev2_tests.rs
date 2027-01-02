@@ -1685,3 +1685,384 @@ fn t10_per_target_obstacle_budget_anti_ping_pong_and_checkpoint_roundtrip() {
         Some(RefusalReason::LegBudgetExhausted)
     );
 }
+
+#[test]
+fn t16_raised_interior_load_door_rings_sidestep_occupied_landing_and_preserve_side_control() {
+    use fnv_sim::{refs::Teleport, FormId};
+
+    for base in [0x0007_4000u32, 0x0008_6000u32] {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.sigs.insert(FormId(base + 50), *b"DOOR");
+        let here_pos = [1350., 1600., 1.];
+        let door_pos = [1600., 1600., 95.];
+
+        let run_case = |land_x: f32, door_z: f32, reciprocal: bool, block_landing_with_guard: bool, occlude_wall: bool| {
+            let mut phys = rev22_interior_floor();
+            let dpos = [door_pos[0], door_pos[1], door_z];
+            phys.world
+                .add_static_box(base, [1600., 1600., 64.], [6., 40., 64.]);
+            if block_landing_with_guard {
+                let _guard = phys
+                    .world
+                    .add_character(base + 80, Default::default(), [land_x, 1600., 1.]);
+            }
+            if occlude_wall {
+                phys.world
+                    .add_static_box(base + 81, [1588., 1600., 64.], [6., 320., 80.]);
+            }
+            phys.world.update_queries();
+
+            let mut refs = fnv_sim::RefTable::default();
+            let mut source = crate::test_fixtures::placed(base, base + 50, 7);
+            source.pos = dpos;
+            let mut peer = crate::test_fixtures::placed(base + 1, base + 50, 8);
+            source.teleport = Some(Teleport {
+                door: peer.id,
+                pos: peer.pos,
+                rot: [0.; 3],
+                no_alarm: false,
+            });
+            peer.teleport = reciprocal.then_some(Teleport {
+                door: source.id,
+                pos: [land_x, 1600., 1.],
+                rot: [0.; 3],
+                no_alarm: false,
+            });
+            refs.refs.insert(source.id, source);
+            refs.refs.insert(peer.id, peer);
+            let world = fnv_sim::World::new(&forms, &refs, Default::default());
+
+            let here = Place {
+                space: Space::Interior(7),
+                pos: here_pos,
+            };
+            let goal = rev2::Boundary {
+                at: Place {
+                    space: Space::Interior(7),
+                    pos: dpos,
+                },
+                target: Some(FormId(base)),
+                door: true,
+                trigger: false,
+                route_length: 0.,
+                tail: None,
+            };
+            let mut pilot = assisted_v2();
+            pilot.rev2_frame(0.1, 0.1, true);
+            pilot.destination_in_world(
+                0,
+                0,
+                Reason::Hard,
+                "raised_interior_door",
+                here,
+                goal,
+                &mut phys,
+                Some(&fnv_nav::PathGrids::default()),
+                &Default::default(),
+                Some(&world),
+            )
+        };
+
+        // Positive control: raised interior load door whose single reciprocal landing is
+        // occupied by a guard still resolves an unobstructed near-side floor stance.
+        let ok = run_case(1528., 95., true, true, false);
+        let rev2::Decision::Place(p) = ok else {
+            panic!("base={base:#x}: {ok:?}");
+        };
+        assert!(p.at.pos[2] < 5., "{:?}", p.at.pos);
+        assert!(rev2::near_side(here_pos, door_pos, p.at.pos), "{:?}", p.at.pos);
+        assert!(
+            (p.at.pos[0] - 1528.).hypot(p.at.pos[1] - 1600.) >= 40.,
+            "must sidestep occupied guard landing: {:?}",
+            p.at.pos
+        );
+
+        // Negative controls: far-side landing, one-way door, rise > 2 * body.height, solid wall.
+        assert!(matches!(
+            run_case(1672., 95., true, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_case(1528., 95., false, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_case(1528., 315., true, false, false),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_case(1528., 95., true, false, true),
+            rev2::Decision::Refuse(_)
+        ));
+    }
+}
+
+#[test]
+fn t16_logical_actor_occupancy_skips_occupied_ring_and_picks_adjacent_stance() {
+    use fnv_sim::FormId;
+
+    for target_raw in [0x0007_4100u32, 0x0008_6100u32] {
+        let mut phys = rev22_floor();
+        phys.world.update_queries();
+        let here = Place {
+            space: Space::World(7),
+            pos: [1300., 1600., 1.],
+        };
+        let goal = rev2::Boundary {
+            at: Place {
+                space: Space::World(7),
+                pos: [1600., 1600., 1.],
+            },
+            target: Some(FormId(target_raw)),
+            door: false,
+            trigger: false,
+            route_length: 16000.,
+            tail: None,
+        };
+        let body = nvf_play::player::safe::params(&phys);
+        let min_clear = body.radius * 2.;
+
+        // Unspawned target actor + bystanders occupying the direct turn=0 stances at r=56/72:
+        // search skips all occupied stances and chooses an unobstructed adjacent bearing.
+        let actors = [
+            [1600., 1600., 1.],
+            [1544., 1600., 1.],
+            [1528., 1600., 1.],
+        ];
+        let mut pilot = assisted_v2();
+        pilot.rev2_frame(0.1, 0.1, true);
+        let decision = pilot.destination_with_actors(
+            0,
+            0,
+            Reason::Hard,
+            "unspawned_npc",
+            here,
+            goal,
+            &mut phys,
+            None,
+            &Default::default(),
+            None,
+            &actors,
+        );
+        let rev2::Decision::Place(p) = decision else {
+            panic!("target={target_raw:#x}: {decision:?}");
+        };
+        for actor in actors {
+            let d = (p.at.pos[0] - actor[0]).hypot(p.at.pos[1] - actor[1]);
+            assert!(
+                d >= min_clear,
+                "placed too close to logical actor {actor:?}: dist={d} < {min_clear} at {:?}",
+                p.at.pos
+            );
+        }
+
+        // Negative control: small floor completely packed with logical actors refuses with occupied=.
+        let mut tight = calibration_world();
+        tight
+            .world
+            .add_static_box(33, [1544., 1600., -10.], [16., 16., 10.]);
+        tight.world.update_queries();
+        let mut cramped_pilot = assisted_v2();
+        cramped_pilot.rev2_frame(0.1, 0.1, true);
+        let refused = cramped_pilot.destination_with_actors(
+            0,
+            0,
+            Reason::Hard,
+            "packed_actors",
+            here,
+            goal,
+            &mut tight,
+            None,
+            &Default::default(),
+            None,
+            &[[1544., 1600., 1.]],
+        );
+        let rev2::Decision::Refuse(detail) = refused else {
+            panic!("expected refusal on packed platform: {refused:?}");
+        };
+        assert!(detail.contains("occupied="), "{detail}");
+        assert!(!detail.contains("occupied=0 "), "{detail}");
+    }
+}
+
+#[test]
+fn t16_reason_aim_on_door_finds_lateral_stance_around_bystander_and_refuses_wall() {
+    use fnv_sim::FormId;
+
+    let door_id = FormId(0x0007_4200);
+    let bystander_id = 0x0007_4201u32;
+    let here = Place {
+        space: Space::Interior(7),
+        pos: [1460., 1600., 1.],
+    };
+    let goal = rev2::Boundary {
+        at: Place {
+            space: Space::Interior(7),
+            pos: [1600., 1600., 95.],
+        },
+        target: Some(door_id),
+        door: true,
+        trigger: false,
+        route_length: 0.,
+        tail: None,
+    };
+
+    // Bystander stands directly between player and door.
+    let mut phys = rev22_interior_floor();
+    phys.world.set_standalone_hit_volumes(true);
+    phys.world
+        .add_static_box(door_id.0, [1600., 1600., 64.], [6., 44., 64.]);
+    phys.world.set_actor_volume(
+        bystander_id,
+        fnv_phys::HitVolume {
+            feet: [1530., 1600., 1.],
+            radius: 18.,
+            height: 128.,
+            dead: false,
+        },
+    );
+    phys.world.update_queries();
+
+    let mut pilot = assisted_v2();
+    pilot.rev2_frame(0.1, 0.1, true);
+    let ok = pilot.destination_with_actors(
+        0,
+        0,
+        Reason::Aim,
+        "bystander_blocked_door",
+        here,
+        goal,
+        &mut phys,
+        Some(&fnv_nav::PathGrids::default()),
+        &Default::default(),
+        None,
+        &[[1530., 1600., 1.]],
+    );
+    let rev2::Decision::Place(p) = ok else {
+        panic!("expected lateral aim stance around bystander: {ok:?}");
+    };
+    assert!((p.at.pos[1] - 1600.).abs() >= 16., "must step laterally: {:?}", p.at.pos);
+    assert!(p.at.pos[0] < 1600., "must stay on near side: {:?}", p.at.pos);
+
+    // Negative control: solid wall spanning across the entire near side refuses Reason::Aim.
+    let mut walled = rev22_interior_floor();
+    walled
+        .world
+        .add_static_box(door_id.0, [1600., 1600., 64.], [6., 44., 64.]);
+    walled
+        .world
+        .add_static_box(0x0007_4202, [1588., 1600., 64.], [6., 320., 80.]);
+    walled.world.update_queries();
+    let mut walled_pilot = assisted_v2();
+    walled_pilot.rev2_frame(0.1, 0.1, true);
+    assert!(matches!(
+        walled_pilot.destination_with_actors(
+            0,
+            0,
+            Reason::Aim,
+            "walled_door",
+            here,
+            goal,
+            &mut walled,
+            Some(&fnv_nav::PathGrids::default()),
+            &Default::default(),
+            None,
+            &[],
+        ),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn t16_submerged_interior_load_door_admits_safe_water_and_refuses_non_load_or_far_side() {
+    use fnv_sim::{refs::Teleport, FormId};
+
+    for base in [0x0007_4300u32, 0x0008_6300u32] {
+        let mut forms = fnv_sim::forms::FormStore::default();
+        forms.sigs.insert(FormId(base + 50), *b"DOOR");
+        let here = Place {
+            space: Space::Interior(7),
+            pos: [1300., 1600., 1.],
+        };
+        let door_pos = [1600., 1600., 60.];
+
+        let run_submerged = |is_door: bool, has_teleport: bool, land_x: f32| {
+            let mut phys = rev22_interior_floor();
+            phys.world
+                .add_static_box(base, [1600., 1600., 60.], [6., 40., 60.]);
+            phys.world
+                .set_water(fnv_phys::WaterArea::Interior, Some(200.));
+            phys.world.update_queries();
+
+            let mut refs = fnv_sim::RefTable::default();
+            let mut source = crate::test_fixtures::placed(base, base + 50, 7);
+            source.pos = door_pos;
+            if has_teleport {
+                let mut peer = crate::test_fixtures::placed(base + 1, base + 50, 8);
+                source.teleport = Some(Teleport {
+                    door: peer.id,
+                    pos: peer.pos,
+                    rot: [0.; 3],
+                    no_alarm: false,
+                });
+                peer.teleport = Some(Teleport {
+                    door: source.id,
+                    pos: [land_x, 1600., 1.],
+                    rot: [0.; 3],
+                    no_alarm: false,
+                });
+                refs.refs.insert(peer.id, peer);
+            }
+            refs.refs.insert(source.id, source);
+            let world = fnv_sim::World::new(&forms, &refs, Default::default());
+
+            let goal = rev2::Boundary {
+                at: Place {
+                    space: Space::Interior(7),
+                    pos: door_pos,
+                },
+                target: is_door.then_some(FormId(base)),
+                door: is_door,
+                trigger: false,
+                route_length: 0.,
+                tail: None,
+            };
+            let mut pilot = assisted_v2();
+            pilot.rev2_frame(0.1, 0.1, true);
+            pilot.destination_in_world(
+                0,
+                0,
+                Reason::Hard,
+                "submerged_door",
+                here,
+                goal,
+                &mut phys,
+                Some(&fnv_nav::PathGrids::default()),
+                &Default::default(),
+                Some(&world),
+            )
+        };
+
+        // Positive control: submerged interior load door in safe water resolves solid near-side footing.
+        let ok = run_submerged(true, true, 1528.);
+        let rev2::Decision::Place(p) = ok else {
+            panic!("base={base:#x}: {ok:?}");
+        };
+        assert!(p.at.pos[2] < 5., "{:?}", p.at.pos);
+        assert!(rev2::near_side(here.pos, door_pos, p.at.pos), "{:?}", p.at.pos);
+
+        // Negative controls: submerged non-door coordinate, non-load hinged door, and far-side landing all refuse.
+        assert!(matches!(
+            run_submerged(false, false, 1528.),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_submerged(true, false, 1528.),
+            rev2::Decision::Refuse(_)
+        ));
+        assert!(matches!(
+            run_submerged(true, true, 1672.),
+            rev2::Decision::Refuse(_)
+        ));
+    }
+}

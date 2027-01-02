@@ -929,6 +929,141 @@ impl DoorSearch {
         )
     }
 
+    /// Proposes a single short, controller-walkable sidestep (never a teleport)
+    /// when a live actor intercepts the crosshair pick on a door or interactive
+    /// target (`AimMiss::DifferentRef` hitting an actor) [design].
+    ///
+    /// Prioritizes lateral angles (`±90°`, `±67.5°`, `±112.5°`, `±45°`, ...)
+    /// around the player-to-target axis, previews real physics motion via
+    /// `plan_move`, validates `object_view_clear` + `water_safe` + zero actor
+    /// capsule overlap at the landing, and requires an unobstructed live surface
+    /// ray onto `target` (respecting `allow_door_behind` and `is_interactive`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn actor_blocked_view_step(
+        phys: &mut nvf_play::phys::PhysState,
+        grid: &fnv_nav::pathgrid::PathGrids,
+        here: Place,
+        target: FormId,
+        eye: [f32; 3],
+        cross: Option<&nvf_play::control::Crosshair>,
+        allow_door_behind: bool,
+        is_interactive: impl Fn(u32) -> bool,
+    ) -> Option<[f32; 3]> {
+        let body = phys.player.as_ref()?.clone();
+        if !loaded_space(phys, here.space)
+            || !phys.ready_at(body.feet)
+            || !body.grounded
+            || body.swimming
+        {
+            return None;
+        }
+        let feet = Vec3::from(body.feet);
+        let away = if let Some((lo, hi)) = phys.world.ref_collision_box(target.0) {
+            let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+            let (lo, hi) = (lo.min(hi), lo.max(hi));
+            let nearest = feet.clamp(lo, hi);
+            let center = (lo + hi) * 0.5;
+            (feet - nearest)
+                .truncate()
+                .try_normalize()
+                .or_else(|| (feet - center).truncate().try_normalize())
+                .unwrap_or(Vec2::X)
+        } else if let Some(at) = phys
+            .world
+            .ragdoll_center(target.0)
+            .or_else(|| phys.world.actor_aim_point(target.0))
+        {
+            (feet - Vec3::from(at))
+                .truncate()
+                .try_normalize()
+                .unwrap_or(Vec2::X)
+        } else {
+            return None;
+        };
+        let cap = fnv_collide::Shape::Capsule {
+            a: [0., 0., body.params.radius + 2. * body.params.skin],
+            b: [0., 0., body.params.height - body.params.radius],
+            radius: body.params.radius,
+        };
+        let overlap_filter = fnv_phys::Filter::excluding(body.key());
+        const ANGLES: [f32; 16] = [
+            90., -90., 67.5, -67.5, 112.5, -112.5, 45., -45., 135., -135., 22.5, -22.5, 157.5,
+            -157.5, 0., 180.,
+        ];
+        const SCALES: [f32; 3] = [2.0, 3.0, 4.0];
+        for (scale, angle) in SCALES
+            .into_iter()
+            .flat_map(|s| ANGLES.into_iter().map(move |a| (s, a)))
+        {
+            let dir = Vec2::from_angle(angle.to_radians()).rotate(away);
+            let desired = feet + (dir * body.params.radius * scale).extend(0.);
+            if !phys.ready_at(desired.into()) {
+                continue;
+            }
+            let mut trial = body.clone();
+            for _ in 0..60 {
+                let delta = (desired - Vec3::from(trial.feet)).truncate();
+                if delta.length() <= 3. {
+                    break;
+                }
+                phys.world.plan_move(
+                    &mut trial,
+                    fnv_phys::CharacterInput {
+                        velocity: (delta.normalize() * 110.).into(),
+                        ..default()
+                    },
+                );
+            }
+            let at = trial.feet;
+            if (desired - Vec3::from(at)).truncate().length() > 3.
+                || (Vec3::from(at) - feet).truncate().length() < 16.
+                || trial.swimming
+                || !trial.grounded
+                || !phys.water_safe(here.pos, at)
+                || !object_view_clear(phys, grid, here, at)
+            {
+                continue;
+            }
+            let pose = fnv_collide::Iso {
+                translation: at,
+                ..fnv_collide::Iso::IDENTITY
+            };
+            let occupied = phys
+                .world
+                .queries()
+                .overlap(&cap, &pose, &overlap_filter)
+                .ok()
+                .is_none_or(|hits| {
+                    hits.iter().any(|o| {
+                        matches!(
+                            o,
+                            fnv_phys::Owner::Character { .. } | fnv_phys::Owner::Actor { .. }
+                        )
+                    })
+                });
+            if occupied {
+                continue;
+            }
+            let shift = Vec3::from(at) - feet;
+            let next_eye = (Vec3::from(eye) + shift).to_array();
+            let next_cross = cross.copied().map(|mut c| {
+                c.pivot = (Vec3::from(c.pivot) + shift).into();
+                c
+            });
+            if has_surface_with_mode(
+                phys,
+                target,
+                next_eye,
+                next_cross.as_ref(),
+                allow_door_behind,
+                &is_interactive,
+            ) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     pub fn reset(&mut self) {
         self.req = None;
         self.churn_target = None;

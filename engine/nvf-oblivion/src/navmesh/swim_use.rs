@@ -3,7 +3,7 @@ use super::*;
 use fnv_sim::FormId;
 use nvf_play::control::Crosshair;
 
-/// Validate the live exterior link independently of the door's dry
+/// Validate the live submerged link independently of the door's dry
 /// reciprocal landing. A submerged link requires a fresh pick at use.
 pub fn submerged_door(
     phys: &PhysState,
@@ -11,8 +11,9 @@ pub fn submerged_door(
     here: Place,
     id: FormId,
 ) -> Result<Option<Place>, &'static str> {
-    let Space::World(world) = here.space else {
-        return Ok(None);
+    let in_space = |cell: Option<FormId>| match here.space {
+        Space::World(world) => cell.and_then(|c| sim.refs.world_of(c)) == Some(FormId(world)),
+        Space::Interior(cell_id) => cell == Some(FormId(cell_id)),
     };
     let Some(r) = sim.refs.get(id) else {
         return Ok(None);
@@ -20,10 +21,7 @@ pub fn submerged_door(
     let Some(exit) = r.teleport else {
         return Ok(None);
     };
-    if !sim.forms.is_tes4
-        || sim.forms.sig(r.base) != Some(*b"DOOR")
-        || r.cell.and_then(|c| sim.refs.world_of(c)) != Some(FormId(world))
-    {
+    if !sim.forms.is_tes4 || sim.forms.sig(r.base) != Some(*b"DOOR") || !in_space(r.cell) {
         return Ok(None);
     }
     let pos = sim.world.peek(id).map_or(r.pos, |s| s.pos);

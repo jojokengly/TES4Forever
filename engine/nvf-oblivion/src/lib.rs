@@ -84,6 +84,12 @@ mod wave6v_p1_tests;
 mod t149b_tests;
 #[cfg(test)]
 mod frenzy_sync_tests;
+#[cfg(test)]
+mod t14_wave4_tests;
+#[cfg(test)]
+mod t15_wave4_tests;
+#[cfg(test)]
+mod t16_wave4_tests;
 pub mod world;
 pub mod riding;
 

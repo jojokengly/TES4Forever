@@ -210,7 +210,9 @@ pub(super) fn retry_pick(p: &mut Pilot, h: &mut Hands, a: &mut Aim, miss: &AimMi
         &format!("fresh pick miss: {miss:?}"),
     ) {
         Ok(true) => {
+            let initial_actor = a.initial_actor;
             *a = Aim::begin(a.target, p.now, false);
+            a.initial_actor = initial_actor;
             true
         }
         Err(detail) => {
@@ -225,4 +227,144 @@ pub(super) fn retry_pick(p: &mut Pilot, h: &mut Hands, a: &mut Aim, miss: &AimMi
         }
         Ok(false) => false,
     }
+}
+
+fn defense_protects_actor(p: &Pilot, h: &mut Hands, id: FormId) -> bool {
+    if p.given_up.contains(&id) || h.game(|g| fleeing(g, id)).unwrap_or(false) {
+        return true;
+    }
+    let later: Vec<&str> = p
+        .actions
+        .iter()
+        .skip(p.i)
+        .filter_map(|a| match a {
+            Action::Talk { actor, .. } => Some(actor.as_str()),
+            Action::SayInfo { speaker: Some(s), .. } => Some(s.as_str()),
+            Action::Hit {
+                target,
+                weapon: Some(_),
+                ..
+            } => Some(target.as_str()),
+            _ => None,
+        })
+        .collect();
+    h.game(|g| later.iter().any(|n| runner::resolve(g, n).ok() == Some(id)))
+        .unwrap_or(false)
+}
+
+/// Strictly TES4-gated self-defense retargeting when a hostile non-protected
+/// melee attacker intercepts the player's strike line.
+pub(super) fn retarget_melee_interceptor(
+    p: &Pilot,
+    h: &mut Hands,
+    f: &mut Fight,
+    w: &mut Walk,
+    defending: bool,
+    id: FormId,
+) -> bool {
+    if !nvf_assets::data::oblivion_game() || !defending || defense_protects_actor(p, h, id) {
+        return false;
+    }
+    let hostile = h
+        .game(|g| g.awareness.state(id) == fnv_game::awareness::State::Combat)
+        .unwrap_or(false);
+    let dead = h.game(|g| g.is_dead(id)).unwrap_or(true);
+    let immune = h.game(|g| g.is_immune(id)).unwrap_or(true);
+    if !nvf_oblivion::oblivion_combat::melee_intercept_retarget(defending, hostile, dead, immune) {
+        return false;
+    }
+    f.target = id;
+    f.shooting = None;
+    f.blocked = None;
+    f.in_the_way = None;
+    f.health = None;
+    f.near = false;
+    w.target = Some(id);
+    w.follower = None;
+    if let Some((Some(cell), pos)) = h.game(|g| where_is(g, id)).flatten() {
+        if let Some(space) = crate::nav::space_of_cell(h.world, cell.0) {
+            w.goal = Place { space, pos };
+        }
+    }
+    true
+}
+
+/// Strictly TES4-gated melee swing cadence synchronization. Returns `true` when
+/// TES4 melee input drove `h.control.trigger`, or `false` to preserve FNV/ranged.
+pub(super) fn drive_melee_trigger(p: &Pilot, h: &mut Hands, since: f64) -> bool {
+    if !nvf_assets::data::oblivion_game() {
+        return false;
+    }
+    if let Some(view) = h
+        .melee
+        .as_ref()
+        .filter(|m| m.state.active_weapon_kind().is_melee())
+    {
+        h.control.weapon_out = true;
+        h.control.trigger = view.state.pilot_melee_trigger();
+        return true;
+    }
+    if matches!(p.actions.get(p.i), Some(Action::Attack { .. })) {
+        nvf_oblivion::pilot::melee_input(h.control, p.now - since);
+        return true;
+    }
+    false
+}
+
+/// Strictly TES4-gated physical lateral sidestep around a live actor occluding
+/// the crosshair target. Returns `None` when not applicable, `Some(true)` when
+/// a retry step was armed, or `Some(false)` when applicable but no clear view
+/// step exists.
+pub(super) fn actor_blocked_aim_retry(
+    p: &Pilot,
+    a: &mut Aim,
+    h: &mut Hands,
+    target: FormId,
+    door: bool,
+    miss: &AimMiss,
+) -> Option<bool> {
+    if !nvf_assets::data::oblivion_game()
+        || !h.sim.forms.is_tes4
+        || a.seated
+        || a.retried
+        || h.locks.movement
+        || !matches!(*miss, AimMiss::DifferentRef { id, .. } if h.sim.is_actor(id))
+    {
+        return None;
+    }
+    let here = h.here();
+    let allow_door_behind = nvf_play::activate::is_door_ref(h.sim, target.0);
+    let step = h.nav.and_then(|nav| nav.pathgrids.as_ref()).and_then(|grid| {
+        nvf_oblivion::pilot::DoorSearch::actor_blocked_view_step(
+            h.phys,
+            grid,
+            here,
+            target,
+            h.player.eye(),
+            h.control.crosshair.as_ref(),
+            allow_door_behind,
+            |r| nvf_play::activate::is_interactive_ref(h.sim, h.world.index, r),
+        )
+        .or_else(|| {
+            (!door && a.points.is_some())
+                .then(|| {
+                    nvf_oblivion::pilot::object_view_step(
+                        h.phys,
+                        grid,
+                        here,
+                        target,
+                        h.player.eye(),
+                        h.control.crosshair.as_ref(),
+                    )
+                })
+                .flatten()
+        })
+    });
+    let Some(at) = step else {
+        return Some(false);
+    };
+    a.retried = true;
+    a.retry = Some((at, p.now + 2.0));
+    a.window.reset();
+    Some(true)
 }

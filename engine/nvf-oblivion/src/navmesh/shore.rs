@@ -357,6 +357,9 @@ pub(super) fn offshore(
                 path(from.space, vec![bank], 0)
             } else {
                 let Some(local) = surface_route(phys, grid, from, bank, params) else {
+                    if deferred() {
+                        return None;
+                    }
                     break;
                 };
                 path(from.space, local.points, local.expanded)

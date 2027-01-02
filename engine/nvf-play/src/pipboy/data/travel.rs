@@ -758,10 +758,12 @@ pub fn depart(
     if let Some(mut l) = landing {
         l.0 = true;
     }
+    let mut cal_before_travel = None;
     let observed_hours_advanced = if t.hours > 0.0 {
         let cal_before = sim.world.calendar().ok();
         let obs = match sim.world.advance_hours(t.hours) {
             Ok(c) => {
+                cal_before_travel = cal_before;
                 if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
                     pending.1 = Some((rt.session_epoch(), t.hours));
                 }
@@ -793,6 +795,11 @@ pub fn depart(
         let g = &mut rt.game;
         if t.hours > 0.0 {
             g.pass_hours(t.hours, false);
+            if g.is_oblivion() {
+                if let Some(before) = cal_before_travel {
+                    g.catch_up_fast_travel_schedules(before, t.hours);
+                }
+            }
         }
         // The player's reference is where the trip ends, so that the teammates are put
         // beside them there (as a load door does).

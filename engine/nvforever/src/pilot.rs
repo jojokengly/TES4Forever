@@ -701,11 +701,16 @@ fn install(app: &mut App, pilot: Pilot) {
             .init_resource::<nvf_oblivion::oblivion_combat::PilotMeleeIntent>();
         app.add_systems(Update, grid_pace.in_set(PlaySet::Input).after(drive).before(nvf_play::control::enforce_locks));
     }
-    if pilot.policy.fail_fast == FailFast::Armed {
+    if pilot.policy.fail_fast.should_install_finish_stopped(pilot.supervisor.is_active()) {
         app.add_systems(Last, finish_stopped.before(report_on_exit));
     }
     app.insert_resource(pilot)
-        .add_systems(Update, (drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks), held, close_engine_menus, out_of_time))
+        .add_systems(Update, (
+            out_of_time.before(drive),
+            drive.in_set(PlaySet::Input).after(nvf_play::control::read_controls).before(nvf_play::control::enforce_locks),
+            held,
+            close_engine_menus,
+        ))
         .add_systems(Last, report_on_exit);
 }
 
@@ -2593,14 +2598,25 @@ impl Hands<'_, '_> {
     /// The place of a reference (a marker, an actor), by the runner's names.
     fn place_of(&mut self, name: &str) -> Result<(FormId, Place), String> {
         let world = self.world;
-        self.game(|g| {
+        let cur_space = space_of(self.location);
+        let (r, space, mut pos, is_oblivion, is_dead) = self.game(|g| {
             let r = runner::resolve(g, name)?;
             let (cell, pos) = where_is(g, r).ok_or_else(|| format!("{name}: nowhere in the world"))?;
             let cell = cell.ok_or_else(|| format!("{name}: in no cell"))?;
             let space = crate::nav::space_of_cell(world, cell.0).ok_or_else(|| format!("{name}: its cell {cell} is not indexed"))?;
-            Ok((r, Place { space, pos }))
+            Ok((r, space, pos, g.is_oblivion(), g.is_dead(r)))
         })
-        .unwrap_or_else(|| Err("the scripts are not running".into()))
+        .unwrap_or_else(|| Err::<_, String>("the scripts are not running".into()))?;
+        if let Some(rag) = nvf_oblivion::pilot::rev2::resolved_dead_ragdoll_pos(
+            is_oblivion,
+            is_dead,
+            space == cur_space,
+            self.phys,
+            r,
+        ) {
+            pos = rag;
+        }
+        Ok((r, Place { space, pos }))
     }
 
     /// Raw player relocation without policy checks. Callers must route through
@@ -3542,33 +3558,20 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         use nvf_oblivion::pilot::{RouteFailure, RouteProgress};
         let mode = nvf_oblivion::nav::current_oblivion_nav_mode();
         let mut proposal = w.portal_queue.clone();
-        let approach = physical.filter(|_| door.is_none()).and_then(|id| {
-            if surface.is_some() && (w.portal_queue.next_step().is_some() || w.portal_queue.waiting_link().is_some()
-                || w.portal_queue.pending_dive().is_some()) { return None; }
-            if nvf_oblivion::nav::current_oblivion_nav_mode() != nvf_oblivion::nav::OblivionNavMode::Hybrid {
-                return None;
-            }
-            let grid = grid?;
-            nvf_oblivion::navmesh::with_shared_nav_cache(|cache| {
-                let plan = if chair.is_some() { nvf_oblivion::pilot::seat_path } else { nvf_oblivion::pilot::activator_path };
-                plan(
-                    h.phys, grid, &nav.graph, &params, here, Place { pos: goal_pos, ..here },
-                    id, h.player.eye(), h.control.crosshair.as_ref(), cache,
-                )
-            })
-        });
         let approach = if let (Some((id, at)), Some(grid)) = (wet_item, grid) {
             nvf_oblivion::navmesh::swim_use_path(h.phys, grid, &nav.graph, here, at, id,
                 h.player.eye(), h.control.crosshair.as_ref(), &params)
-        } else { approach };
-        // DoorSearch owns the local cursor across yields. Once LAND has
-        // taken over, resume that request before doing any more face work.
+        } else { None };
+        // DoorSearch and ExteriorTravel::advance_physical each own a bounded
+        // per-frame cursor across yields. Once LAND has taken over, resume that
+        // request without restarting local face probes.
         let mut direct = approach.is_some();
         let prefix = if let (Some((id, landing)), Some(g)) =
             (door.filter(|_| wet_item.is_none() && offset_door.is_none()
                 && proposal.next_step().is_none() && proposal.waiting_link().is_none()
                 && proposal.pending_dive().is_none()), grid)
         {
+            w.terrain.cancel_physical();
             let world = h.world;
             w.door_search.retain_exterior_on_view_change(tes4 && p.supervisor.is_active());
             let (result, local) = w.door_search.advance(
@@ -3585,8 +3588,34 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 stance = path.end().map(|pos| Place { pos, ..here });
             }
             Some(result)
+        } else if let (Some(id), Some(g)) =
+            (physical.filter(|_| door.is_none() && wet_item.is_none()
+                && mode == nvf_oblivion::nav::OblivionNavMode::Hybrid), grid)
+        {
+            w.door_search.cancel(&mut w.terrain);
+            let world = h.world;
+            let skip_faces = surface.is_some()
+                && (proposal.next_step().is_some()
+                    || proposal.waiting_link().is_some()
+                    || proposal.pending_dive().is_some());
+            w.terrain.retain_physical_exterior_on_view_change(tes4 && p.supervisor.is_active());
+            let (result, local) = w.terrain.advance_physical(
+                &mut proposal, g, &nav.graph, h.phys, &params,
+                here, live_goal, route_goal, id, chair.is_some(), skip_faces,
+                h.player.eye(), h.control.crosshair.as_ref(), &openable_doors,
+                |terrain, queue, phys| terrain.plan(
+                    queue, mode, world.lo, world.schema, world.index, g, here, route_goal,
+                    &params, &nav.graph, phys, &openable_doors, &mut failed_portal,
+                ),
+            );
+            direct = local;
+            if let (true, Ok(RouteProgress::Complete(path))) = (local, &result) {
+                stance = path.end().map(|pos| Place { pos, ..here });
+            }
+            Some(result)
         } else {
             w.door_search.cancel(&mut w.terrain);
+            w.terrain.cancel_physical();
             None
         };
         let found = match match (grid, approach, prefix) {
@@ -3808,29 +3837,34 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 let mut forced = params.clone();
                 forced.open_locked = true;
                 let mut forced_failed_portal = None;
-                let forced_found = w.door_search.locked_retry(|| match grid {
-                    Some(g) if bounded && here.space != route_goal.space => w.terrain.plan(
-                        &mut proposal, mode, h.world.lo, h.world.schema, h.world.index, g, here, route_goal,
-                        &forced, &nav.graph, h.phys, &openable_doors, &mut forced_failed_portal,
-                    ),
-                    Some(g) => nvf_oblivion::pilot::route_with_portal_queue(
-                        &mut proposal,
-                        nvf_oblivion::nav::current_oblivion_nav_mode(),
-                        h.world.index,
-                        g,
-                        here,
-                        route_goal,
-                        &forced,
-                        &nav.graph,
-                        h.phys,
-                        None,
-                        &openable_doors,
-                        &mut forced_failed_portal,
-                    )
-                    .map(|(route, _)| route),
-                    None => nav.graph.find_path(here, w.goal, &forced).map(RouteProgress::Complete).map_err(RouteFailure::Native),
+                let forced_found = w.door_search.locked_retry(|| {
+                    w.terrain.locked_retry(|terrain| match grid {
+                        Some(g) if bounded && here.space != route_goal.space => terrain.plan(
+                            &mut proposal, mode, h.world.lo, h.world.schema, h.world.index, g, here, route_goal,
+                            &forced, &nav.graph, h.phys, &openable_doors, &mut forced_failed_portal,
+                        ),
+                        Some(g) => nvf_oblivion::pilot::route_with_portal_queue(
+                            &mut proposal,
+                            nvf_oblivion::nav::current_oblivion_nav_mode(),
+                            h.world.index,
+                            g,
+                            here,
+                            route_goal,
+                            &forced,
+                            &nav.graph,
+                            h.phys,
+                            None,
+                            &openable_doors,
+                            &mut forced_failed_portal,
+                        )
+                        .map(|(route, _)| route),
+                        None => nav.graph.find_path(here, w.goal, &forced).map(RouteProgress::Complete).map_err(RouteFailure::Native),
+                    })
                 });
-                if !matches!(forced_found, Err(RouteFailure::Pending(_))) { w.door_search.reset(); }
+                if !matches!(forced_found, Err(RouteFailure::Pending(_))) {
+                    w.door_search.reset();
+                    w.terrain.reset_physical();
+                }
                 if let Some(bad_door) = forced_failed_portal {
                     nvf_oblivion::pilot::blacklist_disabled_door(
                         &mut w.tried,
@@ -3864,7 +3898,11 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     }
                     Ok(progress) => (progress, true),
                     Err(RouteFailure::Pending(reason)) => {
-                        w.door_search.retry_pending(e);
+                        if w.terrain.has_active_physical() {
+                            w.terrain.retry_physical_pending(e);
+                        } else {
+                            w.door_search.retry_pending(e);
+                        }
                         w.portal_queue = proposal;
                         (h.intent.forward, h.intent.right) = (0., 0.);
                         if bounded && !w.traversal.pending(reason) {
@@ -6712,7 +6750,7 @@ fn people_in_the_way(phys: &mut PhysState, eye: [f32; 3], at: [f32; 3], target: 
 
 /// One frame of shooting at an actor: nearer while it is out of range, the view on its
 /// trunk and the trigger pulled when in range. `Some(why)`: the actor cannot be reached.
-fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk) -> Option<String> {
+fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk, defending: bool) -> Option<String> {
     // Oblivion's looser melee (height, aim without a hit volume, a nearer second approach)
     // is its own: New Vegas's walkthrough fights keep their rules (TES4Forever #13).
     let oblivion = nvf_assets::data::oblivion_game();
@@ -6909,7 +6947,12 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
             let between = at.map(|at| people_in_the_way(h.phys, eye, at, target)).unwrap_or_default();
             let first = between.into_iter().find(|w| h.game(|g| !g.is_dead(FormId(*w))).unwrap_or(true));
             let blocker = match strike {
-                Some(PilotStrike::Intercepted(id)) => Some(id.0),
+                Some(PilotStrike::Intercepted(id)) => {
+                    if oblivion_hooks::retarget_melee_interceptor(p, h, f, w, defending, id) {
+                        return None;
+                    }
+                    Some(id.0)
+                }
                 _ => first.filter(|w| !hostile(h, *w)),
             };
             if let Some(who) = blocker {
@@ -6934,9 +6977,7 @@ fn engage(p: &mut Pilot, h: &mut Hands, name: &str, f: &mut Fight, w: &mut Walk)
                 view.input.current = Some(target);
             }
             // The trigger is pulled and let go, as for a weapon that fires once a pull.
-            if oblivion && matches!(p.actions.get(p.i), Some(Action::Attack { .. })) {
-                nvf_oblivion::pilot::melee_input(h.control, p.now - since);
-            } else {
+            if !oblivion_hooks::drive_melee_trigger(p, h, since) {
                 h.control.trigger = ((p.now - since) * 6.0) as i64 % 2 == 0;
             }
             // Closer only when the shots miss: a target losing health is fought from where
@@ -7030,11 +7071,14 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
     };
     let door = match explicit_door(p, h, a.target) { Ok(hint) => hint.is_some(), Err(_) => return Some(false) };
     let object = door || chair || a.seated || (nvf_assets::data::oblivion_game() && aim_object(h.sim, a.target, h.here().space));
-    if object {
+    if object || a.retry.is_some() || a.retried {
         let here = h.here();
         let world = h.world;
-        if !h.sim.present(a.target.0) || h.game(|g| where_is(g, a.target)
-            .and_then(|(cell, _)| crate::nav::space_of_cell(world, cell?.0))).flatten() != Some(here.space)
+        if (object || a.retry.is_some())
+            && (!h.sim.present(a.target.0)
+                || h.game(|g| where_is(g, a.target)
+                    .and_then(|(cell, _)| crate::nav::space_of_cell(world, cell?.0)))
+                    .flatten() != Some(here.space))
         {
             return Some(false);
         }
@@ -7158,19 +7202,23 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
         match h.game(|g| where_is(g, target).map(|(_, pos)| aim_candidate(g, target, pos, index))).flatten() {
             Some(Some(point)) => point,
             None if index < AIM_HEIGHTS.len() => return None,
-            _ if !door && !a.seated && a.points.is_some() && !a.retried && !h.locks.movement => {
-                let here = h.here();
-                let Some(at) = h.nav.and_then(|nav| nav.pathgrids.as_ref()).and_then(|grid|
-                    nvf_oblivion::pilot::object_view_step(
-                        h.phys, grid, here, target, h.player.eye(), h.control.crosshair.as_ref(),
-                    )
-                ) else { return Some(false) };
-                a.retried = true;
-                a.retry = Some((at, p.now + 2.0));
-                a.window.reset();
-                return None;
-            }
-            _ => return Some(false),
+            _ => match oblivion_hooks::actor_blocked_aim_retry(p, a, h, target, door, miss) {
+                Some(true) => return None,
+                Some(false) => return Some(false),
+                None if !door && !a.seated && a.points.is_some() && !a.retried && !h.locks.movement => {
+                    let here = h.here();
+                    let Some(at) = h.nav.and_then(|nav| nav.pathgrids.as_ref()).and_then(|grid|
+                        nvf_oblivion::pilot::object_view_step(
+                            h.phys, grid, here, target, h.player.eye(), h.control.crosshair.as_ref(),
+                        )
+                    ) else { return Some(false) };
+                    a.retried = true;
+                    a.retry = Some((at, p.now + 2.0));
+                    a.window.reset();
+                    return None;
+                }
+                None => return Some(false),
+            },
         }
     };
     let cross: Option<Crosshair> = h.control.crosshair;
@@ -11088,7 +11136,7 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
         p.phase = Phase::Fight(f, w);
         return None;
     }
-    if let Some(why) = engage(p, h, name, &mut f, &mut w) {
+    if let Some(why) = engage(p, h, name, &mut f, &mut w, false) {
         if input_only {
             h.control.trigger = false;
             return Some(Some(why));
@@ -11968,7 +12016,7 @@ fn deadline_reached(started: std::time::Instant, now: std::time::Instant, deadli
 /// `--pilot-minutes` of real wall-clock time are up: the game exits, and [`report_on_exit`]
 /// writes the report with where the run stopped (`run_ended`). Uses `Instant::now()` rather
 /// than `Time<Real>` because `--pilot-speed` advances Bevy's clock with `ManualDuration`.
-fn out_of_time(pilot: Res<Pilot>, mut exit: MessageWriter<AppExit>, mut told: Local<bool>) {
+fn out_of_time(mut pilot: ResMut<Pilot>, mut exit: MessageWriter<AppExit>, mut told: Local<bool>) {
     if pilot.done || pilot.stopping() || *told {
         return;
     }
@@ -11976,6 +12024,7 @@ fn out_of_time(pilot: Res<Pilot>, mut exit: MessageWriter<AppExit>, mut told: Lo
         return;
     };
     *told = true;
+    pilot.policy.mark_time_expired();
     info!("pilot: {:.1} minutes of real time are up (--pilot-minutes): the run ends at step {}", elapsed / 60.0, pilot.i);
     exit.write(AppExit::Success);
 }
@@ -12604,14 +12653,14 @@ fn drive(
             p.pending_save_done = Some(msg.result.clone().map(|()| msg.path.clone()));
         }
     }
-    if p.stopping() { return; }
+    if p.stopping() || p.policy.time_expired() { return; }
     // Unconditional next-frame verification for any pending assisted intervention,
     // evaluated before arrest/menu/dialogue handling, `step()`, or `finish_chain()`.
     if p.supervisor.has_unresolved_receipt() {
         let cur_space = space_of(&location);
         let cur_pos = phys.player.as_ref().map_or(player.feet, |c| c.feet);
         let grounded_or_swim = phys.player.as_ref().is_some_and(|c| c.grounded || c.swimming);
-        let (cur_health, dialogue_open, dead) = script
+        let (cur_health, dialogue_open, dead, is_oblivion, passive_journal) = script
             .rt
             .as_mut()
             .map(|rt| {
@@ -12624,17 +12673,26 @@ fn drive(
                                 .then(|| g.health_now_and_full(FormId::PLAYER_REF).0 as f32),
                             g.dialogue.is_some(),
                             g.is_dead(FormId::PLAYER_REF),
+                            g.is_oblivion(),
+                            nvf_oblivion::pilot::supervised::passive_arrival_journal_notice(g),
                         )
                     })
                 })
             })
-            .unwrap_or((None, false, false));
-        let unexpected = *state.get() != PlayState::Playing
-            || paused.0
-            || loading.active()
-            || locks.movement
-            || dialogue_open
-            || dead;
+            .unwrap_or((None, false, false, false, false));
+        let unexpected = nvf_oblivion::pilot::supervised::post_intervention_unexpected_state(
+            is_oblivion,
+            *state.get() == PlayState::Playing,
+            *state.get() == PlayState::Menu,
+            paused.0,
+            loading.active(),
+            locks.movement,
+            dialogue_open,
+            dead,
+            overlay.as_deref().is_some_and(|o| o.active.is_some()),
+            picking.as_deref().is_some_and(|s| s.0.is_some()),
+            passive_journal,
+        );
         if let Err(why) = p.supervisor.verify_next_frame(cur_space, cur_pos, cur_health, grounded_or_swim, unexpected) {
             control.trigger = false;
             if matches!(p.actions.get(p.i), Some(Action::SneakActivate { .. })) {
@@ -13400,9 +13458,9 @@ fn drive(
                     p.given_up.push(who);
                 }
             } else {
-                if engage(p, &mut h, "the attacker", &mut f, &mut w).is_some() {
+                if engage(p, &mut h, "the attacker", &mut f, &mut w, true).is_some() {
                     // Out of reach: left alone from now on.
-                    p.given_up.push(who);
+                    p.given_up.push(f.target);
                     h.control.trigger = false;
                     return;
                 }
@@ -13414,8 +13472,9 @@ fn drive(
                 // [observed]).
                 let through_door = w.locked_way || w.cut || (!nvf_assets::data::oblivion_game() && w.follower.as_ref().is_some_and(|fl| fl.path.legs.len() > 1));
                 if through_door && !f.afar {
-                    info!("pilot: step {}: the way to the attacker {who} goes through a door: left alone, the step goes on", p.i);
-                    p.given_up.push(who);
+                    let active_who = f.target;
+                    info!("pilot: step {}: the way to the attacker {active_who} goes through a door: left alone, the step goes on", p.i);
+                    p.given_up.push(active_who);
                     h.control.trigger = false;
                     return;
                 }
@@ -14098,7 +14157,7 @@ fn follow_fight(p: &mut Pilot, f: &mut Follow, h: &mut Hands, foes: &[(u32, [f32
         p.finding("follow_fight_long", format!("the guest fought {name} {:08X} for {FOLLOW_FIGHT_SECS:.0} s and it still stands in the host's world: left", target.0));
         return false;
     }
-    if let Some(why) = engage(p, h, &name, &mut fight, &mut w) {
+    if let Some(why) = engage(p, h, &name, &mut fight, &mut w, false) {
         h.control.trigger = false;
         f.fights_left += 1;
         f.left_foes.push(target.0);
@@ -14763,5 +14822,159 @@ mod lockpick_menu_state_tests {
         assert_eq!(w.logical_leg, 1);
         w.follower = None;
         assert_eq!(w.logical_leg, 1);
+    }
+}
+
+#[cfg(test)]
+mod t14_lifecycle_schedule_tests {
+    use super::*;
+    use nvf_oblivion::pilot::{AssistanceConfig, MovementSupervisor, PilotNavigationPolicy};
+
+    fn installed_pilot_app(pilot: Pilot) -> App {
+        let mut app = App::new();
+        let script = nvf_play::script::fixtures::over_plugins(&[]);
+        let (forms, refs) = {
+            let game = &script.rt.as_ref().unwrap().game;
+            (game.world.forms, game.world.placed)
+        };
+        let sim = SimState {
+            forms,
+            refs,
+            world: fnv_sim::World::new(forms, refs, Default::default()),
+        };
+        app.add_plugins(bevy::time::TimePlugin)
+            .add_message::<AppExit>()
+            .insert_resource(State::new(PlayState::Playing))
+            .init_resource::<NextState<PlayState>>()
+            .init_resource::<Loading>()
+            .insert_resource(nvf_play::pause::Paused(false))
+            .insert_resource(script)
+            .insert_resource(sim)
+            .init_resource::<PhysState>()
+            .insert_resource(Player {
+                heading: 0.0,
+                pitch: 0.0,
+                eye_height: 64.0,
+                feet: [0.0; 3],
+                body_eye: None,
+                body_view: None,
+                placed: None,
+            })
+            .init_resource::<MoveIntent>()
+            .init_resource::<PlayerControl>()
+            .init_resource::<ControlLocks>()
+            .init_resource::<bevy::diagnostic::FrameCount>()
+            .insert_resource(Location { world: 1, interior: None })
+            .init_resource::<Target>()
+            .insert_resource(crate::outfits::tests::empty_world_data())
+            .init_resource::<nvf_play::doors::Doors>()
+            .init_resource::<nvf_play::script_hud::ScriptHud>()
+            .init_resource::<nvf_play::terminal::TerminalScreen>()
+            .init_resource::<nvf_play::wait::WaitMenu>()
+            .init_resource::<nvf_play::menu::ActiveMenu>()
+            .insert_resource(nvf_play::player::StatSpeed(1.0, 1.0, 1.0))
+            .add_message::<TravelRequest>()
+            .add_message::<nvf_play::save::SaveRequest>()
+            .add_message::<nvf_play::save::SaveDone>()
+            .add_message::<nvf_play::terminal::TerminalInput>()
+            .add_message::<nvf_play::wait::OpenWait>()
+            .add_message::<nvf_play::wait::WaitInput>()
+            .add_message::<nvf_play::world_sounds::Activated>()
+            .add_message::<nvf_play::menu::MenuInput>();
+        install(&mut app, pilot);
+        app
+    }
+
+    #[test]
+    fn t14_install_registers_finish_stopped_for_supervised_off_only() {
+        for pre_existing_error in [false, true] {
+            let mut pilot = Pilot::new(Vec::new(), None, false);
+            pilot.actions = vec![Action::Note { text: "probe".into() }];
+            pilot.ops = vec!["note".into()];
+            pilot.policy.fail_fast = FailFast::Off;
+            pilot.supervisor = MovementSupervisor::new(
+                Some(PilotNavigationPolicy::Assisted),
+                AssistanceConfig::default(),
+                None,
+            );
+            let mut app = installed_pilot_app(pilot);
+            {
+                let mut p = app.world_mut().resource_mut::<Pilot>();
+                halt_invalidated_attempt(&mut p, "invalid landing".into());
+            }
+            if pre_existing_error {
+                app.world_mut().write_message(AppExit::error());
+            }
+            app.update();
+            let p = app.world().resource::<Pilot>();
+            assert!(p.done, "real finish_stopped must finalize supervised FailFast::Off runs");
+            assert_eq!(p.chains_done, 1);
+            assert!(
+                !p.findings.iter().any(|f| f["kind"] == "run_ended"),
+                "finish_stopped must run before report_on_exit"
+            );
+            let exits = app.world().resource::<Messages<AppExit>>();
+            assert_eq!(exits.len(), 1);
+            assert_eq!(
+                exits.iter_current_update_messages().next().unwrap().is_error(),
+                pre_existing_error
+            );
+        }
+
+        let mut legacy = Pilot::new(Vec::new(), None, false);
+        legacy.policy.fail_fast = FailFast::Off;
+        legacy.supervisor = MovementSupervisor::new(None, AssistanceConfig::default(), None);
+        let mut legacy_app = installed_pilot_app(legacy);
+        legacy_app.world_mut().resource_mut::<Pilot>().policy.fail_fast = FailFast::Stopping;
+        legacy_app.update();
+        let lp = legacy_app.world().resource::<Pilot>();
+        assert!(!lp.done, "unsupervised FailFast::Off must not install finish_stopped");
+        assert_eq!(lp.chains_done, 0);
+        assert!(legacy_app.world().resource::<Messages<AppExit>>().is_empty());
+
+        let mut armed = Pilot::new(Vec::new(), None, false);
+        armed.policy.fail_fast = FailFast::Armed;
+        armed.supervisor = MovementSupervisor::new(None, AssistanceConfig::default(), None);
+        let mut armed_app = installed_pilot_app(armed);
+        armed_app.world_mut().resource_mut::<Pilot>().policy.fail_fast = FailFast::Stopping;
+        armed_app.update();
+        let ap = armed_app.world().resource::<Pilot>();
+        assert!(ap.done);
+        assert_eq!(ap.chains_done, 1);
+        assert!(!ap.findings.iter().any(|f| f["kind"] == "run_ended"));
+        assert_eq!(armed_app.world().resource::<Messages<AppExit>>().len(), 1);
+    }
+
+    #[test]
+    fn t14_install_orders_real_out_of_time_before_drive_and_reports_on_exit() {
+        let mut expired = Pilot::new(Vec::new(), None, false);
+        expired.now = SETTLE_SECS;
+        expired.deadline = Some(0.0);
+        expired.given_applied = false;
+        let mut expired_app = installed_pilot_app(expired);
+        expired_app.update();
+        let ep = expired_app.world().resource::<Pilot>();
+        assert!(ep.policy.time_expired(), "real out_of_time must latch time_expired()");
+        assert!(!ep.given_applied, "real out_of_time must prevent real drive from executing");
+        assert!(ep.done, "real report_on_exit must still finalize in Last");
+        assert!(
+            ep.findings.iter().any(|f| f["kind"] == "run_ended"),
+            "real report_on_exit must record run_ended"
+        );
+        let exits = expired_app.world().resource::<Messages<AppExit>>();
+        assert_eq!(exits.len(), 1);
+        assert!(!exits.iter_current_update_messages().next().unwrap().is_error());
+
+        let mut active = Pilot::new(Vec::new(), None, false);
+        active.now = SETTLE_SECS;
+        active.deadline = Some(3600.0);
+        active.given_applied = false;
+        let mut active_app = installed_pilot_app(active);
+        active_app.update();
+        let ap = active_app.world().resource::<Pilot>();
+        assert!(!ap.policy.time_expired());
+        assert!(ap.given_applied, "real drive must execute when deadline has not expired");
+        assert!(!ap.done);
+        assert!(active_app.world().resource::<Messages<AppExit>>().is_empty());
     }
 }

@@ -786,6 +786,9 @@ thread_local! {
 }
 
 pub(crate) fn with_bakes<R>(jobs: &mut DoorBakes, f: impl FnOnce() -> R) -> R {
+    if ACTIVE.with_borrow(|slot| slot.is_some()) {
+        return f();
+    }
     struct Restore<'a>(&'a mut DoorBakes);
     impl Drop for Restore<'_> {
         fn drop(&mut self) {
@@ -881,6 +884,9 @@ fn surface_window(
 ) -> Option<RuntimeNavPath> {
     let body = phys.player.as_ref()?.params;
     let space = from.space;
+    if !from.pos.iter().chain(&to).all(|v| v.is_finite()) {
+        return None;
+    }
     let a = Vec3::from(from.pos);
     let b = Vec3::from(to);
     if a.distance(b) > fnv_world::CELL_SIZE * 1.5
@@ -1185,6 +1191,9 @@ fn local_dive(
         let mut walk = if matches!(from.space, Space::World(_)) {
             surface_route(phys, grid, from, [goal.pos[0], goal.pos[1], float], params)
         } else { None };
+        if deferred() {
+            return None;
+        }
         for (index, &at) in pts
             .iter()
             .enumerate()
@@ -1214,10 +1223,16 @@ fn local_dive(
                 walk = Some(local);
                 break;
             }
+            if deferred() {
+                return None;
+            }
         }
         if walk.is_none() && matches!(from.space, Space::World(_)) {
             if let Some(p) = shore::offshore(phys, grid, from, goal, params, pts) {
                 return Some(p);
+            }
+            if deferred() {
+                return None;
             }
         }
         let walk = walk.or_else(|| {
@@ -1280,6 +1295,9 @@ fn local_dive(
                         let Some(detour) =
                             surface_route(phys, grid, Place { pos: start, ..from }, top, params)
                         else {
+                            if deferred() {
+                                return None;
+                            }
                             continue;
                         };
                         prefix.extend(detour.points);
@@ -1364,11 +1382,17 @@ pub(crate) fn reconnect(
         if let Some(local) = surface_route(phys, grid, from, target.pos, params) {
             return Some(path(from.space, local.points, local.expanded));
         }
+        if deferred() {
+            return None;
+        }
         if params.water {
             if let Some(at) = swimmer_start(phys, grid, from).filter(|p| p.pos != from.pos) {
                 if let Some(mut walk) = surface_route(phys, grid, at, target.pos, params) {
                     walk.points.insert(0, from.pos);
                     return Some(path(from.space, walk.points, walk.expanded));
+                }
+                if deferred() {
+                    return None;
                 }
             }
         }
@@ -1376,6 +1400,9 @@ pub(crate) fn reconnect(
         // limit must not suppress an activation stop on a longer walk.
         if let Some(p) = hinge_route(phys, grid, nav, from, target.pos, params) {
             return Some(p);
+        }
+        if deferred() {
+            return None;
         }
         if dist(from.pos, target.pos) <= MAX_RUNTIME_EXTERIOR_RANGE {
             let mut retry = None;
@@ -1386,10 +1413,16 @@ pub(crate) fn reconnect(
                 result.goal_snap = dist(*result.legs[0].points.last()?, target.pos);
                 return Some(result);
             }
+            if deferred() {
+                return None;
+            }
             if let Some(uphill) = retry.as_ref().and_then(|mesh| {
                 ascend(phys, grid, from, target.pos, params, mesh)
             }) {
                 return Some(uphill);
+            }
+            if deferred() {
+                return None;
             }
         }
         // A courtyard can be separated by solid masonry even without SBSP.
@@ -1504,6 +1537,9 @@ pub(crate) fn reconnect(
         }
         let start = rise.unwrap_or(from);
         let Some(mut local) = surface_route(phys, grid, start, near.pos, &local_params) else {
+            if deferred() {
+                return None;
+            }
             if rise.is_some() {
                 continue;
             }
@@ -1515,6 +1551,9 @@ pub(crate) fn reconnect(
                     approach.length += tail.length;
                     approach.expanded += tail.expanded;
                     return continue_through(grid, nav, approach, goal, params, &chain);
+                }
+                if deferred() {
+                    return None;
                 }
             }
             continue;
@@ -2045,6 +2084,9 @@ pub(crate) fn hinge_route(
     let body = phys.player.as_ref()?.params;
     for id in eligible {
         let Some(local) = local_surface(phys, grid, from, to, params, None, &[id]) else {
+            if deferred() {
+                return None;
+            }
             continue;
         };
         let q = phys.world.queries_no_hitvol();

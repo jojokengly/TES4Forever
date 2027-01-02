@@ -2045,6 +2045,92 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Chronologically advance unloaded TES4 resident schedules across a fast-travel
+    /// clock jump from `before` through the world's current calendar (up to `hours`),
+    /// stepping in bounded hourly increments so multi-hop unloaded actors cross
+    /// authorized doors and reach scheduled destinations during the journey rather than
+    /// remaining parked in starting interiors until post-arrival ticks [design].
+    ///
+    /// Preserves any calendar globals intentionally written by package scripts during
+    /// intermediate steps and leaves Fallout: New Vegas / Fallout 3 untouched (returns `0`).
+    pub fn catch_up_fast_travel_schedules(
+        &mut self,
+        before: fnv_sim::clock::Calendar,
+        hours: f64,
+    ) -> usize {
+        if !self.is_oblivion() || !self.runs_packages() {
+            return 0;
+        }
+        if !hours.is_finite() || hours <= 0.0 {
+            return 0;
+        }
+        if !before.year.is_finite()
+            || !before.month.is_finite()
+            || !before.day.is_finite()
+            || !before.hour.is_finite()
+            || !before.days_passed.is_finite()
+        {
+            return 0;
+        }
+        let Ok(final_cal) = self.world.calendar() else {
+            return 0;
+        };
+        if !final_cal.hour.is_finite() || !final_cal.days_passed.is_finite() {
+            return 0;
+        }
+        let elapsed_hours =
+            (f64::from(final_cal.days_passed) - f64::from(before.days_passed)) * 24.0;
+        if !elapsed_hours.is_finite() || elapsed_hours <= 1e-6 {
+            return 0;
+        }
+        let clamped_hours = elapsed_hours.min(hours);
+        let substeps = clamped_hours
+            .ceil()
+            .clamp(1.0, MAX_FAST_TRAVEL_CATCHUP_STEPS as f64) as usize;
+        let step_hours = clamped_hours / (substeps as f64);
+        let mut target_cal = final_cal;
+        let mut steps = 0usize;
+
+        for step_idx in 0..substeps {
+            let step_cal = if step_idx == 0 {
+                before
+            } else {
+                before.advance(step_hours * (step_idx as f64))
+            };
+            if step_idx > 0
+                && f64::from(step_cal.days_passed) >= f64::from(target_cal.days_passed) - 1e-7
+            {
+                break;
+            }
+            if self.world.set_calendar(step_cal).is_err() {
+                break;
+            }
+            self.end_timed_packages();
+            self.low_travel_scan(true);
+            steps += 1;
+            if let Ok(after) = self.world.calendar() {
+                let (merged, mutated) = merge_script_calendar_edits(step_cal, after, target_cal);
+                if mutated {
+                    target_cal = merged;
+                    break;
+                }
+            }
+        }
+
+        if self
+            .world
+            .calendar()
+            .ok()
+            .is_none_or(|cur| !calendar_bits_eq(cur, target_cal))
+        {
+            let _ = self.world.set_calendar(target_cal);
+        }
+        self.end_timed_packages();
+        self.low_travel_scan(true);
+        self.adjacent_door_schedules();
+        steps + 1
+    }
+
     /// The periodic package choice, from [`Game::tick`]: every actor chooses when it is
     /// first seen and when its cell loads ([`Game::cells_loaded_choose`]); one in the loaded
     /// area then every `package_interval` seconds from its last choice, one out of it every
@@ -2236,6 +2322,40 @@ impl<'a> Game<'a> {
     }
 }
 
+/// Maximum chronological intermediate catch-up steps performed across one fast-travel
+/// clock jump so multi-day journeys stay O(1)-bounded while advancing multi-hop
+/// unloaded TES4 schedules across intermediate hour boundaries [design].
+const MAX_FAST_TRAVEL_CATCHUP_STEPS: usize = 24;
+
+fn calendar_bits_eq(a: fnv_sim::clock::Calendar, b: fnv_sim::clock::Calendar) -> bool {
+    a.year.to_bits() == b.year.to_bits()
+        && a.month.to_bits() == b.month.to_bits()
+        && a.day.to_bits() == b.day.to_bits()
+        && a.hour.to_bits() == b.hour.to_bits()
+        && a.days_passed.to_bits() == b.days_passed.to_bits()
+}
+
+fn merge_script_calendar_edits(
+    snap: fnv_sim::clock::Calendar,
+    after: fnv_sim::clock::Calendar,
+    fallback: fnv_sim::clock::Calendar,
+) -> (fnv_sim::clock::Calendar, bool) {
+    let year_changed = after.year.to_bits() != snap.year.to_bits();
+    let month_changed = after.month.to_bits() != snap.month.to_bits();
+    let day_changed = after.day.to_bits() != snap.day.to_bits();
+    let hour_changed = after.hour.to_bits() != snap.hour.to_bits();
+    let days_changed = after.days_passed.to_bits() != snap.days_passed.to_bits();
+    let any_changed = year_changed || month_changed || day_changed || hour_changed || days_changed;
+    let merged = fnv_sim::clock::Calendar {
+        year: if year_changed { after.year } else { fallback.year },
+        month: if month_changed { after.month } else { fallback.month },
+        day: if day_changed { after.day } else { fallback.day },
+        hour: if hour_changed { after.hour } else { fallback.hour },
+        days_passed: if days_changed { after.days_passed } else { fallback.days_passed },
+    };
+    (merged, any_changed)
+}
+
 /// Whether `base` is an actor base: an NPC_, a CREA, or a leveled list of them (LVLN,
 /// LVLC), whose placed reference stands for one of its entries (`crate::templates`).
 pub fn is_actor_base(forms: &fnv_sim::FormStore, base: FormId) -> bool {
@@ -2350,6 +2470,503 @@ mod oblivion_package_cadence_tests {
             advance(&mut g, 21.5);
             assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p2), "FNV loaded actor must switch by 21.5 s");
             assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p1), "FNV unloaded actor must remain on 120 s cadence");
+        }
+    }
+}
+
+#[cfg(test)]
+mod t15_fast_travel_catchup_tests {
+    use super::*;
+    use crate::data::GameData;
+    use crate::game::{Game, GameConfig};
+    use crate::snapshot_serde::{snapshot_from_slice, snapshot_to_vec};
+    use fnv_esm::{raw::HeaderFormat, LoadOrder, Plugin, Schema};
+    use fnv_script::FunctionTable;
+    use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+    use std::path::Path;
+
+    const TES4_ACBS_NO_LOW_LEVEL: u32 = 1 << 5;
+    const PK_TRAVEL: u8 = 6;
+
+    fn sub(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn cstr(s: &str) -> Vec<u8> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    }
+
+    fn rec(sig: &[u8; 4], id: u32, flags: u32, body: &[u8], tes4: bool) -> Vec<u8> {
+        let hdr = if tes4 { 20 } else { 24 };
+        let mut out = Vec::with_capacity(hdr + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        if !tes4 {
+            out.extend_from_slice(&15u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn grup(label: [u8; 4], kind: u32, body: &[u8], tes4: bool) -> Vec<u8> {
+        let hdr = if tes4 { 20 } else { 24 };
+        let mut out = Vec::with_capacity(hdr + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((hdr + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        if !tes4 {
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn pose(pos: [f32; 3]) -> [u8; 24] {
+        let mut b = [0u8; 24];
+        b[0..4].copy_from_slice(&pos[0].to_le_bytes());
+        b[4..8].copy_from_slice(&pos[1].to_le_bytes());
+        b[8..12].copy_from_slice(&pos[2].to_le_bytes());
+        b
+    }
+
+    fn xtel(partner: u32, pos: [f32; 3], tes4: bool) -> Vec<u8> {
+        let mut b = vec![0u8; if tes4 { 28 } else { 32 }];
+        b[0..4].copy_from_slice(&partner.to_le_bytes());
+        b[4..8].copy_from_slice(&pos[0].to_le_bytes());
+        b[8..12].copy_from_slice(&pos[1].to_le_bytes());
+        b[12..16].copy_from_slice(&pos[2].to_le_bytes());
+        b
+    }
+
+    fn xloc_tes4(level: u8, key: u32) -> [u8; 12] {
+        let mut b = [0u8; 12];
+        b[0] = level;
+        b[4..8].copy_from_slice(&key.to_le_bytes());
+        b
+    }
+
+    fn glob(id: u32, edid: &str, val: f32, tes4: bool) -> Vec<u8> {
+        rec(
+            b"GLOB",
+            id,
+            0,
+            &[sub(b"EDID", &cstr(edid)), sub(b"FNAM", b"f"), sub(b"FLTV", &val.to_le_bytes())].concat(),
+            tes4,
+        )
+    }
+
+    fn pack_travel(id: u32, edid: &str, target_ref: u32, start_hour: u8, dur: u8, tes4: bool) -> Vec<u8> {
+        let mut pkdt = [0u8; 8];
+        pkdt[4] = PK_TRAVEL;
+        let mut pldt = [0u8; 12];
+        pldt[4..8].copy_from_slice(&target_ref.to_le_bytes());
+        let psdt = [255u8, 255, 0, start_hour, dur, 0, 0, 0];
+        rec(
+            b"PACK",
+            id,
+            0,
+            &[
+                sub(b"EDID", &cstr(edid)),
+                sub(b"PKDT", &pkdt),
+                sub(b"PLDT", &pldt),
+                sub(b"PSDT", &psdt),
+            ]
+            .concat(),
+            tes4,
+        )
+    }
+
+    fn cell_block(cid: u32, edid: &str, refs: &[u8], tes4: bool) -> Vec<u8> {
+        let c = rec(
+            b"CELL",
+            cid,
+            0,
+            &[sub(b"EDID", &cstr(edid)), sub(b"DATA", &[1])].concat(),
+            tes4,
+        );
+        let pers = grup(cid.to_le_bytes(), 8, refs, tes4);
+        let kids = grup(cid.to_le_bytes(), 6, &pers, tes4);
+        [c, kids].concat()
+    }
+
+    struct RigIds {
+        actor: FormId,
+        pkg_court: FormId,
+        cell_private: FormId,
+        cell_middle: FormId,
+        cell_court: FormId,
+        cell_alt: FormId,
+        cell_outside: FormId,
+        seat_alt: FormId,
+    }
+
+    fn build_multihop_plugins(
+        base: u32,
+        title: &str,
+        tes4: bool,
+        give_key: bool,
+        lock_doors: bool,
+        no_low_level: bool,
+        override_to_alt: bool,
+    ) -> (Vec<Plugin>, RigIds) {
+        let key_base = base + 1;
+        let door_base = base + 2;
+        let furn_base = base + 3;
+        let npc_base = base + 4;
+        let pkg_court = base + 5;
+        let actor_ref = base + 10;
+        let cell_private = base + 20;
+        let cell_middle = base + 21;
+        let cell_court = base + 22;
+        let cell_alt = base + 23;
+        let cell_outside = base + 24;
+        let door_pm = base + 30;
+        let door_mp = base + 31;
+        let door_mc = base + 32;
+        let door_cm = base + 33;
+        let door_ma = base + 34;
+        let door_am = base + 35;
+        let seat_court = base + 40;
+        let seat_alt = base + 41;
+
+        let make_header = |masters: &[&str]| {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&(if tes4 { 1.0f32 } else { 1.34f32 }).to_le_bytes());
+            hedr.extend_from_slice(&1u32.to_le_bytes());
+            hedr.extend_from_slice(&0x800u32.to_le_bytes());
+            let mut body = sub(b"HEDR", &hedr);
+            for m in masters {
+                body.extend_from_slice(&sub(b"MAST", &cstr(m)));
+                body.extend_from_slice(&sub(b"DATA", &[0u8; 8]));
+            }
+            let flags = if masters.is_empty() { 1 } else { 0 };
+            rec(b"TES4", 0, flags, &body, tes4)
+        };
+
+        let globs = [
+            glob(base + 80, "GameYear", 433.0, tes4),
+            glob(base + 81, "GameMonth", 7.0, tes4),
+            glob(base + 82, "GameDay", 27.0, tes4),
+            glob(base + 83, "GameDaysPassed", 1.0, tes4),
+            glob(base + 84, "GameHour", 12.0, tes4),
+            glob(base + 85, "TimeScale", 30.0, tes4),
+        ]
+        .concat();
+        let key = rec(
+            b"KEYM",
+            key_base,
+            0,
+            &[sub(b"EDID", &cstr(&format!("{title}Key"))), sub(b"FULL", &cstr("Suite Key"))].concat(),
+            tes4,
+        );
+        let door = rec(
+            b"DOOR",
+            door_base,
+            0,
+            &[sub(b"EDID", &cstr(&format!("{title}Door"))), sub(b"FULL", &cstr("Hall Door"))].concat(),
+            tes4,
+        );
+        let furn = rec(
+            b"FURN",
+            furn_base,
+            0,
+            &[sub(b"EDID", &cstr(&format!("{title}Chair"))), sub(b"FULL", &cstr("High Seat"))].concat(),
+            tes4,
+        );
+        let pack = pack_travel(pkg_court, &format!("{title}Audience"), seat_court, 8, 10, tes4);
+
+        let mut npc_body = [
+            sub(b"EDID", &cstr(&format!("{title}Npc"))),
+            sub(b"FULL", &cstr(title)),
+            sub(b"PKID", &pkg_court.to_le_bytes()),
+        ]
+        .concat();
+        if tes4 {
+            let mut acbs = [0u8; 16];
+            if no_low_level {
+                acbs[0..4].copy_from_slice(&TES4_ACBS_NO_LOW_LEVEL.to_le_bytes());
+            }
+            npc_body.extend_from_slice(&sub(b"ACBS", &acbs));
+        }
+        if give_key {
+            let mut cnto = [0u8; 8];
+            cnto[0..4].copy_from_slice(&key_base.to_le_bytes());
+            cnto[4..8].copy_from_slice(&1i32.to_le_bytes());
+            npc_body.extend_from_slice(&sub(b"CNTO", &cnto));
+        }
+        let npc = rec(b"NPC_", npc_base, 0, &npc_body, tes4);
+
+        let make_door_ref = |id: u32, partner: u32, pos: [f32; 3], land: [f32; 3], locked: bool| {
+            let mut body = [
+                sub(b"NAME", &door_base.to_le_bytes()),
+                sub(b"XTEL", &xtel(partner, land, tes4)),
+                sub(b"DATA", &pose(pos)),
+            ]
+            .concat();
+            if locked && tes4 {
+                body.extend_from_slice(&sub(b"XLOC", &xloc_tes4(60, key_base)));
+            }
+            rec(b"REFR", id, 0x0400, &body, tes4)
+        };
+        let actor_rec = rec(
+            b"ACHR",
+            actor_ref,
+            0x0400,
+            &[sub(b"NAME", &npc_base.to_le_bytes()), sub(b"DATA", &pose([0.0, 0.0, 0.0]))].concat(),
+            tes4,
+        );
+        let seat_court_rec = rec(
+            b"REFR",
+            seat_court,
+            0x0400,
+            &[sub(b"NAME", &furn_base.to_le_bytes()), sub(b"DATA", &pose([1200.0, 0.0, 0.0]))].concat(),
+            tes4,
+        );
+        let seat_alt_rec = rec(
+            b"REFR",
+            seat_alt,
+            0x0400,
+            &[sub(b"NAME", &furn_base.to_le_bytes()), sub(b"DATA", &pose([900.0, 0.0, 0.0]))].concat(),
+            tes4,
+        );
+
+        // Hop 1: 2400 u (~0.586 h); Hop 2: 2200 u (~0.537 h); Final approach: 1200 u (~0.293 h).
+        let private_refs = [
+            actor_rec,
+            make_door_ref(door_pm, door_mp, [2400.0, 0.0, 0.0], [0.0, 0.0, 0.0], lock_doors),
+        ]
+        .concat();
+        let middle_refs = [
+            make_door_ref(door_mp, door_pm, [0.0, 0.0, 0.0], [2400.0, 0.0, 0.0], lock_doors),
+            make_door_ref(door_mc, door_cm, [2200.0, 0.0, 0.0], [0.0, 0.0, 0.0], lock_doors),
+            make_door_ref(door_ma, door_am, [1800.0, 0.0, 0.0], [0.0, 0.0, 0.0], lock_doors),
+        ]
+        .concat();
+        let court_refs = [
+            make_door_ref(door_cm, door_mc, [0.0, 0.0, 0.0], [2200.0, 0.0, 0.0], lock_doors),
+            seat_court_rec,
+        ]
+        .concat();
+        let alt_refs = [
+            make_door_ref(door_am, door_ma, [0.0, 0.0, 0.0], [1800.0, 0.0, 0.0], lock_doors),
+            seat_alt_rec,
+        ]
+        .concat();
+        let cells = [
+            cell_block(cell_private, &format!("{title}Private"), &private_refs, tes4),
+            cell_block(cell_middle, &format!("{title}Gallery"), &middle_refs, tes4),
+            cell_block(cell_court, &format!("{title}Court"), &court_refs, tes4),
+            cell_block(cell_alt, &format!("{title}AltHall"), &alt_refs, tes4),
+            cell_block(cell_outside, &format!("{title}Outside"), &[], tes4),
+        ]
+        .concat();
+
+        let mut raw = make_header(&[]);
+        for (sig, body) in [
+            (*b"GLOB", globs),
+            (*b"KEYM", key),
+            (*b"DOOR", door),
+            (*b"FURN", furn),
+            (*b"PACK", pack),
+            (*b"NPC_", npc),
+            (*b"CELL", cells),
+        ] {
+            raw.extend_from_slice(&grup(sig, 0, &body, tes4));
+        }
+        let mut plugins = vec![Plugin::parse(&raw, "T15Court.esm".into()).unwrap()];
+        if override_to_alt {
+            let mut ov = make_header(&["T15Court.esm"]);
+            let alt_pack = pack_travel(pkg_court, &format!("{title}Audience"), seat_alt, 8, 10, tes4);
+            ov.extend_from_slice(&grup(*b"PACK", 0, &alt_pack, tes4));
+            plugins.push(Plugin::parse(&ov, "T15CourtOverride.esp".into()).unwrap());
+        }
+        (
+            plugins,
+            RigIds {
+                actor: FormId(actor_ref),
+                pkg_court: FormId(pkg_court),
+                cell_private: FormId(cell_private),
+                cell_middle: FormId(cell_middle),
+                cell_court: FormId(cell_court),
+                cell_alt: FormId(cell_alt),
+                cell_outside: FormId(cell_outside),
+                seat_alt: FormId(seat_alt),
+            },
+        )
+    }
+
+    fn build_env(tes4: bool, plugins: &[Plugin]) -> (GameData, FormStore, RefTable) {
+        let lo = LoadOrder::new(plugins).unwrap();
+        let schema_dir = fnv_esm::schema::schema_dir_for(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas"),
+            if tes4 { HeaderFormat::Tes4 } else { HeaderFormat::Fallout },
+        );
+        let schema = Schema::load_dir(&schema_dir).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let table = FunctionTable::builtin().unwrap();
+        let fns: serde_json::Value = serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+        let data = GameData::build(&lo, &schema, table, &fns, &refs);
+        (data, forms, refs)
+    }
+
+    #[test]
+    fn t15_fast_travel_catchup_multi_hop_keyed_schedule_and_remapped_translated_controls() {
+        for (base, title) in [(0x0041_0000u32, "Sovereign"), (0x0067_0000u32, "Regente")] {
+            let (plugins, ids) = build_multihop_plugins(base, title, true, true, true, false, false);
+            let (data, forms, refs) = build_env(true, &plugins);
+            let cfg = GameConfig { package_interval: Some(PACKAGE_INTERVAL), ..Default::default() };
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            assert_eq!(g.cell_of(ids.actor), Some(ids.cell_private));
+
+            let before = g.world.calendar().unwrap();
+            let after = g.world.advance_hours(5.0).unwrap();
+            let steps = g.catch_up_fast_travel_schedules(before, 5.0);
+
+            assert_eq!(steps, 6, "{title}: expected 5 hourly steps + final pass");
+            assert_eq!(g.world.calendar().unwrap(), after, "{title}: final calendar must be preserved bit-for-bit");
+            assert_eq!(
+                g.cell_of(ids.actor),
+                Some(ids.cell_court),
+                "{title}: 2-hop keyed interior schedule must reach Court hall during 5 h fast travel"
+            );
+            assert_eq!(g.extra.get(&ids.actor).and_then(|e| e.current_package), Some(ids.pkg_court));
+            assert!(
+                g.extra.get(&ids.actor).is_some_and(|e| e.package_goal_met && e.low_trip.is_none()),
+                "{title}: actor must finish final approach with no lingering low_trip"
+            );
+
+            // Cold save/reload persistence: actor remains in Court hall and a repeated jump is idempotent.
+            let snap = snapshot_from_slice(&snapshot_to_vec(&g.snapshot()).unwrap()).unwrap();
+            let world_r = World::restore(&forms, &refs, &snap.sim).unwrap();
+            let mut restored = Game::restore(&data, world_r, cfg, &snap).unwrap();
+            restored.loaded_cells.insert(ids.cell_outside);
+            assert_eq!(restored.cell_of(ids.actor), Some(ids.cell_court));
+            let b2 = restored.world.calendar().unwrap();
+            let _ = restored.world.advance_hours(0.5).unwrap();
+            assert!(restored.catch_up_fast_travel_schedules(b2, 0.5) >= 2);
+            assert_eq!(restored.cell_of(ids.actor), Some(ids.cell_court));
+        }
+    }
+
+    #[test]
+    fn t15_fast_travel_catchup_winning_override_and_negative_controls() {
+        let cfg = GameConfig { package_interval: Some(PACKAGE_INTERVAL), ..Default::default() };
+
+        // 1. Winning override moves destination from Court hall to Alt hall without recompiling.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x0045_0000, "Override", true, true, true, false, true);
+            let (data, forms, refs) = build_env(true, &plugins);
+            assert_eq!(
+                data.package_defs.get(&ids.pkg_court).and_then(|d| d.location).map(|l| l.kind),
+                Some(LocationKind::NearReference(Some(ids.seat_alt)))
+            );
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let _ = g.world.advance_hours(5.0).unwrap();
+            assert!(g.catch_up_fast_travel_schedules(before, 5.0) >= 2);
+            assert_eq!(
+                g.cell_of(ids.actor),
+                Some(ids.cell_alt),
+                "winning plugin override must redirect schedule destination to Alt hall"
+            );
+        }
+
+        // 2. Negative control: missing key keeps actor behind locked door 1.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x0046_0000, "NoKey", true, false, true, false, false);
+            let (data, forms, refs) = build_env(true, &plugins);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let _ = g.world.advance_hours(5.0).unwrap();
+            assert!(g.catch_up_fast_travel_schedules(before, 5.0) >= 2);
+            assert_eq!(
+                g.cell_of(ids.actor),
+                Some(ids.cell_private),
+                "actor lacking XLOC key must never bypass locked castle door"
+            );
+        }
+
+        // 3. Negative control: NoLowLevelProcessing actor stays put while unloaded.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x0047_0000, "NoLow", true, true, true, true, false);
+            let (data, forms, refs) = build_env(true, &plugins);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let _ = g.world.advance_hours(5.0).unwrap();
+            assert!(g.catch_up_fast_travel_schedules(before, 5.0) >= 2);
+            assert_eq!(
+                g.cell_of(ids.actor),
+                Some(ids.cell_private),
+                "NoLowLevelProcessing actor must not move during fast-travel catch-up"
+            );
+        }
+
+        // 4. Negative control: short 0.4 h travel (< 0.586 h hop 1) must NOT teleport across door 1.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x0048_0000, "ShortTrip", true, true, true, false, false);
+            let (data, forms, refs) = build_env(true, &plugins);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let _ = g.world.advance_hours(0.4).unwrap();
+            assert_eq!(g.catch_up_fast_travel_schedules(before, 0.4), 2);
+            assert_eq!(g.cell_of(ids.actor), Some(ids.cell_private));
+            assert!(
+                g.extra.get(&ids.actor).is_some_and(|e| e.low_trip.is_some()),
+                "short trip should leave actor mid-journey in Private wing with active low_trip"
+            );
+            assert_ne!(g.cell_of(ids.actor), Some(ids.cell_middle));
+        }
+
+        // 5. Negative control: FNV (HeaderFormat::Fallout) is a strict no-op even with open doors.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x0049_0000, "FalloutCtrl", false, false, false, false, false);
+            let (data, forms, refs) = build_env(false, &plugins);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let _ = g.world.advance_hours(5.0).unwrap();
+            assert_eq!(
+                g.catch_up_fast_travel_schedules(before, 5.0),
+                0,
+                "FNV/sibling games must return 0 with zero side effects"
+            );
+            assert_eq!(g.cell_of(ids.actor), Some(ids.cell_private));
+        }
+
+        // 6. Negative controls: non-positive / NaN hours, backward calendar, and runs_packages() == false.
+        {
+            let (plugins, ids) = build_multihop_plugins(0x004A_0000, "InvalidArgs", true, true, true, false, false);
+            let (data, forms, refs) = build_env(true, &plugins);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+            g.loaded_cells.insert(ids.cell_outside);
+            let before = g.world.calendar().unwrap();
+            let after = g.world.advance_hours(5.0).unwrap();
+            assert_eq!(g.catch_up_fast_travel_schedules(before, 5.0), 0, "runs_packages() == false must be a no-op");
+            g.cfg.package_interval = Some(PACKAGE_INTERVAL);
+            assert_eq!(g.catch_up_fast_travel_schedules(before, 0.0), 0);
+            assert_eq!(g.catch_up_fast_travel_schedules(before, -3.0), 0);
+            assert_eq!(g.catch_up_fast_travel_schedules(before, f64::NAN), 0);
+            assert_eq!(g.catch_up_fast_travel_schedules(after, 5.0), 0);
+            assert_eq!(g.world.calendar().unwrap(), after);
+            assert_eq!(g.cell_of(ids.actor), Some(ids.cell_private));
         }
     }
 }

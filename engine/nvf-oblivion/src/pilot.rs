@@ -8051,12 +8051,20 @@ pub struct ActorReapproach {
 
 impl ActorReapproach {
     pub fn retry(&mut self, from: Place, initial: Place, live: Place, approach: f32) -> bool {
+        if self.used {
+            return false;
+        }
+        if live.space != from.space {
+            if initial.space == from.space {
+                self.used = true;
+                return true;
+            }
+            return false;
+        }
         let displacement = distance(initial.pos, live.pos);
         let gap = distance(from.pos, live.pos);
         if !displacement.is_finite()
             || !gap.is_finite()
-            || self.used
-            || live.space != from.space
             || initial.space != live.space
             || displacement < 24.
             || gap <= approach

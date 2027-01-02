@@ -470,6 +470,16 @@ pub struct OblivionCombatState {
     /// Cached equipment signature to avoid redundant inventory rescans when unchanged.
     #[serde(skip)]
     pub last_synced_equip_hash: u64,
+    /// Pre-swing fatigue captured by `start_player_melee` so `confirm_melee_hit`
+    /// evaluates contact damage against pre-drain fatigue and never double-drains
+    /// fatigue on a single hit.
+    #[serde(skip)]
+    pub pending_swing_fatigue: Option<f32>,
+    /// Pre-swing variant captured by `start_player_melee` so `confirm_melee_hit`
+    /// preserves single-step Right/Left swing alternation instead of advancing
+    /// `swing_variant` twice per hit.
+    #[serde(skip)]
+    pub pending_swing_variant: Option<u8>,
 }
 
 impl Default for OblivionCombatState {
@@ -507,6 +517,8 @@ impl Default for OblivionCombatState {
             was_trigger: false,
             target_resist_normal: false,
             last_synced_equip_hash: 0,
+            pending_swing_fatigue: None,
+            pending_swing_variant: None,
         }
     }
 }
@@ -564,6 +576,8 @@ impl OblivionCombatState {
             self.attack_hold_secs = None;
             self.blocking = false;
             self.active_anim_clip = None;
+            self.pending_swing_fatigue = None;
+            self.pending_swing_variant = None;
         }
         self.weapon = weapon;
     }
@@ -633,10 +647,12 @@ impl OblivionCombatState {
         power: Option<PowerDir>,
     ) -> OblivionMeleeSwingInit {
         let kind = self.active_weapon_kind();
+        let variant = self.swing_variant;
+        let pre_fatigue = self.fatigue;
         let slot = match power {
             Some(dir) => CombatAnimSlot::AttackPower(dir),
             None => {
-                if self.swing_variant.is_multiple_of(2) {
+                if variant.is_multiple_of(2) {
                     CombatAnimSlot::AttackRight
                 } else {
                     CombatAnimSlot::AttackLeft
@@ -644,7 +660,6 @@ impl OblivionCombatState {
             }
         };
         let clip_path = combat_anim_path(perspective, kind, slot, sneaking);
-        let variant = self.swing_variant;
         self.swing_variant = self.swing_variant.wrapping_add(1);
         self.active_anim_clip = Some(clip_path);
 
@@ -668,7 +683,7 @@ impl OblivionCombatState {
             luck: self.luck,
             strength: self.strength,
             condition,
-            current_fatigue: self.fatigue,
+            current_fatigue: pre_fatigue,
             max_fatigue: self.max_fatigue,
             power,
             sneak: sneaking,
@@ -678,6 +693,8 @@ impl OblivionCombatState {
             target_recoiling: false,
             perk_roll: 1.0,
         });
+        self.pending_swing_fatigue = Some(pre_fatigue);
+        self.pending_swing_variant = Some(variant);
         self.fatigue = (self.fatigue - out.attacker_fatigue_cost).max(0.0);
 
         OblivionMeleeSwingInit {
@@ -687,8 +704,12 @@ impl OblivionCombatState {
         }
     }
 
-    /// Confirms a player melee hit on actual contact with a target (delegates to
-    /// [`Self::resolve_player_melee`]).
+    /// Confirms a player melee hit on actual contact with a target.
+    ///
+    /// When preceded by [`Self::start_player_melee`], evaluates damage against the
+    /// captured pre-swing fatigue and preserves single fatigue drain and single
+    /// `swing_variant` alternation per swing; direct standalone calls without a
+    /// pending swing retain [`Self::resolve_player_melee`] semantics.
     pub fn confirm_melee_hit(
         &mut self,
         perspective: AnimPerspective,
@@ -698,7 +719,20 @@ impl OblivionCombatState {
         target_ethereal: bool,
         perk_roll: f32,
     ) -> OblivionMeleeSwingResult {
-        self.resolve_player_melee(perspective, sneaking, power, target_flesh, target_ethereal, perk_roll)
+        let pre_fatigue = self.pending_swing_fatigue.take();
+        let variant = self.pending_swing_variant.take();
+        let consume_swing = pre_fatigue.is_none();
+        self.resolve_player_melee_inner(
+            perspective,
+            sneaking,
+            power,
+            target_flesh,
+            target_ethereal,
+            perk_roll,
+            pre_fatigue,
+            variant,
+            consume_swing,
+        )
     }
 
     /// Resolves a confirmed player melee hit (light or directional power attack),
@@ -716,11 +750,40 @@ impl OblivionCombatState {
         target_ethereal: bool,
         perk_roll: f32,
     ) -> OblivionMeleeSwingResult {
+        self.pending_swing_fatigue = None;
+        self.pending_swing_variant = None;
+        self.resolve_player_melee_inner(
+            perspective,
+            sneaking,
+            power,
+            target_flesh,
+            target_ethereal,
+            perk_roll,
+            None,
+            None,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_player_melee_inner(
+        &mut self,
+        perspective: AnimPerspective,
+        sneaking: bool,
+        power: Option<PowerDir>,
+        target_flesh: bool,
+        target_ethereal: bool,
+        perk_roll: f32,
+        pre_fatigue: Option<f32>,
+        variant_override: Option<u8>,
+        consume_swing: bool,
+    ) -> OblivionMeleeSwingResult {
         let kind = self.active_weapon_kind();
+        let variant = variant_override.unwrap_or(self.swing_variant);
         let slot = match power {
             Some(dir) => CombatAnimSlot::AttackPower(dir),
             None => {
-                if self.swing_variant.is_multiple_of(2) {
+                if variant.is_multiple_of(2) {
                     CombatAnimSlot::AttackRight
                 } else {
                     CombatAnimSlot::AttackLeft
@@ -728,8 +791,9 @@ impl OblivionCombatState {
             }
         };
         let clip_path = combat_anim_path(perspective, kind, slot, sneaking);
-        let variant = self.swing_variant;
-        self.swing_variant = self.swing_variant.wrapping_add(1);
+        if consume_swing {
+            self.swing_variant = self.swing_variant.wrapping_add(1);
+        }
         self.active_anim_clip = Some(clip_path);
 
         let (base_damage, weapon_weight, condition, enchanted, bypasses_ethereal, poisoned) = match self.weapon.as_ref() {
@@ -752,7 +816,7 @@ impl OblivionCombatState {
             luck: self.luck,
             strength: self.strength,
             condition,
-            current_fatigue: self.fatigue,
+            current_fatigue: pre_fatigue.unwrap_or(self.fatigue),
             max_fatigue: self.max_fatigue,
             power,
             sneak: sneaking,
@@ -762,7 +826,9 @@ impl OblivionCombatState {
             target_recoiling: false,
             perk_roll,
         });
-        self.fatigue = (self.fatigue - out.attacker_fatigue_cost).max(0.0);
+        if consume_swing {
+            self.fatigue = (self.fatigue - out.attacker_fatigue_cost).max(0.0);
+        }
 
         let mut weapon_broken = out.weapon_broken;
         let mut consumed_poison = None;
@@ -2803,6 +2869,20 @@ pub enum PilotStrike {
 /// re-approaching an out-of-reach target before failing closed without swinging.
 pub const LIVE_HIT_RECOVERY_SECS: f64 = 4.0;
 
+/// Returns `true` when self-defense melee (`p.defend`) should switch focus to
+/// an active hostile enemy physically intercepting the swing lane rather than
+/// treating it as a friendly bystander [design]. Never retargets during
+/// quest-targeted `Action::Attack`, or against friendly/neutral, dead, or
+/// immune actors.
+pub const fn melee_intercept_retarget(
+    is_defending: bool,
+    interceptor_hostile: bool,
+    interceptor_dead: bool,
+    interceptor_immune: bool,
+) -> bool {
+    is_defending && interceptor_hostile && !interceptor_dead && !interceptor_immune
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LiveHitApproach {
     /// Same space and `pilot_strike` resolved an actionable melee lane (`Aim` or `Intercepted`).
@@ -2836,6 +2916,20 @@ impl OblivionCombatState {
     /// Whether the TES4 melee swing cooldown has elapsed so a new attack can start.
     pub fn melee_attack_ready(&self) -> bool {
         self.attack_cooldown_secs <= 0.0
+    }
+
+    /// Cooldown-synchronized melee attack trigger for the TES4 pilot [design].
+    ///
+    /// Presses on the first ready frame (`attack_cooldown_secs <= 0.0 &&
+    /// attack_hold_secs.is_none()`) and releases on the next frame so every swing
+    /// obeys the canonical UESP swing duration, fatigue cost, and durability wear
+    /// without fixed-period square-wave phase aliasing against
+    /// `oblivion_melee_swing_duration`.
+    pub fn pilot_melee_trigger(&self) -> bool {
+        self.active_weapon_kind().is_melee()
+            && !self.fatigue_collapse.blocks_actions()
+            && self.attack_cooldown_secs <= 0.0
+            && self.attack_hold_secs.is_none()
     }
 
     /// Initial approach walk radius for TES4 melee `live_hit`; returns `fallback`
@@ -3611,6 +3705,8 @@ fn step_oblivion_player_combat(
                     || sim.as_deref().is_none_or(|s| !s.present(expected.0))
                     || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(expected))
                 {
+                    state.pending_swing_fatigue = None;
+                    state.pending_swing_variant = None;
                     return;
                 }
             }
@@ -3910,6 +4006,9 @@ fn step_oblivion_player_combat(
                 };
                 let _ = ch.add_skill_xp(skill, 0.5);
             }
+        } else {
+            state.pending_swing_fatigue = None;
+            state.pending_swing_variant = None;
         }
     }
 }

@@ -36,6 +36,14 @@ impl FailFast {
         }
     }
 
+    /// `finish_stopped` must run in `Last` whenever either fail-fast is armed
+    /// at startup or a supervised navigation policy is active (because
+    /// `halt_invalidated_attempt` transitions `fail_fast` to `Stopping` even
+    /// when `--pilot-fail-fast` was not enabled).
+    pub fn should_install_finish_stopped(self, supervisor_active: bool) -> bool {
+        self == Self::Armed || supervisor_active
+    }
+
     /// Last runs after all deferred completions. Preserve any exit already issued.
     pub fn finalize(self, done: bool, exits: &mut Messages<AppExit>, publish: impl FnOnce()) {
         if self == Self::Stopping && !done {
@@ -51,6 +59,20 @@ impl FailFast {
 pub struct StepPolicy {
     pub fail_fast: FailFast,
     failed_in_a_row: u32,
+    time_expired: bool,
+}
+
+impl StepPolicy {
+    /// Mark that the wall-clock run deadline (`--pilot-minutes`) has fired so
+    /// `drive` stops immediately on the same frame before `Last` writes the
+    /// exit report via `report_on_exit`.
+    pub fn mark_time_expired(&mut self) {
+        self.time_expired = true;
+    }
+
+    pub fn time_expired(&self) -> bool {
+        self.time_expired
+    }
 }
 
 pub struct Step<'a> {

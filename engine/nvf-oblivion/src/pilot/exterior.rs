@@ -2,6 +2,8 @@
 //! interaction authority or substitute a partial path for final arrival.
 use super::*;
 
+pub(crate) mod physical_search;
+
 fn steep_land(phys: &mut nvf_play::phys::PhysState, a: [f32; 3], b: [f32; 3]) -> bool {
     let delta = Vec3::from(b) - Vec3::from(a);
     let horizontal = delta.truncate().length();
@@ -367,6 +369,23 @@ use fnv_nav::{
 };
 use nvf_play::phys::PhysState;
 
+#[derive(PartialEq)]
+struct BakesKey {
+    from: Place,
+    goal: Place,
+    target: Place,
+    mode: crate::nav::OblivionNavMode,
+    collision: (u64, u64),
+    refs: (u64, u64),
+    cells: Vec<nvf_play::phys::cells::PhysCell>,
+    travel_serial: u64,
+    water: Option<nvf_play::radiation::WaterPolicy>,
+    allow_water: bool,
+    open_locked: bool,
+    through_disabled: bool,
+    toggle_gen: u64,
+}
+
 #[derive(Default)]
 pub struct ExteriorTravel {
     water: Option<nvf_play::radiation::WaterPolicy>,
@@ -374,6 +393,9 @@ pub struct ExteriorTravel {
     joins: super::joins::Joins,
     request: Option<Box<Request>>,
     recovery: Option<Box<Recovery>>,
+    bakes: crate::navmesh::bridge::DoorBakes,
+    bakes_key: Option<Box<BakesKey>>,
+    physical: physical_search::PhysicalApproachSearch,
 }
 
 #[derive(PartialEq)]
@@ -619,6 +641,118 @@ impl ExteriorTravel {
         self.recovery = None;
         self.request = None;
         self.joins = default();
+        self.bakes = default();
+        self.bakes_key = None;
+        self.physical.reset();
+    }
+
+    /// Keep pending exterior recovery across camera-only view changes for the
+    /// supervised TES4 pilot, mirroring `DoorSearch::retain_exterior_on_view_change`.
+    pub fn retain_physical_exterior_on_view_change(&mut self, enabled: bool) {
+        self.physical.retain_exterior_on_view_change(enabled);
+    }
+
+    /// Reset only the active physical-approach request without disturbing
+    /// unrelated exterior travel caches (mirrors `DoorSearch::reset`).
+    pub fn reset_physical(&mut self) {
+        self.physical.reset();
+    }
+
+    /// Cancel any active physical-approach request when the walk is no longer
+    /// targeting a non-door physical activator or chair.
+    pub fn cancel_physical(&mut self) {
+        let had_req = self.physical.has_active_request();
+        self.physical.reset();
+        if had_req {
+            self.clear();
+        }
+    }
+
+    /// Whether a non-door physical-approach request is currently active.
+    pub fn has_active_physical(&self) -> bool {
+        self.physical.has_active_request()
+    }
+
+    /// Preserve the original exterior failure across a pending locked-door
+    /// diagnostic retry (mirrors `DoorSearch::retry_pending`).
+    pub fn retry_physical_pending(&mut self, original: RouteFailure) {
+        self.physical.retry_pending(original);
+    }
+
+    /// Bound diagnostic locked retries inside the active frame budget and
+    /// incremental surface bake slot. Passes `&mut Self` to `f` so callers
+    /// can invoke `terrain.plan(...)` without conflicting mutable borrows.
+    pub fn locked_retry(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<RouteProgress, RouteFailure>,
+    ) -> Result<RouteProgress, RouteFailure> {
+        let mut physical = std::mem::take(&mut self.physical);
+        if physical.has_active_request() {
+            let result = physical.locked_retry(|| f(self));
+            self.physical = physical;
+            return result;
+        }
+        self.physical = physical;
+        let mut bakes = std::mem::take(&mut self.bakes);
+        let result = crate::navmesh::door_frame(|| {
+            crate::navmesh::bridge::with_bakes(&mut bakes, || f(self))
+        });
+        if matches!(result, Err(RouteFailure::Pending(_))) {
+            self.bakes = bakes;
+        } else {
+            self.bakes = default();
+            self.bakes_key = None;
+        }
+        result
+    }
+
+    /// Incremental, frame-budgeted replacement for unbounded per-frame
+    /// `activator_path` / `seat_path` calls in `walk_unchecked`.
+    ///
+    /// Returns `(result, local)` where `local == true` means a direct local
+    /// stand probe/route was attempted or succeeded, and `local == false` means
+    /// control has handed off to `fallback` (`ExteriorTravel::plan`) without
+    /// restarting face probes on subsequent pending frames.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance_physical(
+        &mut self,
+        queue: &mut PlannedPortalQueue,
+        grid: &PathGrids,
+        nav: &NavGraph,
+        phys: &mut PhysState,
+        params: &PathParams,
+        from: Place,
+        goal: Place,
+        route_goal: Place,
+        id: FormId,
+        strict: bool,
+        skip_faces: bool,
+        eye: [f32; 3],
+        cross: Option<&nvf_play::control::Crosshair>,
+        open: &[u32],
+        fallback: impl FnOnce(
+            &mut ExteriorTravel,
+            &mut PlannedPortalQueue,
+            &mut PhysState,
+        ) -> Result<RouteProgress, RouteFailure>,
+    ) -> (Result<RouteProgress, RouteFailure>, bool) {
+        let mut search = std::mem::take(&mut self.physical);
+        let out = search.advance(
+            self, queue, grid, nav, phys, params, from, goal, route_goal, id, strict, skip_faces,
+            eye, cross, open, fallback,
+        );
+        self.physical = search;
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn physical_cursor(&self) -> Option<(usize, usize, usize, u16)> {
+        self.physical.cursor()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn physical_in_exterior(&self) -> bool {
+        self.physical.in_exterior_phase()
     }
 
     /// Player cross-space ranking handles minimal-use preference in
@@ -730,7 +864,32 @@ impl ExteriorTravel {
             queue.clear();
         }
         let step = queue.next_step();
-        let result = (|| {
+        let target = step
+            .and_then(|s| s.door.door_at)
+            .map_or(goal, |pos| Place { pos, ..from });
+        if world {
+            let bkey = BakesKey {
+                from,
+                goal,
+                target,
+                mode,
+                collision: phys.collision_rev(),
+                refs: (phys.refs_built, phys.ref_cell_or_created_rev()),
+                cells: phys.cells.keys().copied().collect(),
+                travel_serial: phys.travel_serial,
+                water: phys.route_water,
+                allow_water: params.water,
+                open_locked: params.open_locked,
+                through_disabled: params.through_disabled,
+                toggle_gen: grid.toggle_generation(),
+            };
+            if self.bakes_key.as_deref() != Some(&bkey) {
+                self.bakes = default();
+                self.bakes_key = Some(Box::new(bkey));
+            }
+        }
+        let mut bakes = std::mem::take(&mut self.bakes);
+        let run_body = |this: &mut Self, queue: &mut PlannedPortalQueue, phys: &mut PhysState, failed: &mut Option<u32>| {
             if !world
                 || params.open_locked
                 || params.through_disabled
@@ -739,12 +898,15 @@ impl ExteriorTravel {
                 || (bypass && queue.bypass_transitions() >= MAX_PORTAL_TRANSITIONS)
                 || !queue.valid_suffix(grid, nav, from, goal, params)
             {
-                self.clear();
+                if world {
+                    this.recovery = None;
+                    this.request = None;
+                    this.joins = default();
+                } else {
+                    this.clear();
+                }
                 return ordinary(queue, phys, failed);
             }
-            let target = step
-                .and_then(|s| s.door.door_at)
-                .map_or(goal, |pos| Place { pos, ..from });
             let body = phys.player.as_ref().map(|c| c.params).unwrap_or_default();
             let key = LegKey {
                 mode,
@@ -757,13 +919,13 @@ impl ExteriorTravel {
                     nav,
                     params,
                     phys.travel_serial,
-                    &self.regional.secondary,
+                    &this.regional.secondary,
                     body,
                 ),
             };
-            if self.recovery.as_ref().is_none_or(|r| r.key != key) {
-                self.request = None;
-                self.recovery = None;
+            if this.recovery.as_ref().is_none_or(|r| r.key != key) {
+                this.request = None;
+                this.recovery = None;
                 let original = match ordinary(queue, phys, failed) {
                     Ok(progress) => return Ok(progress),
                     Err(err) => err.classify(params.max_expanded.min(4999)),
@@ -775,7 +937,7 @@ impl ExteriorTravel {
                 {
                     return Err(original);
                 }
-                self.recovery = Some(Box::new(Recovery {
+                this.recovery = Some(Box::new(Recovery {
                     key,
                     original,
                     joining: true,
@@ -784,7 +946,7 @@ impl ExteriorTravel {
                     probe: 0,
                 }));
             }
-            let path = self.resume(grid, nav, params, phys, from, target, lo, schema, index, body)?;
+            let path = this.resume(grid, nav, params, phys, from, target, lo, schema, index, body)?;
             routing::check_water(phys, &path)?;
             let objective = Place {
                 pos: path.end().expect("verified prefix"),
@@ -796,7 +958,22 @@ impl ExteriorTravel {
                 objective,
                 destination: goal,
             })
-        })();
+        };
+        let result = if world {
+            crate::navmesh::door_frame(|| {
+                crate::navmesh::bridge::with_bakes(&mut bakes, || {
+                    run_body(self, queue, phys, failed)
+                })
+            })
+        } else {
+            run_body(self, queue, phys, failed)
+        };
+        if world && matches!(result, Err(RouteFailure::Pending(_))) {
+            self.bakes = bakes;
+        } else {
+            self.bakes = default();
+            self.bakes_key = None;
+        }
         if let Some(first) = step.filter(|_| queue.regional) {
             if matches!(
                 result,
@@ -1164,25 +1341,26 @@ impl ExteriorTravel {
             Some(c) => local(c),
             None => crate::navmesh::with_shared_nav_cache(local),
         };
-        if !matches!(result, Probe::Pending) {
-            req.candidates.remove(i);
-        }
         let path = match result {
-            Probe::Walk(path) => Some(path),
+            Probe::Walk(path) => {
+                req.candidates.remove(i);
+                Some(path)
+            }
             Probe::Pending => return Guidance::Pending,
             Probe::Unloaded => {
+                req.candidates.remove(i);
                 req.waiting = true;
                 None
             }
             Probe::Blocked => {
-                if actor.is_none()
+                let water_path = if actor.is_none()
                     && candidate.layer == 1
                     && params.water
                     && req.corridor[req.cursor..=candidate.index]
                         .iter()
                         .any(|(_, s)| matches!(s, Surface::Water(_) | Surface::Uncertain(_)))
                 {
-                    crate::navmesh::bridge::surface_prefix(
+                    let res = crate::navmesh::bridge::surface_prefix(
                         phys,
                         grid,
                         from,
@@ -1191,10 +1369,16 @@ impl ExteriorTravel {
                     )
                     .filter(|path| {
                         !crosses_refusal(phys, &path.legs[0].points, &params.refused_doors)
-                    })
+                    });
+                    if res.is_none() && crate::navmesh::bridge::deferred() {
+                        return Guidance::Pending;
+                    }
+                    res
                 } else {
                     None
-                }
+                };
+                req.candidates.remove(i);
+                water_path
             }
         };
         if let Some(path) = path {
