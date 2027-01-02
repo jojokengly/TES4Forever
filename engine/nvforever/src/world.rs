@@ -119,9 +119,15 @@ fn bos_session_seed() -> u64 {
 }
 
 fn build_bos_table(lo: &LoadOrder, bos_sources: &[(String, String)], random_seed: u64) -> fnv_world::BosTable {
-    fnv_world::BosTable::load_from_sources(
+    let dialect = if nvf_assets::data::oblivion_game() {
+        fnv_world::BosDialect::for_load_order(lo)
+    } else {
+        fnv_world::BosDialect::Legacy
+    };
+    fnv_world::BosTable::load_from_sources_with_dialect(
         lo,
         bos_sources.iter().map(|(name, text)| (name.as_str(), text.as_str())),
+        dialect,
     )
     .with_random_seed(random_seed)
 }

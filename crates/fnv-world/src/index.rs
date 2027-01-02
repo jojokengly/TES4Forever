@@ -412,7 +412,13 @@ impl WorldIndex {
     /// The swap [`Self::bos`] makes of placed reference `ref_id`, whose own base and
     /// position are `orig_base` and `position`.
     pub fn swap(&self, ref_id: u32, orig_base: u32, position: [f32; 3]) -> Option<crate::bos::Swap> {
-        self.bos.swap(ref_id, orig_base, |cell| self.ref_in_cell(ref_id, position, cell))
+        self.swap_for(ref_id, orig_base, position, true)
+    }
+
+    /// Like [`Self::swap`], skipping `|disable` rules when `can_disable` is `false` so an
+    /// ineligible `|disable` does not shadow an earlier valid swap.
+    pub fn swap_for(&self, ref_id: u32, orig_base: u32, position: [f32; 3], can_disable: bool) -> Option<crate::bos::Swap> {
+        self.bos.swap_for(ref_id, orig_base, can_disable, |cell| self.ref_in_cell(ref_id, position, cell))
     }
 
     /// Whether reference `ref_id` at `position` is in `cell`: the cell it is stored in or,
@@ -431,10 +437,13 @@ impl WorldIndex {
     /// `|disable` rules.
     pub fn placement(&self, lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<crate::placed::Placement> {
         let mut p = crate::placed::placement(lo, schema, fid)?;
-        if let Some(s) = p.base.and_then(|base| self.swap(fid, base, p.position)) {
+        let in_persistent_group = self.refs.get(&fid).is_some_and(|e| e.persistent);
+        let can_disable = !in_persistent_group
+            && (p.flags & crate::placed::ref_flags::PERSISTENT == 0)
+            && p.enable_parent.is_none();
+        if let Some(s) = p.base.and_then(|base| self.swap_for(fid, base, p.position, can_disable)) {
             if s.disable {
-                let in_persistent_group = self.refs.get(&fid).is_some_and(|e| e.persistent);
-                if !in_persistent_group && (p.flags & crate::placed::ref_flags::PERSISTENT == 0) && p.enable_parent.is_none() {
+                if can_disable {
                     p.flags |= crate::placed::ref_flags::INITIALLY_DISABLED;
                 }
             } else {

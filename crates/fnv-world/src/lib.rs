@@ -44,7 +44,7 @@ pub mod sky;
 pub mod transform;
 pub mod xrgd;
 
-pub use bos::{BosLoadReport, BosTable};
+pub use bos::{BosDialect, BosLoadReport, BosTable};
 pub use index::{Cell, RefEntry, WorldIndex, Worldspace};
 pub use land::Land;
 pub use placed::{BaseObject, Placement};

@@ -250,7 +250,11 @@ fn bos_disable_aligns_world_placement_ref_table_and_sim_world() {
     let forms = FormStore::build(&lo, &schema);
 
     let mut ix = WorldIndex::build(&lo, &schema);
-    ix.apply_bos(BosTable::load_from_sources(&lo, [("disable.ini", "[Transforms]\nSynItemOrig|disable\n")]));
+    ix.apply_bos(BosTable::load_from_sources_with_dialect(
+        &lo,
+        [("disable.ini", "[Transforms]\nSynItemOrig|disable\n")],
+        fnv_world::BosDialect::Tes4,
+    ));
     let refs = RefTable::from_index(&lo, &schema, &ix);
     let w = World::new(&forms, &refs, SimConfig { seed: 7, ..SimConfig::default() });
 
@@ -265,4 +269,110 @@ fn bos_disable_aligns_world_placement_ref_table_and_sim_world() {
         assert!(!refs.get(FormId(protected)).unwrap().initially_disabled());
         assert!(w.is_enabled(FormId(protected)).unwrap());
     }
+}
+
+#[test]
+fn bos_disable_preserves_swaps_on_protected_refs_and_respects_order_in_sim_world() {
+    let schema = schema();
+    const REF_PERSISTENT: u32 = 0x0000_3010;
+    const REF_PARENTED: u32 = 0x0000_3011;
+    const REF_PERSISTENT_GROUP: u32 = 0x0000_3012;
+
+    let player_base = record(b"NPC_", 0, 0x0000_0007, &[sub(b"EDID", z("Player"))]);
+    let misc = cat(&[
+        &record(b"MISC", 0, ITEM_A, &[sub(b"EDID", z("SynItemOrig")), sub(b"DATA", value_weight(5, 1.0))]),
+        &record(b"MISC", 0, ITEM_B, &[sub(b"EDID", z("SynItemSwap")), sub(b"DATA", value_weight(10, 1.0))]),
+    ]);
+    let cell = record(b"CELL", 0, CELL_A, &[sub(b"EDID", z("SynBosCell")), sub(b"DATA", vec![1])]);
+    let xesp = sub(b"XESP", cat(&[&REF_PERSISTENT.to_le_bytes(), &[0u8, 0, 0, 0]]));
+    let ref_normal = refr(REF_ITEM_FORM_SWAP, ITEM_A, [10.0, 0.0, 0.0]);
+    let ref_persistent = record(
+        b"REFR",
+        fnv_world::placed::ref_flags::PERSISTENT,
+        REF_PERSISTENT,
+        &[sub(b"NAME", ITEM_A.to_le_bytes().to_vec()), sub(b"DATA", posrot([20.0, 0.0, 0.0], [0.0; 3]))],
+    );
+    let ref_parented = record(
+        b"REFR",
+        0,
+        REF_PARENTED,
+        &[sub(b"NAME", ITEM_A.to_le_bytes().to_vec()), sub(b"DATA", posrot([30.0, 0.0, 0.0], [0.0; 3])), xesp],
+    );
+    let ref_persistent_group = refr(REF_PERSISTENT_GROUP, ITEM_A, [40.0, 0.0, 0.0]);
+    let label = CELL_A.to_le_bytes();
+    let children = group(
+        label,
+        6,
+        &cat(&[
+            &group(label, 8, &ref_persistent_group),
+            &group(label, 9, &cat(&[&ref_normal, &ref_persistent, &ref_parented])),
+        ]),
+    );
+    let cell_top = top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &[cell, children].concat())));
+    let bytes = cat(&[&tes4(&[]), &top(b"NPC_", &player_base), &top(b"MISC", &misc), &cell_top]);
+    let plugins = vec![Plugin::parse(&bytes, "SynMaster.esm".into()).expect("parse master")];
+    let lo = LoadOrder::new(&plugins).expect("load order");
+    let forms = FormStore::build(&lo, &schema);
+
+    // 1. Swap followed by |disable: normal ref is disabled; all protected refs keep ITEM_B.
+    let mut ix = WorldIndex::build(&lo, &schema);
+    ix.apply_bos(BosTable::load_from_sources_with_dialect(
+        &lo,
+        [("mix1.ini", "[Forms]\nSynItemOrig|SynItemSwap\nSynItemOrig|disable\n")],
+        fnv_world::BosDialect::Tes4,
+    ));
+    let refs = RefTable::from_index(&lo, &schema, &ix);
+    let w = World::new(&forms, &refs, SimConfig { seed: 7, ..SimConfig::default() });
+
+    assert!(ix.placement(&lo, &schema, REF_ITEM_FORM_SWAP).unwrap().initially_disabled());
+    assert!(refs.get(FormId(REF_ITEM_FORM_SWAP)).unwrap().initially_disabled());
+    assert!(!w.is_enabled(FormId(REF_ITEM_FORM_SWAP)).unwrap());
+
+    for protected in [REF_PERSISTENT, REF_PARENTED, REF_PERSISTENT_GROUP] {
+        let p = ix.placement(&lo, &schema, protected).unwrap();
+        let r = refs.get(FormId(protected)).unwrap();
+        assert_eq!(p.base, Some(ITEM_B), "placement for protected 0x{protected:08X} must keep ITEM_B");
+        assert!(!p.initially_disabled());
+        assert_eq!(r.base, FormId(ITEM_B), "RefTable for protected 0x{protected:08X} must keep ITEM_B");
+        assert!(!r.initially_disabled());
+        assert!(w.is_enabled(FormId(protected)).unwrap());
+    }
+
+    // 2. [References] |disable on protected refs falls through to [Forms] swap to ITEM_B.
+    ix.apply_bos(BosTable::load_from_sources_with_dialect(
+        &lo,
+        [(
+            "mix2.ini",
+            "\
+[Forms]
+SynItemOrig|SynItemSwap
+[References]
+0x003010~SynMaster.esm|disable
+0x003011~SynMaster.esm|disable
+0x003012~SynMaster.esm|disable
+",
+        )],
+        fnv_world::BosDialect::Tes4,
+    ));
+    let refs = RefTable::from_index(&lo, &schema, &ix);
+    let w = World::new(&forms, &refs, SimConfig { seed: 7, ..SimConfig::default() });
+    for protected in [REF_PERSISTENT, REF_PARENTED, REF_PERSISTENT_GROUP] {
+        assert_eq!(ix.placement(&lo, &schema, protected).unwrap().base, Some(ITEM_B));
+        assert_eq!(refs.get(FormId(protected)).unwrap().base, FormId(ITEM_B));
+        assert!(w.is_enabled(FormId(protected)).unwrap());
+    }
+
+    // 3. |disable followed by swap: normal ref swaps to ITEM_B and stays enabled.
+    ix.apply_bos(BosTable::load_from_sources_with_dialect(
+        &lo,
+        [("mix3.ini", "[Forms]\nSynItemOrig|disable\nSynItemOrig|SynItemSwap\n")],
+        fnv_world::BosDialect::Tes4,
+    ));
+    let refs = RefTable::from_index(&lo, &schema, &ix);
+    let w = World::new(&forms, &refs, SimConfig { seed: 7, ..SimConfig::default() });
+    assert_eq!(ix.placement(&lo, &schema, REF_ITEM_FORM_SWAP).unwrap().base, Some(ITEM_B));
+    assert!(!ix.placement(&lo, &schema, REF_ITEM_FORM_SWAP).unwrap().initially_disabled());
+    assert_eq!(refs.get(FormId(REF_ITEM_FORM_SWAP)).unwrap().base, FormId(ITEM_B));
+    assert!(!refs.get(FormId(REF_ITEM_FORM_SWAP)).unwrap().initially_disabled());
+    assert!(w.is_enabled(FormId(REF_ITEM_FORM_SWAP)).unwrap());
 }

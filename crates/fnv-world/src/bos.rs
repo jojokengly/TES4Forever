@@ -23,6 +23,40 @@ const SEEDED_SALT: u64 = 0x9E37_79B9_7F4A_7C15;
 const RANDOM_SALT: u64 = 0xD1B5_4A32_D192_ED03;
 const VARIANT_SALT: u64 = 0x94D0_49BB_1331_11EB;
 
+/// BOS INI dialect controlling game-specific extensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BosDialect {
+    /// Default FNV/TTW behavior: `[Forms]` and `[References]` swaps only (`[Transforms]`
+    /// is unsupported and `"disable"` is resolved as a normal EditorID/target).
+    #[default]
+    Legacy,
+    /// TES4 (Oblivion) BOS extensions: enables `[Transforms]` and `|disable` rules.
+    Tes4,
+}
+
+impl BosDialect {
+    /// Select [`BosDialect::Tes4`] iff `lo` contains `Oblivion.esm` and does not contain
+    /// `FalloutNV.esm` (case-insensitive basename comparison); otherwise
+    /// [`BosDialect::Legacy`].
+    pub fn for_load_order(lo: &LoadOrder<'_>) -> Self {
+        let mut has_oblivion = false;
+        let mut has_fnv = false;
+        for p in lo.plugins {
+            let base = p.name.rsplit(['/', '\\']).next().unwrap_or(&p.name);
+            if base.eq_ignore_ascii_case("Oblivion.esm") {
+                has_oblivion = true;
+            } else if base.eq_ignore_ascii_case("FalloutNV.esm") {
+                has_fnv = true;
+            }
+        }
+        if has_oblivion && !has_fnv {
+            Self::Tes4
+        } else {
+            Self::Legacy
+        }
+    }
+}
+
 /// Chance modifier parsed from the optional fourth (`traits`) column of a swap rule.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Chance {
@@ -418,10 +452,21 @@ fn parse_transform(raw: &str) -> Result<(Transform, bool), SkipReason> {
 }
 
 /// The last rule that fires. `in_cell` says whether the reference is in a cell; only rules
-/// of a conditional section ask.
-fn evaluate_rules(rules: &[SwapRule], ref_id: u32, orig_base: u32, random_seed: u64, in_cell: &impl Fn(u32) -> bool) -> Option<Swap> {
+/// of a conditional section ask. When `can_disable` is `false`, `|disable` rules are
+/// skipped before evaluation so they never shadow an earlier valid swap.
+fn evaluate_rules(
+    rules: &[SwapRule],
+    ref_id: u32,
+    orig_base: u32,
+    can_disable: bool,
+    random_seed: u64,
+    in_cell: &impl Fn(u32) -> bool,
+) -> Option<Swap> {
     let mut chosen = None;
     for rule in rules {
+        if rule.disable && !can_disable {
+            continue;
+        }
         if rule.cell.is_some_and(|c| !in_cell(c)) {
             continue;
         }
@@ -451,7 +496,7 @@ fn evaluate_rules(rules: &[SwapRule], ref_id: u32, orig_base: u32, random_seed: 
             continue;
         }
         if rule.disable {
-            chosen = Some(Swap { base: orig_base, transform: rule.transform, disable: true });
+            chosen = Some(Swap { base: orig_base, transform: Transform::default(), disable: true });
             continue;
         }
         if rule.targets.is_empty() {
@@ -495,6 +540,18 @@ impl BosTable {
         self.random_seed
     }
 
+    /// Like [`Self::swap`], except `|disable` rules are skipped before evaluation when
+    /// `can_disable` is `false` so an ineligible `|disable` never shadows an earlier valid
+    /// swap (including falling through from `[References]` to `[Forms]`).
+    #[inline]
+    pub fn swap_for(&self, ref_id: u32, orig_base: u32, can_disable: bool, in_cell: impl Fn(u32) -> bool) -> Option<Swap> {
+        if self.is_empty() {
+            return None;
+        }
+        let fired = |rules: Option<&Vec<SwapRule>>| evaluate_rules(rules?, ref_id, orig_base, can_disable, self.random_seed, &in_cell);
+        fired(self.by_ref.get(&ref_id)).or_else(|| fired(self.by_form.get(&orig_base)))
+    }
+
     /// The swap of placed reference `ref_id` whose authored base is `orig_base`, if a rule
     /// makes one; `in_cell` says whether the reference is in a given cell.
     ///
@@ -504,11 +561,7 @@ impl BosTable {
     /// 3. `[Forms]` rules matching `orig_base` run in deterministic file/line order `[hypothesis]`.
     #[inline]
     pub fn swap(&self, ref_id: u32, orig_base: u32, in_cell: impl Fn(u32) -> bool) -> Option<Swap> {
-        if self.is_empty() {
-            return None;
-        }
-        let fired = |rules: Option<&Vec<SwapRule>>| evaluate_rules(rules?, ref_id, orig_base, self.random_seed, &in_cell);
-        fired(self.by_ref.get(&ref_id)).or_else(|| fired(self.by_form.get(&orig_base)))
+        self.swap_for(ref_id, orig_base, true, in_cell)
     }
 
     /// The base FormID [`Self::swap`] gives a reference that is in no cell a rule names.
@@ -517,10 +570,20 @@ impl BosTable {
     }
 
     /// Parse and compile `(source_name, ini_text)` pairs against `lo` in deterministic
-    /// case-insensitive name order.
+    /// case-insensitive name order using [`BosDialect::Legacy`] (FNV/TTW default).
     pub fn load_from_sources<'a>(
         lo: &LoadOrder<'_>,
         sources: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> BosTable {
+        Self::load_from_sources_with_dialect(lo, sources, BosDialect::Legacy)
+    }
+
+    /// Parse and compile `(source_name, ini_text)` pairs against `lo` in deterministic
+    /// case-insensitive name order using the specified [`BosDialect`].
+    pub fn load_from_sources_with_dialect<'a>(
+        lo: &LoadOrder<'_>,
+        sources: impl IntoIterator<Item = (&'a str, &'a str)>,
+        dialect: BosDialect,
     ) -> BosTable {
         let mut items: Vec<(&'a str, &'a str)> = sources.into_iter().collect();
         if items.is_empty() {
@@ -554,7 +617,7 @@ impl BosTable {
                         Section::Forms
                     } else if header.eq_ignore_ascii_case("References") {
                         Section::References
-                    } else if header.eq_ignore_ascii_case("Transforms") {
+                    } else if dialect == BosDialect::Tes4 && header.eq_ignore_ascii_case("Transforms") {
                         Section::Transforms
                     } else {
                         Section::Unsupported
@@ -579,7 +642,7 @@ impl BosTable {
                     table.report.note(file, SkipReason::Malformed, at);
                     continue;
                 }
-                let is_disable = cols[1].eq_ignore_ascii_case("disable");
+                let is_disable = dialect == BosDialect::Tes4 && cols[1].eq_ignore_ascii_case("disable");
                 if section == Section::Transforms && !is_disable {
                     table.report.note(file, SkipReason::UnsupportedSection, at);
                     continue;
@@ -588,40 +651,25 @@ impl BosTable {
                 let (transform, unknown_transform, chance) = if is_disable {
                     match cols.len() {
                         2 => (Transform::default(), false, Chance::Always),
-                        3 => {
-                            if let Ok(c) = parse_chance_traits(cols[2]) {
-                                (Transform::default(), false, c)
-                            } else if cols[2].split([',', ' ', '\t']).any(|tok| {
-                                tok.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("chances") || p.eq_ignore_ascii_case("chancer"))
-                            }) {
+                        3 => match parse_chance_traits(cols[2]) {
+                            Ok(c) => (Transform::default(), false, c),
+                            Err(()) => {
                                 table.report.note(file, SkipReason::Malformed, at);
                                 continue;
-                            } else {
-                                match parse_transform(cols[2]) {
-                                    Ok((t, u)) => (t, u, Chance::Always),
-                                    Err(why) => {
-                                        table.report.note(file, why, at);
-                                        continue;
-                                    }
-                                }
                             }
-                        }
+                        },
                         4 => {
-                            let (t, u) = match parse_transform(cols[2]) {
-                                Ok(v) => v,
-                                Err(why) => {
-                                    table.report.note(file, why, at);
-                                    continue;
-                                }
-                            };
-                            let c = match parse_chance_traits(cols[3]) {
-                                Ok(c) => c,
+                            if !cols[2].is_empty() && !cols[2].eq_ignore_ascii_case("NONE") {
+                                table.report.note(file, SkipReason::Malformed, at);
+                                continue;
+                            }
+                            match parse_chance_traits(cols[3]) {
+                                Ok(c) => (Transform::default(), false, c),
                                 Err(()) => {
                                     table.report.note(file, SkipReason::Malformed, at);
                                     continue;
                                 }
-                            };
-                            (t, u, c)
+                            }
                         }
                         _ => unreachable!(),
                     }
@@ -707,8 +755,14 @@ impl BosTable {
     }
 
     /// Discover and load all `*.ini` files directly inside `bos_dir` (ignoring non-`.ini`
-    /// files and missing directories).
+    /// files and missing directories) using [`BosDialect::Legacy`].
     pub fn load_from_dir(lo: &LoadOrder<'_>, bos_dir: &Path) -> BosTable {
+        Self::load_from_dir_with_dialect(lo, bos_dir, BosDialect::Legacy)
+    }
+
+    /// Discover and load all `*.ini` files directly inside `bos_dir` (ignoring non-`.ini`
+    /// files and missing directories) using the specified [`BosDialect`].
+    pub fn load_from_dir_with_dialect(lo: &LoadOrder<'_>, bos_dir: &Path, dialect: BosDialect) -> BosTable {
         let Ok(rd) = std::fs::read_dir(bos_dir) else {
             return BosTable::default();
         };
@@ -729,7 +783,7 @@ impl BosTable {
         if files.is_empty() {
             return BosTable::default();
         }
-        BosTable::load_from_sources(lo, files.iter().map(|(n, t)| (n.as_str(), t.as_str())))
+        BosTable::load_from_sources_with_dialect(lo, files.iter().map(|(n, t)| (n.as_str(), t.as_str())), dialect)
     }
 
     /// Discover and load `BaseObjectSwapper/*.ini` across layered data roots (lowest
@@ -1182,12 +1236,17 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
 
     fn build_disable_fixture() -> Vec<Plugin> {
         const LIGHT_BASE: u32 = 0x0001_0042;
+        const LIGHT_SWAP: u32 = 0x0001_0043;
         const BARREL_ORIG: u32 = 0x0000_1001;
         const BARREL_SWAP: u32 = 0x0000_1002;
         const CAVE_CELL: u32 = 0x0000_0200;
         const OTHER_CELL: u32 = 0x0000_0201;
 
-        let light = rec(b"LIGH", LIGHT_BASE, &[sub(b"EDID", &z("CaveAmbLight"))]);
+        let lights = [
+            rec(b"LIGH", LIGHT_BASE, &[sub(b"EDID", &z("CaveAmbLight"))]),
+            rec(b"LIGH", LIGHT_SWAP, &[sub(b"EDID", &z("SwapLight"))]),
+        ]
+        .concat();
         let stats = [
             stat(BARREL_ORIG, "OrigBarrel", "clutter\\orig_barrel.nif"),
             stat(BARREL_SWAP, "SwapBarrel", "clutter\\swap_barrel.nif"),
@@ -1234,7 +1293,7 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
                 &grup(0i32.to_le_bytes(), 3, &[cave_cell, cave_children, other_cell, other_children].concat()),
             ),
         );
-        let bytes = [tes4(&[]), grup(*b"LIGH", 0, &light), grup(*b"STAT", 0, &stats), cells].concat();
+        let bytes = [tes4(&[]), grup(*b"LIGH", 0, &lights), grup(*b"STAT", 0, &stats), cells].concat();
         vec![Plugin::parse(&bytes, "CustomMaster.esm".into()).unwrap()]
     }
 
@@ -1245,7 +1304,11 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
         let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
 
         // 1. Headerless [Forms] with 0xHEX~Plugin.esm|disable.
-        let bos_headerless = BosTable::load_from_sources(&lo, [("01_lights.ini", "0x00010042~CustomMaster.esm|disable\n")]);
+        let bos_headerless = BosTable::load_from_sources_with_dialect(
+            &lo,
+            [("01_lights.ini", "0x00010042~CustomMaster.esm|disable\n")],
+            BosDialect::Tes4,
+        );
         assert_eq!(bos_headerless.report().form_rules, 1);
         assert_eq!(bos_headerless.report().skipped_unknown_form, 0);
         assert_eq!(bos_headerless.report().total_skipped(), 0);
@@ -1268,9 +1331,10 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
         assert!(ix.placement(&lo, &schema, 0x0000_3005).unwrap().initially_disabled());
 
         // 2. Explicit [Forms] with bare EditorID (case-insensitive |DISABLE) + normal swap.
-        let bos_forms = BosTable::load_from_sources(
+        let bos_forms = BosTable::load_from_sources_with_dialect(
             &lo,
             [("02_forms.ini", "[Forms]\nCaveAmbLight|DISABLE\nOrigBarrel|SwapBarrel\n")],
+            BosDialect::Tes4,
         );
         assert_eq!(bos_forms.report().form_rules, 2);
         assert_eq!(bos_forms.report().total_skipped(), 0);
@@ -1283,7 +1347,11 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
         assert!(!p_barrel.initially_disabled());
 
         // 3. Explicit [References] with |disable targets only that placed reference.
-        let bos_refs = BosTable::load_from_sources(&lo, [("03_refs.ini", "[References]\n0x00003004~CustomMaster.esm|disable\n")]);
+        let bos_refs = BosTable::load_from_sources_with_dialect(
+            &lo,
+            [("03_refs.ini", "[References]\n0x00003004~CustomMaster.esm|disable\n")],
+            BosDialect::Tes4,
+        );
         assert_eq!(bos_refs.report().reference_rules, 1);
         assert_eq!(bos_refs.report().form_rules, 0);
         assert_eq!(bos_refs.report().total_skipped(), 0);
@@ -1292,12 +1360,13 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
         assert!(ix.placement(&lo, &schema, 0x0000_3004).unwrap().initially_disabled());
 
         // 4. [Transforms] dispatches base forms to by_form and placed refs to by_ref.
-        let bos_transforms = BosTable::load_from_sources(
+        let bos_transforms = BosTable::load_from_sources_with_dialect(
             &lo,
             [(
                 "04_transforms.ini",
                 "[Transforms]\n0x00010042~CustomMaster.esm|disable\n0x00003004~CustomMaster.esm|disable\n",
             )],
+            BosDialect::Tes4,
         );
         assert_eq!(bos_transforms.report().form_rules, 1);
         assert_eq!(bos_transforms.report().reference_rules, 1);
@@ -1321,7 +1390,7 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
             "[Forms|OtherCell]\nCaveAmbLight|disable\n",
             "[Transforms|OtherCell]\n0x00010042~CustomMaster.esm|disable\n",
         ] {
-            let bos = BosTable::load_from_sources(&lo, [("scoped.ini", ini)]);
+            let bos = BosTable::load_from_sources_with_dialect(&lo, [("scoped.ini", ini)], BosDialect::Tes4);
             assert_eq!(bos.report().form_rules, 1);
             assert_eq!(bos.report().total_skipped(), 0);
             ix.apply_bos(bos);
@@ -1334,7 +1403,7 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
             "[Transforms]\nCaveAmbLight|disable|chanceS(0)\n",
             "[Transforms]\nCaveAmbLight|disable|NONE|chanceS(0)\n",
         ] {
-            let bos = BosTable::load_from_sources(&lo, [("c0.ini", ini)]);
+            let bos = BosTable::load_from_sources_with_dialect(&lo, [("c0.ini", ini)], BosDialect::Tes4);
             assert_eq!(bos.report().form_rules, 1);
             assert_eq!(bos.report().total_skipped(), 0);
             ix.apply_bos(bos);
@@ -1344,15 +1413,16 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
             "[Transforms]\nCaveAmbLight|disable|chanceS(100)\n",
             "[Transforms]\nCaveAmbLight|disable|NONE|chanceS(100)\n",
         ] {
-            let bos = BosTable::load_from_sources(&lo, [("c100.ini", ini)]);
+            let bos = BosTable::load_from_sources_with_dialect(&lo, [("c100.ini", ini)], BosDialect::Tes4);
             assert_eq!(bos.report().form_rules, 1);
             assert_eq!(bos.report().total_skipped(), 0);
             ix.apply_bos(bos);
             assert!(ix.placement(&lo, &schema, 0x0000_3001).unwrap().initially_disabled());
         }
 
-        // Missing plugin, unknown orig form, malformed chance, and non-disable [Transforms] lines.
-        let bos_err = BosTable::load_from_sources(
+        // Missing plugin, unknown orig form, malformed chance, non-empty transforms on |disable,
+        // and non-disable [Transforms] lines.
+        let bos_err = BosTable::load_from_sources_with_dialect(
             &lo,
             [(
                 "errors.ini",
@@ -1361,15 +1431,148 @@ OrigCar|SwapCarRed|NONE|chanceS(0)
 0x00010042~NoSuchPlugin.esm|disable
 NoSuchLight|disable
 CaveAmbLight|disable|chanceS(bad)
+CaveAmbLight|disable|posA(1,2,3)
+CaveAmbLight|disable|posA(1,2,3)|chanceS(100)
 0x00003004~CustomMaster.esm|posA(1,2,3)
+[Forms]
+CaveAmbLight|disable|posA(1,2,3)
+CaveAmbLight|disable|scale(2)|chanceS(100)
 ",
             )],
+            BosDialect::Tes4,
         );
         let r = bos_err.report();
         assert_eq!(r.total_rules(), 0);
         assert_eq!(r.skipped_missing_plugin, 1);
         assert_eq!(r.skipped_unknown_form, 1);
-        assert_eq!(r.skipped_malformed, 1);
+        assert_eq!(r.skipped_malformed, 5);
         assert_eq!(r.skipped_unsupported_section, 1);
+    }
+
+    #[test]
+    fn bos_dialect_for_load_order_and_legacy_fnv_ttw_isolation() {
+        const ORIG: u32 = 0x0000_1001;
+        const DISABLE_STAT: u32 = 0x0000_1002;
+        const CELL_ID: u32 = 0x0000_0200;
+        const REF_ID: u32 = 0x0000_3001;
+
+        let stats = [
+            stat(ORIG, "OrigBarrel", "clutter\\orig_barrel.nif"),
+            stat(DISABLE_STAT, "Disable", "clutter\\disable_stat.nif"),
+        ]
+        .concat();
+        let cell = rec(b"CELL", CELL_ID, &[sub(b"EDID", &z("TestRoom")), sub(b"DATA", &[1])]);
+        let r = refr(REF_ID, ORIG, None);
+        let children = grup(CELL_ID.to_le_bytes(), 6, &grup(CELL_ID.to_le_bytes(), 9, &r));
+        let cells = grup(
+            *b"CELL",
+            0,
+            &grup(0i32.to_le_bytes(), 2, &grup(0i32.to_le_bytes(), 3, &[cell, children].concat())),
+        );
+        let master_bytes = [tes4(&[]), grup(*b"STAT", 0, &stats), cells].concat();
+        let empty_plugin_bytes = tes4(&[]);
+
+        // Oblivion-only load order -> BosDialect::Tes4.
+        let obl_plugins = vec![Plugin::parse(&master_bytes, "Data\\Oblivion.esm".into()).unwrap()];
+        let obl_lo = LoadOrder::new(&obl_plugins).unwrap();
+        assert_eq!(BosDialect::for_load_order(&obl_lo), BosDialect::Tes4);
+
+        // FNV-only load order -> BosDialect::Legacy.
+        let fnv_plugins = vec![Plugin::parse(&master_bytes, "FalloutNV.esm".into()).unwrap()];
+        let fnv_lo = LoadOrder::new(&fnv_plugins).unwrap();
+        assert_eq!(BosDialect::for_load_order(&fnv_lo), BosDialect::Legacy);
+
+        // Hybrid TTW load order (FalloutNV.esm + Oblivion.esm) -> BosDialect::Legacy.
+        let hybrid_plugins = vec![
+            Plugin::parse(&master_bytes, "FalloutNV.esm".into()).unwrap(),
+            Plugin::parse(&empty_plugin_bytes, "Oblivion.esm".into()).unwrap(),
+        ];
+        let hybrid_lo = LoadOrder::new(&hybrid_plugins).unwrap();
+        assert_eq!(BosDialect::for_load_order(&hybrid_lo), BosDialect::Legacy);
+
+        // Identical INI on both FNV and hybrid TTW load orders: Legacy dialect keeps
+        // "disable" as a normal EditorID swap target and rejects [Transforms].
+        let ini = "[Forms]\nOrigBarrel|disable\n[Transforms]\nOrigBarrel|disable\n";
+        let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+
+        for (label, lo) in [("fnv-default", &fnv_lo), ("hybrid-ttw", &hybrid_lo)] {
+            let dialect = BosDialect::for_load_order(lo);
+            assert_eq!(dialect, BosDialect::Legacy, "{label}");
+            let bos = if label == "fnv-default" {
+                BosTable::load_from_sources(lo, [("legacy.ini", ini)])
+            } else {
+                BosTable::load_from_sources_with_dialect(lo, [("legacy.ini", ini)], dialect)
+            };
+            assert_eq!(bos.report().form_rules, 1, "{label}");
+            assert_eq!(bos.report().skipped_unsupported_section, 1, "{label}");
+            assert_eq!(bos.report().skipped_unknown_form, 0, "{label}");
+
+            let mut ix = crate::WorldIndex::build(lo, &schema);
+            ix.apply_bos(bos);
+            let p = ix.placement(lo, &schema, REF_ID).unwrap();
+            assert_eq!(p.base, Some(DISABLE_STAT), "{label}: Legacy must resolve EditorID 'Disable' as swap target");
+            assert!(!p.initially_disabled(), "{label}: Legacy must not disable the reference");
+        }
+    }
+
+    #[test]
+    fn disable_does_not_shadow_earlier_swaps_on_protected_refs_and_respects_order() {
+        let plugins = build_disable_fixture();
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let schema = Schema::load_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv")).unwrap();
+        let mut ix = crate::WorldIndex::build(&lo, &schema);
+
+        // 1. Swap followed by |disable: normal ref is disabled; all protected refs KEEP the swap!
+        let bos_swap_then_disable = BosTable::load_from_sources_with_dialect(
+            &lo,
+            [("order1.ini", "[Forms]\nCaveAmbLight|SwapLight\nCaveAmbLight|disable\n")],
+            BosDialect::Tes4,
+        );
+        assert_eq!(bos_swap_then_disable.report().form_rules, 2);
+        ix.apply_bos(bos_swap_then_disable);
+
+        let p_normal = ix.placement(&lo, &schema, 0x0000_3001).unwrap();
+        assert!(p_normal.initially_disabled());
+        assert_eq!(p_normal.base, Some(0x0001_0042));
+
+        for protected in [0x0000_3002, 0x0000_3003, 0x0000_3006] {
+            let p = ix.placement(&lo, &schema, protected).unwrap();
+            assert!(!p.initially_disabled(), "protected ref 0x{protected:08X} must not be disabled");
+            assert_eq!(p.base, Some(0x0001_0043), "protected ref 0x{protected:08X} must keep SwapLight");
+        }
+
+        // 2. [References] |disable on protected refs must fall through to [Forms] swap.
+        let bos_ref_disable_fallthrough = BosTable::load_from_sources_with_dialect(
+            &lo,
+            [(
+                "order2.ini",
+                "\
+[Forms]
+CaveAmbLight|SwapLight
+[References]
+0x00003002~CustomMaster.esm|disable
+0x00003003~CustomMaster.esm|disable
+0x00003006~CustomMaster.esm|disable
+",
+            )],
+            BosDialect::Tes4,
+        );
+        ix.apply_bos(bos_ref_disable_fallthrough);
+        for protected in [0x0000_3002, 0x0000_3003, 0x0000_3006] {
+            let p = ix.placement(&lo, &schema, protected).unwrap();
+            assert!(!p.initially_disabled(), "protected ref 0x{protected:08X} must not be disabled");
+            assert_eq!(p.base, Some(0x0001_0043), "protected ref 0x{protected:08X} must fall through to [Forms] SwapLight");
+        }
+
+        // 3. |disable followed by swap: normal ref swaps to SwapLight and is NOT disabled.
+        let bos_disable_then_swap = BosTable::load_from_sources_with_dialect(
+            &lo,
+            [("order3.ini", "[Forms]\nCaveAmbLight|disable\nCaveAmbLight|SwapLight\n")],
+            BosDialect::Tes4,
+        );
+        ix.apply_bos(bos_disable_then_swap);
+        let p_normal = ix.placement(&lo, &schema, 0x0000_3001).unwrap();
+        assert!(!p_normal.initially_disabled(), "later swap must supersede earlier |disable");
+        assert_eq!(p_normal.base, Some(0x0001_0043));
     }
 }

@@ -807,9 +807,10 @@ impl RefTable {
                     return (None, true, issues);
                 }
                 let pr = load_ref(lo, schema, pi, FormId(fid), r, FormId(e.cell), e.persistent, &mut issues).map(|mut pr| {
-                    if let Some(s) = ix.swap(fid, pr.base.0, pr.pos) {
+                    let can_disable = !e.persistent && (pr.flags & FLAG_PERSISTENT == 0) && pr.enable_parent.is_none();
+                    if let Some(s) = ix.swap_for(fid, pr.base.0, pr.pos, can_disable) {
                         if s.disable {
-                            if !e.persistent && (pr.flags & FLAG_PERSISTENT == 0) && pr.enable_parent.is_none() {
+                            if can_disable {
                                 pr.flags |= FLAG_INITIALLY_DISABLED;
                             }
                         } else {

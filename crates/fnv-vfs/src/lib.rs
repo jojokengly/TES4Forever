@@ -576,7 +576,7 @@ impl Vfs {
             push(n.clone(), n);
         }
         let oblivion_prefix = plugins_use_oblivion_bsa_prefix(plugins);
-        let stems = plugin_stems(plugins);
+        let stems = plugin_stems_for(plugins, oblivion_prefix);
         for stem in &stems {
             let mut own: Vec<(u64, &(String, String))> = owned
                 .iter()
@@ -1639,8 +1639,29 @@ fn is_asset_dir(lower: &str) -> bool {
 /// A layer that points at a mod's inner `Data` folder is scanned from the mod folder,
 /// so an archive beside that `Data` folder is still found.
 /// The plugins' names without their extension, lowercase, in load order.
+/// When `strip_dir` is true (classic Oblivion load orders), any leading path prefix
+/// (`Data/MyMod.esp`, `Data\MyMod.esp`) is stripped first so stem matching agrees with
+/// [`plugins_use_oblivion_bsa_prefix`].
+fn plugin_stems_for(plugins: &[&str], strip_dir: bool) -> Vec<String> {
+    plugins
+        .iter()
+        .map(|p| {
+            let name = if strip_dir { p.rsplit(['/', '\\']).next().unwrap_or(p) } else { *p };
+            name.rsplit_once('.').map_or(name, |(s, _)| s).to_ascii_lowercase()
+        })
+        .collect()
+}
+
+/// The plugins' names without their extension, lowercase, in load order (legacy FNV behavior).
 fn plugin_stems(plugins: &[&str]) -> Vec<String> {
-    plugins.iter().map(|p| p.rsplit_once('.').map_or(*p, |(s, _)| s).to_ascii_lowercase()).collect()
+    plugin_stems_for(plugins, false)
+}
+
+/// Whether `lower_name` is a plugin-extension archive (`*.esp.bsa`, `*.esm.bsa`, `*.esl.bsa`).
+fn is_plugin_ext_archive(lower_name: &str) -> bool {
+    lower_name
+        .strip_suffix(".bsa")
+        .is_some_and(|base| base.ends_with(".esp") || base.ends_with(".esm") || base.ends_with(".esl"))
 }
 
 /// A plugin owns `<stem>.bsa`, space-suffixed archives `<stem> *.bsa` (including
@@ -1649,14 +1670,17 @@ fn plugin_stems(plugins: &[&str]) -> Vec<String> {
 /// (#2521; docs/design/mod-folders.md). When `oblivion_prefix` is true (classic Oblivion
 /// load orders), any `<stem><suffix>.bsa` whose suffix after `stem` does not start with
 /// `'.'` (e.g. `<stem>_*.bsa`, `<stem>-*.bsa`, `<stem>Textures.bsa`) is also claimed as an
-/// unnumbered piece (`0`), while `<stem>.esp.bsa` stays excluded. The piece's number (`0`
-/// for an unnumbered archive) when `name` is `stem`'s. `stem` is lowercase, as
-/// [`plugin_stems`] gives it.
+/// unnumbered piece (`0`), while `*.esp.bsa` / `*.esm.bsa` / `*.esl.bsa` and `<stem>.*.bsa`
+/// stay excluded. The piece's number (`0` for an unnumbered archive) when `name` is `stem`'s.
+/// `stem` is lowercase, as [`plugin_stems`] gives it.
 fn plugin_archive_piece_for(stem: &str, name: &str, oblivion_prefix: bool) -> Option<u64> {
     if stem.is_empty() {
         return None;
     }
     let l = name.to_ascii_lowercase();
+    if oblivion_prefix && is_plugin_ext_archive(&l) {
+        return None;
+    }
     let rest = l.strip_prefix(stem)?;
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let (num, tail) = rest.split_at(digits);
@@ -1677,11 +1701,30 @@ fn plugin_archive_piece(stem: &str, name: &str) -> Option<u64> {
 /// The plugin that owns archive `name`: of the stems that claim it, the longest, so
 /// `Foo - Bar.bsa` is `Foo - Bar.esp`'s, not `Foo.esp`'s (#996).
 fn archive_owner<'a>(stems: &'a [String], name: &str, oblivion_prefix: bool) -> Option<&'a str> {
-    stems
+    if !oblivion_prefix {
+        return stems
+            .iter()
+            .filter(|s| plugin_archive_piece(s, name).is_some())
+            .max_by_key(|s| s.len())
+            .map(String::as_str);
+    }
+    let l = name.to_ascii_lowercase();
+    if is_plugin_ext_archive(&l) {
+        return None;
+    }
+    let winner = stems
         .iter()
-        .filter(|s| plugin_archive_piece_for(s, name, oblivion_prefix).is_some())
+        .filter(|s| plugin_archive_piece_for(s, name, true).is_some())
         .max_by_key(|s| s.len())
-        .map(String::as_str)
+        .map(String::as_str)?;
+    // A shorter overlapping stem (e.g. `A.esp`) must not hijack `<longer_stem>.<ext>.bsa`
+    // (e.g. `Armor.bak.bsa`) that a longer active stem (`Armor.esp`) rejected via `.`.
+    if stems.iter().any(|s| {
+        s.len() > winner.len() && l.strip_prefix(s.as_str()).is_some_and(|r| r.starts_with('.'))
+    }) {
+        return None;
+    }
+    Some(winner)
 }
 
 fn bsa_scan_roots(layers: &[PathBuf]) -> Vec<PathBuf> {
@@ -2305,6 +2348,71 @@ mod tests {
         assert_eq!(layered[4].1, mod_b.join("MyModAssets.bsa"));
         assert_eq!(layered[5].1, mod_b.join("MyMod_Patch_Tex.bsa"));
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn oblivion_overlapping_stems_never_bypass_plugin_ext_or_dot_exclusions() {
+        let base = std::env::temp_dir().join(format!("nvf-vfs-obl-overlap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (data, mod_a, mod_b) = (base.join("Data"), base.join("mods").join("ModA"), base.join("mods").join("ModB"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&mod_a).unwrap();
+        std::fs::create_dir_all(&mod_b).unwrap();
+
+        let all = [
+            "Armor.esp.bsa",
+            "Armor.esm.bsa",
+            "Armor.esl.bsa",
+            "Armor.bak.bsa",
+            "Armor_Textures.bsa",
+            "Armor_v1.2.bsa",
+            "MyMod.v2.bsa",
+            "MyMod.v2.esp.bsa",
+        ];
+        for n in all {
+            std::fs::write(data.join(n), b"").unwrap();
+        }
+        let plugins = ["Oblivion.esm", "A.esp", "Armor.esp", "MyMod.v2.esp"];
+        let flat = Vfs::archive_order(&data, &[], &plugins);
+        assert_eq!(flat, ["Armor_Textures.bsa", "Armor_v1.2.bsa", "MyMod.v2.bsa"]);
+
+        // Layered discovery enforces the exact same exclusion and longest-stem rules across roots.
+        let layered_data = base.join("LayeredData");
+        std::fs::create_dir_all(&layered_data).unwrap();
+        for n in ["Armor.esp.bsa", "Armor.esm.bsa", "Armor.esl.bsa", "Armor.bak.bsa"] {
+            std::fs::write(layered_data.join(n), b"").unwrap();
+        }
+        for n in ["Armor_Textures.bsa", "MyMod.v2.bsa", "MyMod.v2.esp.bsa"] {
+            std::fs::write(mod_a.join(n), b"").unwrap();
+        }
+        for n in ["Armor_Textures.bsa", "Armor_v1.2.bsa"] {
+            std::fs::write(mod_b.join(n), b"").unwrap();
+        }
+        let roots = [mod_a.clone(), mod_b.clone()];
+        let layered = Vfs::archive_files_layered(&layered_data, &roots, &[], &plugins);
+        let layered_names: Vec<&str> = layered.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(layered_names, ["Armor_Textures.bsa", "Armor_v1.2.bsa", "MyMod.v2.bsa"]);
+        assert_eq!(layered[0].1, mod_b.join("Armor_Textures.bsa"));
+        assert_eq!(layered[1].1, mod_b.join("Armor_v1.2.bsa"));
+        assert_eq!(layered[2].1, mod_a.join("MyMod.v2.bsa"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn oblivion_path_prefixed_plugins_strip_dirs_while_fnv_keeps_legacy_behavior() {
+        let dir = std::env::temp_dir().join(format!("nvf-vfs-obl-path-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in ["MyMod.bsa", "MyMod_Textures.bsa", "MyMod-Meshes.bsa", "MyModAssets.bsa", "MyMod.esp.bsa"] {
+            std::fs::write(dir.join(n), b"").unwrap();
+        }
+        let obl = Vfs::archive_order(&dir, &[], &["Data/Oblivion.esm", "Data\\MyMod.esp"]);
+        assert_eq!(obl, ["MyMod-Meshes.bsa", "MyMod.bsa", "MyMod_Textures.bsa", "MyModAssets.bsa"]);
+
+        // Legacy FNV keeps directory prefixes in plugin_stems unchanged.
+        let fnv = Vfs::archive_order(&dir, &[], &["Data/FalloutNV.esm", "Data/MyMod.esp"]);
+        assert!(fnv.is_empty(), "expected unchanged legacy FNV behavior, got {fnv:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn link_dir(target: &Path, link: &Path) -> bool {
