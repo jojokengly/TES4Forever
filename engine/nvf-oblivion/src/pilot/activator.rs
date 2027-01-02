@@ -28,29 +28,33 @@ fn loaded_space(phys: &nvf_play::phys::PhysState, space: Space) -> bool {
     }
 }
 
-/// Only a raised exterior leaf with a reciprocal landing needs a separate
-/// terminal stance. A one-way door keeps its ordinary activation contract.
+/// Raised exterior leaves and horizontally offset interior/exterior load doors
+/// with a reciprocal landing need a separate terminal stance because the
+/// reference origin does not coincide with the reachable door collision.
+/// One-way doors and distant teleport shortcuts keep their ordinary contract.
 pub fn door_hint(
     mode: crate::nav::OblivionNavMode,
     world: &fnv_sim::World<'_>,
     space: Space,
     id: FormId,
 ) -> Result<Option<[f32; 3]>, &'static str> {
+    const MIN_HORIZONTAL_OFFSET: f32 = 128.0;
+    const MAX_HORIZONTAL_OFFSET: f32 = 512.0;
+
     if mode != crate::nav::OblivionNavMode::Hybrid || !world.forms.is_tes4 {
         return Ok(None);
     }
-    let Space::World(w) = space else {
-        return Ok(None);
-    };
     let Some(r) = world.placed.get(id) else {
         return Ok(None);
     };
     let Some(exit) = r.teleport else {
         return Ok(None);
     };
-    if world.forms.sig(r.base) != Some(*b"DOOR")
-        || r.cell.and_then(|c| world.placed.world_of(c)) != Some(FormId(w))
-    {
+    let in_space = match space {
+        Space::World(w) => r.cell.and_then(|c| world.placed.world_of(c)) == Some(FormId(w)),
+        Space::Interior(c) => r.cell == Some(FormId(c)),
+    };
+    if world.forms.sig(r.base) != Some(*b"DOOR") || !in_space {
         return Ok(None);
     }
     let peer = world
@@ -60,7 +64,11 @@ pub fn door_hint(
     let Some(back) = peer.teleport.filter(|t| t.door == id) else {
         return Ok(None);
     };
-    if r.pos[2] - back.pos[2] <= fnv_phys::CharacterParams::default().stair_step_height {
+    let horiz = (r.pos[0] - back.pos[0]).hypot(r.pos[1] - back.pos[1]);
+    let offset_landing = horiz > MIN_HORIZONTAL_OFFSET && horiz <= MAX_HORIZONTAL_OFFSET;
+    let raised_exterior = matches!(space, Space::World(_))
+        && r.pos[2] - back.pos[2] > fnv_phys::CharacterParams::default().stair_step_height;
+    if !raised_exterior && !offset_landing {
         return Ok(None);
     }
     if world.forms.sig(peer.base) != Some(*b"DOOR")
@@ -279,7 +287,8 @@ fn face_step(
     if from.space != goal.space
         || (!strict && !matches!(from.space, Space::World(_)))
         || !loaded_space(phys, from.space)
-        || separation(from, goal) > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE
+        || (matches!(from.space, Space::World(_))
+            && separation(from, goal) > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE)
         || !phys.ready_at(from.pos)
         || !phys.ready_at(goal.pos)
         || !grid.same_subspace_places(from, goal)
@@ -317,6 +326,28 @@ fn face_step(
     } else {
         24
     };
+    let min_floor_nz = body.max_slope_deg.to_radians().cos();
+    let probe_stand = |phys: &mut nvf_play::phys::PhysState,
+                       xy: Vec2,
+                       start_z: f32,
+                       down: f32|
+     -> Option<Place> {
+        let top = xy.extend(start_z).to_array();
+        if !phys.ready_at(top) {
+            return None;
+        }
+        let floor = crate::locomotion::ground_feet(phys, top, 0., down, [0.; 2], &[])?;
+        if matches!(floor.owner, fnv_phys::Owner::Ref { form_id, .. } if form_id == id.0)
+            || floor.normal[2] < min_floor_nz
+        {
+            return None;
+        }
+        let pos = supported(phys, floor.point, body.stair_step_height, body.skin + 2.)?;
+        let stand = Place { pos, ..from };
+        (grid.segment_respects_subspaces_places(stand, goal)
+            && crate::steering::landing_clear(phys, pos, body.radius, body.height, &[]))
+        .then_some(stand)
+    };
     for turn in cursor.turn..stop {
         let normal = Vec2::from_angle(turn as f32 * std::f32::consts::TAU / 24.).rotate(towards);
         let extent = (half / normal.abs().max(Vec2::splat(0.001))).min_element();
@@ -328,36 +359,27 @@ fn face_step(
             -extent * 0.25,
         ] {
             let xy = center.truncate() + normal * (extent + gap);
-            let top = xy.extend(hi.z + body.height).to_array();
-            if !phys.ready_at(top) {
-                continue;
-            }
-            let Some(floor) = crate::locomotion::ground_feet(
+            let top_stand = probe_stand(
                 phys,
-                top,
-                0.,
+                xy,
+                hi.z + body.height,
                 hi.z - lo.z + body.height * 2. + REACH,
-                [0.; 2],
-                &[],
-            ) else {
-                continue;
-            };
-            if matches!(floor.owner,fnv_phys::Owner::Ref{form_id,..} if form_id==id.0)
-                || floor.normal[2] < body.max_slope_deg.to_radians().cos()
-            {
-                continue;
+            );
+            if let Some(stand) = top_stand {
+                stands.push(stand);
             }
-            let Some(pos) = supported(phys, floor.point, body.stair_step_height, body.skin + 2.)
-            else {
-                continue;
-            };
-            let stand = Place { pos, ..from };
-            if !grid.segment_respects_subspaces_places(stand, goal)
-                || !crate::steering::landing_clear(phys, pos, body.radius, body.height, &[])
-            {
-                continue;
+            // Tall interior doors/ladders can pierce an upper floor or ceiling;
+            // when the top-down ray misses or lands above player headroom, also
+            // probe downward from player headroom to find the current floor.
+            let low_start = from.pos[2] + body.height;
+            if hi.z > low_start && top_stand.is_none_or(|s| s.pos[2] > low_start) {
+                let low_down = (from.pos[2] - lo.z).max(0.) + body.height * 2. + REACH;
+                if let Some(stand) = probe_stand(phys, xy, low_start, low_down) {
+                    if top_stand.is_none_or(|top| (stand.pos[2] - top.pos[2]).abs() > 1.) {
+                        stands.push(stand);
+                    }
+                }
             }
-            stands.push(stand);
         }
     }
     if cursor.turn < 24 {
@@ -644,8 +666,17 @@ fn has_surface_with_mode(
     if allow_door_behind {
         if let Some((lo, hi)) = phys.world.ref_collision_box(id.0) {
             let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+            let (lo, hi) = (lo.min(hi), lo.max(hi));
             let center = (lo + hi) * 0.5;
             let half = (hi - lo) * 0.45;
+            let inset = ((hi - lo) * 0.5).min(Vec3::splat(2.0));
+            let inner_lo = (lo + inset).min(center);
+            let inner_hi = (hi - inset).max(center);
+            let nearest = Vec3::from(eye).clamp(inner_lo, inner_hi);
+            let eye_level = Vec3::new(center.x, center.y, eye[2].clamp(inner_lo.z, inner_hi.z));
+            if try_point(phys, nearest.to_array()) || try_point(phys, eye_level.to_array()) {
+                return true;
+            }
             for offset in [
                 Vec3::ZERO,
                 Vec3::Z,
@@ -1621,5 +1652,414 @@ mod tests {
             true,
             |id| id == door_id.0,
         ));
+    }
+
+    fn t06_door_plugin(tes4: bool, base_id: u32, label: &str) -> fnv_esm::Plugin {
+        let sub = |sig: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let rec = |sig: &[u8; 4], flags: u32, id: u32, body: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            if !tes4 {
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(body);
+            out
+        };
+        let grup = |label_bytes: &[u8; 4], kind: u32, body: &[u8]| -> Vec<u8> {
+            let hdr_len = if tes4 { 20 } else { 24 };
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((hdr_len + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(label_bytes);
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            if !tes4 {
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(body);
+            out
+        };
+        let pose = |p: [f32; 3]| -> Vec<u8> {
+            [p[0], p[1], p[2], 0., 0., 0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect()
+        };
+        let door_ref = |id: u32, base: u32, origin: [f32; 3], xtel: Option<(u32, [f32; 3])>| {
+            let mut body = sub(b"NAME", &base.to_le_bytes());
+            if let Some((peer, at)) = xtel {
+                body.extend(sub(
+                    b"XTEL",
+                    &[peer.to_le_bytes().to_vec(), pose(at)].concat(),
+                ));
+            }
+            body.extend(sub(b"DATA", &pose(origin)));
+            rec(b"REFR", 0x0000_0400, id, &body)
+        };
+
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&(if tes4 { 1.0f32 } else { 1.34f32 }).to_le_bytes());
+        hedr.extend_from_slice(&1u32.to_le_bytes());
+        hedr.extend_from_slice(&0x0000_0800u32.to_le_bytes());
+        let hedr_body = sub(b"HEDR", &hedr);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hedr_body.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        if !tes4 {
+            bytes.extend_from_slice(&15u16.to_le_bytes());
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        bytes.extend_from_slice(&hedr_body);
+
+        let door_base = base_id + 1;
+        let world_id = base_id + 2;
+        let ext_cell = base_id + 3;
+        let room_a = base_id + 4;
+        let room_b = base_id + 5;
+        let int_offset_door = base_id + 10;
+        let int_offset_peer = base_id + 11;
+        let int_near_door = base_id + 12;
+        let int_near_peer = base_id + 13;
+        let int_far_door = base_id + 14;
+        let int_far_peer = base_id + 15;
+        let int_oneway_door = base_id + 16;
+        let int_oneway_peer = base_id + 17;
+        let int_missing_door = base_id + 18;
+        let ext_offset_door = base_id + 20;
+        let ext_offset_peer = base_id + 21;
+
+        let name_cstr = format!("{label}\0");
+        bytes.extend(grup(
+            b"DOOR",
+            0,
+            &rec(
+                b"DOOR",
+                0,
+                door_base,
+                &[
+                    sub(b"EDID", name_cstr.as_bytes()),
+                    sub(b"FULL", name_cstr.as_bytes()),
+                ]
+                .concat(),
+            ),
+        ));
+
+        let room_a_refs = [
+            door_ref(int_offset_door, door_base, [0., 0., 64.], Some((int_offset_peer, [0., 0., 0.]))),
+            door_ref(int_near_door, door_base, [400., 0., 64.], Some((int_near_peer, [0., 0., 0.]))),
+            door_ref(int_far_door, door_base, [800., 0., 64.], Some((int_far_peer, [0., 0., 0.]))),
+            door_ref(int_oneway_door, door_base, [1200., 0., 64.], Some((int_oneway_peer, [0., 0., 0.]))),
+            door_ref(int_missing_door, door_base, [1600., 0., 64.], Some((base_id + 99, [0., 0., 0.]))),
+        ]
+        .concat();
+        let room_b_refs = [
+            // 178u horizontal offset from [0, 0, 64].
+            door_ref(int_offset_peer, door_base, [0., 0., 0.], Some((int_offset_door, [0., -178., 0.]))),
+            // 64u horizontal offset (<= 128u ordinary interior door).
+            door_ref(int_near_peer, door_base, [0., 0., 0.], Some((int_near_door, [400., -64., 0.]))),
+            // 800u horizontal offset (> 512u distant shortcut).
+            door_ref(int_far_peer, door_base, [0., 0., 0.], Some((int_far_door, [800., -800., 0.]))),
+            // One-way peer without reciprocal XTEL.
+            door_ref(int_oneway_peer, door_base, [0., 0., 0.], None),
+            // Level exterior peer with 240u horizontal offset (dz == 0 <= stair_step_height).
+            door_ref(ext_offset_peer, door_base, [0., 0., 0.], Some((ext_offset_door, [240., 0., 0.]))),
+        ]
+        .concat();
+
+        let cells = [
+            rec(b"CELL", 0, room_a, &sub(b"DATA", &[1])),
+            grup(&room_a.to_le_bytes(), 6, &grup(&room_a.to_le_bytes(), 8, &room_a_refs)),
+            rec(b"CELL", 0, room_b, &sub(b"DATA", &[1])),
+            grup(&room_b.to_le_bytes(), 6, &grup(&room_b.to_le_bytes(), 8, &room_b_refs)),
+        ]
+        .concat();
+        bytes.extend(grup(b"CELL", 0, &cells));
+
+        let ext_refs = door_ref(
+            ext_offset_door,
+            door_base,
+            [0., 0., 0.],
+            Some((ext_offset_peer, [0., 0., 0.])),
+        );
+        let ext_cell_block = [
+            rec(
+                b"CELL",
+                0,
+                ext_cell,
+                &[sub(b"DATA", &[0]), sub(b"XCLC", &[0; 8])].concat(),
+            ),
+            grup(&ext_cell.to_le_bytes(), 6, &grup(&ext_cell.to_le_bytes(), 8, &ext_refs)),
+        ]
+        .concat();
+        bytes.extend(grup(
+            b"WRLD",
+            0,
+            &[
+                rec(b"WRLD", 0, world_id, &sub(b"EDID", b"SynthWorld\0")),
+                grup(&world_id.to_le_bytes(), 1, &ext_cell_block),
+            ]
+            .concat(),
+        ));
+
+        fnv_esm::Plugin::parse(&bytes, "SynthDoors.esm".into()).unwrap()
+    }
+
+    #[test]
+    fn t06_door_hint_accepts_offset_interior_and_exterior_doors_with_controls() {
+        use crate::nav::OblivionNavMode::{ClassicPgrd, Hybrid, RuntimeNavMesh};
+        use nvf_play::script::ScriptState;
+
+        // Verify across remapped FormIDs and translated FULL names.
+        for (base_id, label) in [(0x0007_1000u32, "Passage"), (0x0008_2200u32, "Passerelle")] {
+            let plugin = t06_door_plugin(true, base_id, label);
+            let mut script = ScriptState::over_plugins(&[plugin]);
+            let g = &mut script.rt.as_mut().unwrap().game;
+
+            let world = Space::World(base_id + 2);
+            let room_a = Space::Interior(base_id + 4);
+            let room_b = Space::Interior(base_id + 5);
+            let int_offset_door = FormId(base_id + 10);
+            let int_offset_peer = FormId(base_id + 11);
+            let int_near_door = FormId(base_id + 12);
+            let int_far_door = FormId(base_id + 14);
+            let int_oneway_door = FormId(base_id + 16);
+            let int_missing_door = FormId(base_id + 18);
+            let ext_offset_door = FormId(base_id + 20);
+
+            // Offset interior load door (178u horizontal offset) returns its reciprocal landing.
+            assert_eq!(
+                door_hint(Hybrid, &g.world, room_a, int_offset_door),
+                Ok(Some([0., -178., 0.]))
+            );
+            // Level horizontally-offset exterior load door (240u, dz == 0) returns its landing.
+            assert_eq!(
+                door_hint(Hybrid, &g.world, world, ext_offset_door),
+                Ok(Some([240., 0., 0.]))
+            );
+
+            // Negative controls: ordinary <=128u door, >512u distant shortcut, one-way door,
+            // wrong cell/space, and non-Hybrid nav modes all stay Ok(None).
+            assert_eq!(door_hint(Hybrid, &g.world, room_a, int_near_door), Ok(None));
+            assert_eq!(door_hint(Hybrid, &g.world, room_a, int_far_door), Ok(None));
+            assert_eq!(door_hint(Hybrid, &g.world, room_a, int_oneway_door), Ok(None));
+            assert_eq!(door_hint(Hybrid, &g.world, room_b, int_offset_door), Ok(None));
+            assert_eq!(door_hint(Hybrid, &g.world, world, int_offset_door), Ok(None));
+            assert_eq!(door_hint(ClassicPgrd, &g.world, room_a, int_offset_door), Ok(None));
+            assert_eq!(door_hint(RuntimeNavMesh, &g.world, room_a, int_offset_door), Ok(None));
+
+            // Missing peer, disabled door, disabled peer, or relocated door must fail closed.
+            assert!(door_hint(Hybrid, &g.world, room_a, int_missing_door).is_err());
+            g.world.set_enabled(int_offset_peer, false).unwrap();
+            assert!(door_hint(Hybrid, &g.world, room_a, int_offset_door).is_err());
+            g.world.set_enabled(int_offset_peer, true).unwrap();
+            g.world.set_enabled(int_offset_door, false).unwrap();
+            assert!(door_hint(Hybrid, &g.world, room_a, int_offset_door).is_err());
+            g.world.set_enabled(int_offset_door, true).unwrap();
+            g.world.get(int_offset_door).unwrap().pos = [50., 0., 64.];
+            assert!(door_hint(Hybrid, &g.world, room_a, int_offset_door).is_err());
+        }
+
+        // Non-TES4 sibling isolation control: must return Ok(None).
+        let fnv = ScriptState::over_plugins(&[t06_door_plugin(false, 0x0007_5000, "Sibling")]);
+        let fg = &fnv.rt.as_ref().unwrap().game;
+        assert_eq!(
+            door_hint(
+                Hybrid,
+                &fg.world,
+                Space::Interior(0x0007_5004),
+                FormId(0x0007_5010)
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            door_hint(
+                Hybrid,
+                &fg.world,
+                Space::World(0x0007_5002),
+                FormId(0x0007_5020)
+            ),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn t06_face_step_and_surface_stance_reach_offset_tall_interior_door_under_ceiling() {
+        let mut phys = PhysState::default();
+        phys.world = nvf_play::phys::deferred::DeferredWorld::new(
+            fnv_phys::PhysWorld::new(Default::default()),
+        );
+        let cell = 0x0009_0200u32;
+        phys.reset(Loaded::Interior(cell));
+        phys.cells.insert(PhysCell::Interior(cell), default());
+        let space = Space::Interior(cell);
+
+        // Flat interior floor (z=0) and low ceiling slab (z=260..280).
+        phys.world
+            .add_static_box(cell + 1, [0., -100., -10.], [500., 500., 10.]);
+        phys.world
+            .add_static_box(cell + 2, [0., -100., 270.], [500., 500., 10.]);
+        // Tall offset door/ladder collider piercing through the ceiling (y=-276..-240, z=95..473),
+        // while the reference's scripting origin sits 258u away at [0, 0, 64].
+        let door_id = FormId(cell + 3);
+        phys.world
+            .add_static_box(door_id.0, [0., -258., 284.], [32., 18., 189.]);
+
+        let from = Place {
+            space,
+            pos: [120., -8., 1.],
+        };
+        let goal = Place {
+            space,
+            pos: [0., 0., 64.],
+        };
+        let landing = [0., -178., 1.];
+        let mut c = phys.world.add_character(0, default(), from.pos);
+        c.grounded = true;
+        phys.player = Some(c);
+        phys.world.update_queries();
+
+        let grid = PathGrids::default();
+        let nav = NavGraph::default();
+        let params = PathParams::default();
+        let eye = [from.pos[0], from.pos[1], from.pos[2] + 112.];
+
+        // Standing near the distant scripting origin (248u from collision) must fail surface_stance.
+        assert!(!surface_stance(
+            &mut phys, &grid, from, goal, door_id, eye, None, true
+        ));
+
+        // 1. With reciprocal landing hint: physical_path walks to the lower floor in front of the collider.
+        let mut cache = crate::navmesh::OblivionRuntimeNavCache::default();
+        let path = physical_path(
+            &mut phys,
+            &grid,
+            &nav,
+            &params,
+            from,
+            goal,
+            door_id,
+            eye,
+            None,
+            &mut cache,
+            true,
+            Some(landing),
+        )
+        .expect("interior offset tall door should produce a floor-level approach path");
+        let end = path.end().unwrap();
+        assert!(end[2] < 10., "must stay on lower floor, got z={}", end[2]);
+        phys.world
+            .place_character(phys.player.as_mut().unwrap(), end);
+        phys.player.as_mut().unwrap().grounded = true;
+        phys.world.update_queries();
+        assert!(surface_stance(
+            &mut phys,
+            &grid,
+            Place { space, pos: end },
+            goal,
+            door_id,
+            [end[0], end[1], end[2] + 112.],
+            None,
+            true,
+        ));
+
+        // 2. Without landing hint: ceiling-aware ring probe still finds a lower-floor stand
+        // even though hi.z + body.height (601) lands on the ceiling slab (z=280).
+        phys.world
+            .place_character(phys.player.as_mut().unwrap(), from.pos);
+        phys.player.as_mut().unwrap().grounded = true;
+        phys.world.update_queries();
+        let ring_path = physical_path(
+            &mut phys,
+            &grid,
+            &nav,
+            &params,
+            from,
+            goal,
+            door_id,
+            eye,
+            None,
+            &mut cache,
+            true,
+            None,
+        )
+        .expect("ceiling-aware ring probe should find a floor stand under the ceiling");
+        assert!(ring_path.end().unwrap()[2] < 10.);
+
+        // 3. Tall recessed door behind a thin non-interactive frame (within DOOR_SLACK) passes
+        // has_surface_with_mode even when its AABB center is > REACH above eye level, while an
+        // interactive blocker or thick wall fails closed.
+        let frame_id = FormId(cell + 4);
+        phys.world
+            .add_static_box(frame_id.0, [0., -230., 200.], [40., 2., 200.]);
+        phys.world.update_queries();
+        let landing_eye = [landing[0], landing[1], landing[2] + 112.];
+        assert!(has_surface_with_mode(
+            &mut phys,
+            door_id,
+            landing_eye,
+            None,
+            true,
+            |id| id == door_id.0,
+        ));
+        assert!(!has_surface_with_mode(
+            &mut phys,
+            door_id,
+            landing_eye,
+            None,
+            true,
+            |id| id == door_id.0 || id == frame_id.0,
+        ));
+
+        // 4. Negative control: solid wall occluding the door (at y=-210, between landing
+        // y=-178 and collider y=-240, > DOOR_SLACK) makes surface_stance and physical_path fail closed.
+        phys.world.remove_ref(frame_id.0);
+        phys.world
+            .add_static_box(cell + 5, [0., -210., 130.], [520., 8., 130.]);
+        phys.world
+            .place_character(phys.player.as_mut().unwrap(), landing);
+        phys.player.as_mut().unwrap().grounded = true;
+        phys.world.update_queries();
+        assert!(!surface_stance(
+            &mut phys,
+            &grid,
+            Place { space, pos: landing },
+            goal,
+            door_id,
+            landing_eye,
+            None,
+            true,
+        ));
+        phys.world
+            .place_character(phys.player.as_mut().unwrap(), from.pos);
+        phys.player.as_mut().unwrap().grounded = true;
+        phys.world.update_queries();
+        assert!(physical_path(
+            &mut phys,
+            &grid,
+            &nav,
+            &params,
+            from,
+            goal,
+            door_id,
+            eye,
+            None,
+            &mut cache,
+            true,
+            Some(landing),
+        )
+        .is_none());
     }
 }

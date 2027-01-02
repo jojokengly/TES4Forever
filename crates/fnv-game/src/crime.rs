@@ -460,6 +460,13 @@ pub struct Crimes {
     /// is going on (#5911, [`Game::player_drinks_owned_water`]); the engine clears it when
     /// Activate comes up or a new press starts ([`Game::end_drink_hold`]).
     pub drink_hold_counted: bool,
+    /// Active theft-transfer transaction ID while inside [`Game::with_theft_batch`].
+    theft_batch: Option<u64>,
+    /// Monotonic counter issuing unique IDs to [`Game::with_theft_batch`] scopes.
+    theft_batch_seq: u64,
+    /// Transaction batch ID that started each witness's active [`TakeBack`], when
+    /// created inside [`Game::with_theft_batch`].
+    take_back_batches: BTreeMap<FormId, u64>,
 }
 
 impl Crimes {
@@ -1064,6 +1071,22 @@ impl Game<'_> {
         true
     }
 
+    /// Run `f` inside one atomic theft-transfer transaction (for example a single
+    /// container `Take All` transfer event). Multiple items stolen within one transaction
+    /// share a batch ID so [`Self::begin_take_back`] treats them as one theft action
+    /// rather than escalating on item #2, while separate transfers — even at the exact
+    /// same frozen menu [`Self::time`] — get distinct batch IDs (or none) and still
+    /// escalate as subsequent thefts.
+    pub fn with_theft_batch<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let prev = self.crimes.theft_batch;
+        let next = self.crimes.theft_batch_seq.wrapping_add(1).max(1);
+        self.crimes.theft_batch_seq = next;
+        self.crimes.theft_batch = Some(next);
+        let out = f(self);
+        self.crimes.theft_batch = prev;
+        out
+    }
+
     /// A scripted alarm during a witness callback belongs to the current dispatch.
     pub fn send_stealing_alarm(&mut self, reference: FormId, item: FormId) {
         if !self.crimes.itr_dispatching_witnesses {
@@ -1169,6 +1192,21 @@ impl Game<'_> {
         if tracks {
             for &w in &owners {
                 self.count_crime(w, kind);
+                // In TES4 Oblivion, guards (`CLASS_FLAG_GUARD`) and unaggressive civilians
+                // (`aggression <= 5`) report witnessed theft for bounty, `faction_steal`,
+                // `OnAlarm`, and guard arrest rather than running FNV's `TakeBack` or
+                // entering permanent lethal `crime_enemies` [documented: Oblivion crime
+                // reporting / arrest loop].
+                if self.is_oblivion()
+                    && kind == Kind::Theft
+                    && (crate::oblivion_systems::is_guard_actor(self, w)
+                        || self.aggression_kept(w) <= 5)
+                {
+                    if let Some(topic) = kind.topic() {
+                        self.detection_bark(w, Some(FormId::PLAYER_REF), topic);
+                    }
+                    continue;
+                }
                 if let Some((item, _)) = stolen.filter(|&(item, count)| self.begin_take_back(w, item, count)) {
                     taking_back.push(Note::TakeBack { actor: w, item });
                     continue;
@@ -1216,7 +1254,18 @@ impl Game<'_> {
     /// Category:Crime has the owner attack "on subsequent thefts", as quoted in #5551;
     /// iStealWarnings, 2 by default, is not read: what it counts was not recorded].
     fn begin_take_back(&mut self, witness: FormId, item: FormId, count: i32) -> bool {
-        if self.player.take_backs.remove(&witness).is_some() {
+        if self.player.take_backs.contains_key(&witness) {
+            // Multiple items transferred within one `with_theft_batch` transaction (e.g. a
+            // single `Take All` event) count as one theft action. Separate transfers — even
+            // at the same frozen menu `self.time` — have distinct batch IDs (or none) and
+            // escalate as a subsequent theft.
+            if self.crimes.theft_batch.is_some_and(|active| {
+                self.crimes.take_back_batches.get(&witness) == Some(&active)
+            }) {
+                return true;
+            }
+            self.player.take_backs.remove(&witness);
+            self.crimes.take_back_batches.remove(&witness);
             self.crimes.notes.push(Note::TakeBackEnded { actor: witness, given_back: false, attacked: true });
             return false;
         }
@@ -1226,6 +1275,11 @@ impl Game<'_> {
         let held = self.world.item_count(FormId::PLAYER_REF, item).unwrap_or(0);
         let take_back = TakeBack { item, back_at: held - count.max(1), until: self.time + TAKE_BACK_SECONDS };
         self.player.take_backs.insert(witness, take_back);
+        if let Some(active) = self.crimes.theft_batch {
+            self.crimes.take_back_batches.insert(witness, active);
+        } else {
+            self.crimes.take_back_batches.remove(&witness);
+        }
         true
     }
 
@@ -1256,6 +1310,7 @@ impl Game<'_> {
                 continue;
             }
             self.player.take_backs.remove(&actor);
+            self.crimes.take_back_batches.remove(&actor);
             let attacked = !gone && !given_back && self.turn_on_player(actor, Kind::Theft);
             turned += usize::from(attacked);
             self.crimes.notes.push(Note::TakeBackEnded { actor, given_back, attacked });
@@ -1838,6 +1893,7 @@ impl Game<'_> {
         self.player.crime_enemies.remove(&actor);
         self.player.crime_enemy_since.remove(&actor);
         self.player.take_backs.remove(&actor);
+        self.crimes.take_back_batches.remove(&actor);
         self.crimes.warnings.remove(&actor);
     }
 }

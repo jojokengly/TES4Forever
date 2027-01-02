@@ -166,15 +166,37 @@ pub fn samples(
     ];
     if let Some((lo, hi)) = bounds {
         let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let center = (lo + hi) * 0.5;
+        let inset = ((hi - lo) * 0.5).min(Vec3::splat(2.0));
+        let inner_lo = (lo + inset).min(center);
+        let inner_hi = (hi - inset).max(center);
+        // For tall or wide colliders (e.g., ladders, large gates, wall panels),
+        // the box centre can exceed REACH even when the nearest face is directly
+        // in front of the eye. Probe the closest interior point and eye-level
+        // slice first; every candidate still passes the full REACH raycast check.
+        probe(Vec3::from(eye).clamp(inner_lo, inner_hi).to_array(), false);
+        probe([center.x, center.y, eye[2].clamp(inner_lo.z, inner_hi.z)], false);
         for v in offsets {
-            probe(((lo + hi) * 0.5 + (hi - lo) * 0.45 * v).to_array(), false);
+            probe((center + (hi - lo) * 0.45 * v).to_array(), false);
         }
     }
     if let Some(visuals) = visuals {
+        let eye_bevy = space::to_bevy(eye);
         for (_, a, gt, _) in visuals.iter().filter(|(r, _, _, vis)| r.0 == id && vis.get()).take(4) {
+            let affine = gt.affine();
+            let a_center = Vec3::from(a.center);
+            let a_half = Vec3::from(a.half_extents).abs();
+            if affine.matrix3.determinant().abs() >= 1e-12 {
+                let local_eye = affine.inverse().transform_point3(eye_bevy);
+                let inner_lo = (a_center - a_half * 0.9).min(a_center);
+                let inner_hi = (a_center + a_half * 0.9).max(a_center);
+                let local_near = local_eye.clamp(inner_lo, inner_hi);
+                probe(space::to_game(affine.transform_point3(local_near)), true);
+            }
             for v in offsets {
-                let local = Vec3::from(a.center) + Vec3::from(a.half_extents) * 0.9 * v;
-                probe(space::to_game(gt.affine().transform_point3(local)), true);
+                let local = a_center + a_half * 0.9 * v;
+                probe(space::to_game(affine.transform_point3(local)), true);
             }
         }
     }
@@ -190,18 +212,25 @@ pub fn retry_stance(
     cross: Option<&crate::control::Crosshair>,
     mut admits: impl FnMut(&mut PhysState, [f32; 3]) -> bool,
 ) -> Option<[f32; 3]> {
-    let center = if let Some(at) = phys.world.ragdoll_center(id).or_else(|| phys.world.actor_aim_point(id)) {
-        Vec3::from(at)
-    } else {
-        let (lo, hi) = phys.world.ref_collision_box(id)?;
-        (Vec3::from(lo) + Vec3::from(hi)) * 0.5
-    };
     let body = phys.player.as_ref()?.clone();
     let feet = Vec3::from(body.feet);
     if !phys.ready_at(body.feet) || (!body.grounded && !body.swimming) {
         return None;
     }
-    let away = (feet - center).truncate().try_normalize().unwrap_or(Vec2::X);
+    let away = if let Some(at) = phys.world.ragdoll_center(id).or_else(|| phys.world.actor_aim_point(id)) {
+        (feet - Vec3::from(at)).truncate().try_normalize().unwrap_or(Vec2::X)
+    } else {
+        let (lo, hi) = phys.world.ref_collision_box(id)?;
+        let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let nearest = feet.clamp(lo, hi);
+        let center = (lo + hi) * 0.5;
+        (feet - nearest)
+            .truncate()
+            .try_normalize()
+            .or_else(|| (feet - center).truncate().try_normalize())
+            .unwrap_or(Vec2::X)
+    };
     // Keep the original short retreat first. A side step or a short
     // approach can expose a recessed surface or a displaced corpse.
     let angles =
@@ -793,5 +822,78 @@ mod tests {
             ),
             Err(AimMiss::MatchingBlocked)
         ));
+    }
+
+    #[test]
+    fn t06_samples_probes_nearest_surface_on_tall_or_wide_collider_within_reach() {
+        let mut phys = PhysState::default();
+        let tall_id = 0x0009_0020;
+        let wall_id = 0x0009_0021;
+
+        // Tall collider (x=-32..32, y=-276..-240, z=95..473): centre at [0, -258, 284] is
+        // 200.6u from eye [0, -178, 100] (> REACH 150), while front face y=-240 is 62u away.
+        assert!(phys.world.add_static_box(tall_id, [0.0, -258.0, 284.0], [32.0, 18.0, 189.0]));
+        phys.world.update_queries();
+
+        let near_eye = [0.0, -178.0, 100.0];
+        let pts = samples(&mut phys, None, tall_id, near_eye, None);
+        assert!(!pts.is_empty(), "nearest surface within REACH must yield an aim sample");
+        assert!(
+            Vec3::from(pts[0]).distance(Vec3::from(near_eye)) <= REACH,
+            "first aim sample must lie within REACH: {:?}",
+            pts[0]
+        );
+
+        // Eye inside bounds must not panic and still respects raycast rules.
+        let _ = samples(&mut phys, None, tall_id, [0.0, -258.0, 150.0], None);
+
+        // Negative control 1: beyond REACH (front face is 160u away > 150) returns empty.
+        let far_eye = [0.0, -80.0, 100.0];
+        assert!(samples(&mut phys, None, tall_id, far_eye, None).is_empty());
+
+        // Negative control 2: solid wall between eye and collider returns empty (no wall bypass).
+        assert!(phys.world.add_static_box(wall_id, [0.0, -210.0, 180.0], [200.0, 4.0, 200.0]));
+        phys.world.update_queries();
+        assert!(samples(&mut phys, None, tall_id, near_eye, None).is_empty());
+    }
+
+    #[test]
+    fn t06_retry_stance_steps_away_from_nearest_face_of_wide_collider() {
+        let mut phys = PhysState::default();
+        phys.world = crate::phys::deferred::DeferredWorld::new(
+            fnv_phys::PhysWorld::new(Default::default()),
+        );
+        phys.reset(crate::phys::cells::Space::Interior(1));
+        phys.cells.insert(crate::phys::cells::PhysCell::Interior(1), default());
+
+        let floor_id = 0x0009_0030;
+        let wide_id = 0x0009_0031;
+        let blocker_id = 0x0009_0032;
+
+        // Wide floor and wide wall-mounted target (x=-300..300, y=88..104, z=0..200).
+        assert!(phys.world.add_static_box(floor_id, [0.0, 0.0, -10.0], [600.0, 600.0, 10.0]));
+        assert!(phys.world.add_static_box(wide_id, [0.0, 96.0, 100.0], [300.0, 8.0, 100.0]));
+        // Narrow pillar occludes the player standing near the right edge of the wide target.
+        assert!(phys.world.add_static_box(blocker_id, [220.0, 36.0, 100.0], [28.0, 4.0, 100.0]));
+
+        let start = [220.0, 0.0, 1.0];
+        let eye = [start[0], start[1], start[2] + 112.0];
+        let mut body = phys.world.add_character(0, default(), start);
+        body.grounded = true;
+        phys.player = Some(body);
+        phys.world.update_queries();
+
+        assert!(samples(&mut phys, None, wide_id, eye, None).is_empty());
+        let moved = retry_stance(&mut phys, wide_id, eye, None, |_, _| true)
+            .expect("sidestep relative to nearest face should expose wide collider");
+        assert!(
+            !samples(&mut phys, None, wide_id, [moved[0], moved[1], moved[2] + 112.0], None).is_empty()
+        );
+
+        // Negative control: full wall blocking all nearby stances returns None.
+        phys.world.remove_ref(blocker_id);
+        assert!(phys.world.add_static_box(blocker_id, [0.0, 36.0, 100.0], [500.0, 4.0, 100.0]));
+        phys.world.update_queries();
+        assert!(retry_stance(&mut phys, wide_id, eye, None, |_, _| true).is_none());
     }
 }

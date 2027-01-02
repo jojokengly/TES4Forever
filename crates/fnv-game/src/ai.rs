@@ -1665,6 +1665,7 @@ impl<'a> Game<'a> {
         if before == Some(package) {
             self.refresh_location_doors(actor, package);
         }
+        self.package_chosen(actor);
         Some(package)
     }
 

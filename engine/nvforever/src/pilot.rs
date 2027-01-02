@@ -10906,10 +10906,20 @@ fn fight(p: &mut Pilot, h: &mut Hands, name: &str, a: &Action) -> Option<Option<
         };
         if input_only {
             let local = place.space == h.here().space;
-            if !nvf_assets::data::oblivion_game()
-                || h.game(|g| nvf_oblivion::pilot::attack_admitted(g, r, local)) != Some(true)
-            {
+            let assisted = p.supervisor.policy()
+                == Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted);
+            if !nvf_assets::data::oblivion_game() {
                 return Some(Some("attack requires a live actor".into()));
+            }
+            match h.game(|g| {
+                nvf_oblivion::pilot::MeleeStep::admit_attack_target(g, r, local, assisted)
+            }) {
+                Some(nvf_oblivion::pilot::MeleeStep::Ready) => {}
+                Some(nvf_oblivion::pilot::MeleeStep::Defeated) => {
+                    info!("pilot: step {}: {name} is already dead before attack", p.i);
+                    return Some(None);
+                }
+                _ => return Some(Some("attack requires a live actor".into())),
             }
         } else {
             arm(p, h);

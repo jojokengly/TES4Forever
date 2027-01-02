@@ -13,20 +13,71 @@ use nvf_play::menu::{
 };
 use nvf_play::wait::{model as rest, WaitInput, WaitMenu};
 
-/// A remote actor needs a walk before its live presence can be required.
-pub fn attack_admitted(game: &fnv_game::Game<'_>, id: FormId, same_space: bool) -> bool {
+/// Result of validating a TES4 live `attack` target before entering melee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttackAdmission {
+    /// Target is an eligible living (or remote pending-materialization) actor.
+    Admit,
+    /// Target is a concrete, present actor already defeated before the step began
+    /// (e.g., slain by allied NPCs, world hazards, or prior combat in assisted mode).
+    AlreadyDead,
+    /// Target cannot be attacked (non-TES4, player, non-actor, deleted, disabled,
+    /// unmaterialized local leveled list, or dead outside assisted mode).
+    Refuse,
+}
+
+/// Classify a TES4 `attack` target using live simulation state.
+///
+/// Materialized TES4 `REFR -> LVLC` actors resolve their concrete `CREA`/`NPC_`
+/// base via `game.world.peek(id)` (mirroring `SimState::materialized_lvlc_actor`)
+/// instead of being rejected on the static `REFR`/`LVLC` placement record.
+pub fn classify_attack_target(
+    game: &fnv_game::Game<'_>,
+    id: FormId,
+    same_space: bool,
+    assisted: bool,
+) -> AttackAdmission {
+    if !game.is_oblivion() || id == FormId::PLAYER_REF {
+        return AttackAdmission::Refuse;
+    }
     let placed = game.world.placed.get(id);
     let live = game.world.peek(id);
-    let base = placed.map(|r| r.base).or_else(|| live.map(|s| s.base));
-    game.is_oblivion()
-        && id != FormId::PLAYER_REF
-        && nvf_play::sim::actor_ref(
-            placed.map(|r| r.sig),
-            base.and_then(|b| game.world.forms.sig(b)),
-        )
-        && !live.is_some_and(|s| s.deleted())
-        && !game.is_dead(id)
-        && (!same_space || game.present(id))
+    if live.is_some_and(|s| s.deleted()) {
+        return AttackAdmission::Refuse;
+    }
+    let live_sig = live.and_then(|s| game.world.forms.sig(s.base));
+    let is_standard_actor = nvf_play::sim::actor_ref(placed.map(|r| r.sig), live_sig);
+    let is_tes4_lvlc = placed.is_some_and(|p| {
+        game.world.forms.is_tes4
+            && &p.sig == b"REFR"
+            && game.world.forms.sig(p.base) == Some(*b"LVLC")
+    });
+    let is_materialized_lvlc =
+        is_tes4_lvlc && (live_sig == Some(*b"CREA") || live_sig == Some(*b"NPC_"));
+    let is_remote_lvlc =
+        !same_space && is_tes4_lvlc && live_sig.is_none_or(|sig| sig == *b"LVLC");
+
+    let is_concrete_actor = is_standard_actor || is_materialized_lvlc;
+    if !is_concrete_actor && !is_remote_lvlc {
+        return AttackAdmission::Refuse;
+    }
+    if game.is_dead(id) {
+        return if assisted && is_concrete_actor && game.present(id) {
+            AttackAdmission::AlreadyDead
+        } else {
+            AttackAdmission::Refuse
+        };
+    }
+    if game.present(id) || (is_standard_actor && !same_space) {
+        AttackAdmission::Admit
+    } else {
+        AttackAdmission::Refuse
+    }
+}
+
+/// A remote actor needs a walk before its live presence can be required.
+pub fn attack_admitted(game: &fnv_game::Game<'_>, id: FormId, same_space: bool) -> bool {
+    classify_attack_target(game, id, same_space, false) == AttackAdmission::Admit
 }
 
 /// [design] Losing an attack angle spends fight time, not navigation failures.
@@ -39,12 +90,33 @@ pub fn melee_available(state: Option<&crate::oblivion_combat::OblivionCombatStat
 }
 
 /// Decide the next input after observing any kill or script-driven modal transition.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeleeStep {
     Defeated,
     Wait,
     Refuse(&'static str),
     Ready,
+}
+
+impl MeleeStep {
+    /// Admit a TES4 `attack` target before entering melee combat.
+    ///
+    /// Materialized `REFR -> LVLC` actors (and enabled remote unmaterialized
+    /// `REFR -> LVLC` placements) map to [`MeleeStep::Ready`]; concrete, present
+    /// actors already defeated before the step begins map to [`MeleeStep::Defeated`]
+    /// when `assisted` is true; all other targets map to [`MeleeStep::Refuse`].
+    pub fn admit_attack_target(
+        game: &fnv_game::Game<'_>,
+        id: FormId,
+        same_space: bool,
+        assisted: bool,
+    ) -> Self {
+        match classify_attack_target(game, id, same_space, assisted) {
+            AttackAdmission::Admit => Self::Ready,
+            AttackAdmission::AlreadyDead => Self::Defeated,
+            AttackAdmission::Refuse => Self::Refuse("attack requires a live actor"),
+        }
+    }
 }
 
 pub fn melee_step(
@@ -2718,6 +2790,381 @@ mod tests {
             ..modal
         };
         assert!(ModalBoxState::effective_awaits_box(&choose, fnv, true, true));
+    }
+
+    fn t06_attack_plugin(
+        tes4: bool,
+        base_id: u32,
+        label: &str,
+        override_lvlc_to_stat: bool,
+    ) -> Vec<fnv_esm::Plugin> {
+        let sub = |sig: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let rec = |sig: &[u8; 4], flags: u32, id: u32, body: &[u8]| -> Vec<u8> {
+            let mut out = Vec::new();
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            if !tes4 {
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(body);
+            out
+        };
+        let grup = |label_bytes: &[u8; 4], kind: u32, body: &[u8]| -> Vec<u8> {
+            let hdr_len = if tes4 { 20 } else { 24 };
+            let mut out = Vec::new();
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((hdr_len + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(label_bytes);
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            if !tes4 {
+                out.extend_from_slice(&0u32.to_le_bytes());
+            }
+            out.extend_from_slice(body);
+            out
+        };
+        let header = |masters: &[&str]| -> Vec<u8> {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&(if tes4 { 1.0f32 } else { 1.34f32 }).to_le_bytes());
+            hedr.extend_from_slice(&1u32.to_le_bytes());
+            hedr.extend_from_slice(&0x0000_0800u32.to_le_bytes());
+            let mut body = sub(b"HEDR", &hedr);
+            for m in masters {
+                let mut s = m.as_bytes().to_vec();
+                s.push(0);
+                body.extend_from_slice(&sub(b"MAST", &s));
+                body.extend_from_slice(&sub(b"DATA", &0u64.to_le_bytes()));
+            }
+            let flags = u32::from(masters.is_empty());
+            let mut out = Vec::new();
+            out.extend_from_slice(b"TES4");
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            if !tes4 {
+                out.extend_from_slice(&15u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+            }
+            out.extend_from_slice(&body);
+            out
+        };
+        let edid = |suffix: &str| sub(b"EDID", format!("{label}{suffix}\0").as_bytes());
+        let name_ref = |base: u32| [sub(b"NAME", &base.to_le_bytes()), sub(b"DATA", &[0; 24])].concat();
+
+        let npc_base = base_id + 1;
+        let crea_base = base_id + 2;
+        let lvlc_base = base_id + 3;
+        let stat_base = base_id + 4;
+        let cell_id = base_id + 5;
+        let achr_ref = base_id + 10;
+        let acre_ref = base_id + 11;
+        let lvlc_ref = base_id + 12;
+        let disabled_lvlc_ref = base_id + 13;
+        let disabled_achr_ref = base_id + 14;
+        let stat_ref = base_id + 15;
+
+        let mut master = header(&[]);
+        master.extend(grup(
+            b"NPC_",
+            0,
+            &[
+                rec(b"NPC_", 0, FormId::PLAYER_BASE.0, &edid("Hero")),
+                rec(b"NPC_", 0, npc_base, &edid("Fighter")),
+            ]
+            .concat(),
+        ));
+        master.extend(grup(b"CREA", 0, &rec(b"CREA", 0, crea_base, &edid("Beast"))));
+        master.extend(grup(b"LVLC", 0, &rec(b"LVLC", 0, lvlc_base, &edid("List"))));
+        master.extend(grup(b"STAT", 0, &rec(b"STAT", 0, stat_base, &edid("Prop"))));
+
+        let placed = [
+            rec(b"ACHR", 0x0000_0400, achr_ref, &name_ref(npc_base)),
+            rec(b"ACRE", 0x0000_0400, acre_ref, &name_ref(crea_base)),
+            rec(b"REFR", 0x0000_0400, lvlc_ref, &name_ref(lvlc_base)),
+            rec(
+                b"REFR",
+                0x0000_0C00,
+                disabled_lvlc_ref,
+                &name_ref(lvlc_base),
+            ),
+            rec(
+                b"ACHR",
+                0x0000_0C00,
+                disabled_achr_ref,
+                &name_ref(npc_base),
+            ),
+            rec(b"REFR", 0x0000_0400, stat_ref, &name_ref(stat_base)),
+        ]
+        .concat();
+        let mut cell_group = rec(b"CELL", 0, cell_id, &edid("Arena"));
+        cell_group.extend(grup(
+            &cell_id.to_le_bytes(),
+            6,
+            &grup(&cell_id.to_le_bytes(), 8, &placed),
+        ));
+        master.extend(grup(b"CELL", 0, &cell_group));
+
+        let mut plugins = vec![fnv_esm::Plugin::parse(&master, "SynthCombat.esm".into()).unwrap()];
+        if override_lvlc_to_stat {
+            let mut patch = header(&["SynthCombat.esm"]);
+            let override_placed = rec(b"REFR", 0x0000_0400, lvlc_ref, &name_ref(stat_base));
+            let mut patch_cell = rec(b"CELL", 0, cell_id, &edid("Arena"));
+            patch_cell.extend(grup(
+                &cell_id.to_le_bytes(),
+                6,
+                &grup(&cell_id.to_le_bytes(), 8, &override_placed),
+            ));
+            patch.extend(grup(b"CELL", 0, &patch_cell));
+            plugins.push(fnv_esm::Plugin::parse(&patch, "SynthOverride.esp".into()).unwrap());
+        }
+        plugins
+    }
+
+    #[test]
+    fn t06_attack_admission_admits_materialized_and_remote_tes4_lvlc_with_controls() {
+        use nvf_play::script::ScriptState;
+
+        // Run under two distinct ID ranges and localized labels to prove ID/name independence.
+        for (base_id, label) in [(0x0005_1000u32, "Arena"), (0x0006_2400u32, "Arene")] {
+            let plugins = t06_attack_plugin(true, base_id, label, false);
+            let mut script = ScriptState::over_plugins(&plugins);
+            let g = &mut script.rt.as_mut().unwrap().game;
+            g.new_game();
+
+            let npc_base = FormId(base_id + 1);
+            let crea_base = FormId(base_id + 2);
+            let lvlc_base = FormId(base_id + 3);
+            let stat_base = FormId(base_id + 4);
+            let achr_ref = FormId(base_id + 10);
+            let lvlc_ref = FormId(base_id + 12);
+            let disabled_lvlc_ref = FormId(base_id + 13);
+            let disabled_achr_ref = FormId(base_id + 14);
+            let stat_ref = FormId(base_id + 15);
+
+            // Unmaterialized REFR -> LVLC: admitted remotely when enabled, refused locally
+            // (chance-none / unrolled spawn), and refused remotely when initially disabled.
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, false, false),
+                AttackAdmission::Admit
+            );
+            assert!(attack_admitted(g, lvlc_ref, false));
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert!(!attack_admitted(g, lvlc_ref, true));
+            assert_eq!(
+                classify_attack_target(g, disabled_lvlc_ref, false, true),
+                AttackAdmission::Refuse
+            );
+
+            // Same-space disabled ACHR must fail closed (e.g., script-gated actor not yet enabled).
+            assert_eq!(
+                classify_attack_target(g, disabled_achr_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, disabled_achr_ref, false, false),
+                AttackAdmission::Admit
+            );
+
+            // Live base still LVLC in same space -> still refused (unmaterialized).
+            g.world.get(lvlc_ref).unwrap().base = lvlc_base;
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, false, false),
+                AttackAdmission::Admit
+            );
+
+            // Materialized REFR -> LVLC -> CREA or NPC_: admitted both locally and remotely.
+            for concrete in [crea_base, npc_base] {
+                g.world.get(lvlc_ref).unwrap().base = concrete;
+                assert_eq!(
+                    classify_attack_target(g, lvlc_ref, true, false),
+                    AttackAdmission::Admit
+                );
+                assert_eq!(
+                    classify_attack_target(g, lvlc_ref, false, true),
+                    AttackAdmission::Admit
+                );
+                assert!(attack_admitted(g, lvlc_ref, true));
+                assert_eq!(
+                    MeleeStep::admit_attack_target(g, lvlc_ref, true, true),
+                    MeleeStep::Ready
+                );
+            }
+
+            // Disabled materialized LVLC refuses even remotely.
+            g.world.set_enabled(lvlc_ref, false).unwrap();
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, false, true),
+                AttackAdmission::Refuse
+            );
+            g.world.set_enabled(lvlc_ref, true).unwrap();
+
+            // Mutating live base to a non-actor (STAT) refuses both locally and remotely.
+            g.world.get(lvlc_ref).unwrap().base = stat_base;
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, lvlc_ref, false, true),
+                AttackAdmission::Refuse
+            );
+
+            // Non-actor ref, player ref, absent ref, and deleted actor all refuse.
+            assert_eq!(
+                classify_attack_target(g, stat_ref, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, FormId::PLAYER_REF, true, true),
+                AttackAdmission::Refuse
+            );
+            assert_eq!(
+                classify_attack_target(g, FormId(base_id + 99), false, true),
+                AttackAdmission::Refuse
+            );
+            g.world.set_deleted(achr_ref, true).unwrap();
+            assert_eq!(
+                classify_attack_target(g, achr_ref, true, true),
+                AttackAdmission::Refuse
+            );
+        }
+
+        // Winning override control: a patch replacing REFR -> LVLC with STAT must refuse
+        // even if live state carries a CREA base.
+        let patched_plugins = t06_attack_plugin(true, 0x0005_3000, "Override", true);
+        let mut patched = ScriptState::over_plugins(&patched_plugins);
+        let pg = &mut patched.rt.as_mut().unwrap().game;
+        pg.new_game();
+        let overridden_ref = FormId(0x0005_3000 + 12);
+        let crea_base = FormId(0x0005_3000 + 2);
+        assert_eq!(
+            classify_attack_target(pg, overridden_ref, false, true),
+            AttackAdmission::Refuse
+        );
+        pg.world.get(overridden_ref).unwrap().base = crea_base;
+        assert_eq!(
+            classify_attack_target(pg, overridden_ref, true, true),
+            AttackAdmission::Refuse
+        );
+
+        // Non-Oblivion (FNV) sibling isolation control: must always refuse.
+        let fnv_plugins = t06_attack_plugin(false, 0x0005_4000, "Sibling", false);
+        let mut fnv = ScriptState::over_plugins(&fnv_plugins);
+        let fg = &mut fnv.rt.as_mut().unwrap().game;
+        fg.new_game();
+        let fnv_lvlc = FormId(0x0005_4000 + 12);
+        fg.world.get(fnv_lvlc).unwrap().base = FormId(0x0005_4000 + 2);
+        assert_eq!(
+            classify_attack_target(fg, FormId(0x0005_4000 + 10), true, true),
+            AttackAdmission::Refuse
+        );
+        assert_eq!(
+            classify_attack_target(fg, fnv_lvlc, true, true),
+            AttackAdmission::Refuse
+        );
+    }
+
+    #[test]
+    fn t06_attack_admission_handles_already_dead_actors_only_in_assisted_mode() {
+        use nvf_play::script::ScriptState;
+
+        let base_id = 0x0005_5000u32;
+        let plugins = t06_attack_plugin(true, base_id, "Skirmish", false);
+        let mut script = ScriptState::over_plugins(&plugins);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.new_game();
+
+        let crea_base = FormId(base_id + 2);
+        let achr_ref = FormId(base_id + 10);
+        let acre_ref = FormId(base_id + 11);
+        let lvlc_ref = FormId(base_id + 12);
+
+        // Unmaterialized LVLC marked dead cannot be treated as AlreadyDead.
+        g.extra.entry(lvlc_ref).or_default().dead = true;
+        assert_eq!(
+            classify_attack_target(g, lvlc_ref, false, true),
+            AttackAdmission::Refuse
+        );
+        assert_eq!(
+            classify_attack_target(g, lvlc_ref, true, true),
+            AttackAdmission::Refuse
+        );
+
+        // Concrete actors (ACHR, ACRE, and materialized REFR -> LVLC) killed beforehand
+        // return AlreadyDead / MeleeStep::Defeated ONLY when assisted && present && !deleted.
+        g.world.get(lvlc_ref).unwrap().base = crea_base;
+        for actor in [achr_ref, acre_ref, lvlc_ref] {
+            g.extra.entry(actor).or_default().dead = true;
+            assert_eq!(
+                classify_attack_target(g, actor, true, true),
+                AttackAdmission::AlreadyDead
+            );
+            assert_eq!(
+                MeleeStep::admit_attack_target(g, actor, true, true),
+                MeleeStep::Defeated
+            );
+            // Non-assisted / strict mode preserves refusal for dead targets.
+            assert_eq!(
+                classify_attack_target(g, actor, true, false),
+                AttackAdmission::Refuse
+            );
+            assert!(!attack_admitted(g, actor, true));
+            assert_eq!(
+                MeleeStep::admit_attack_target(g, actor, true, false),
+                MeleeStep::Refuse("attack requires a live actor")
+            );
+        }
+
+        // Disabled dead actor refuses even in assisted mode.
+        g.world.set_enabled(acre_ref, false).unwrap();
+        assert_eq!(
+            classify_attack_target(g, acre_ref, true, true),
+            AttackAdmission::Refuse
+        );
+        assert_eq!(
+            MeleeStep::admit_attack_target(g, acre_ref, true, true),
+            MeleeStep::Refuse("attack requires a live actor")
+        );
+
+        // Deleted dead actor refuses even in assisted mode.
+        g.world.set_deleted(achr_ref, true).unwrap();
+        assert_eq!(
+            classify_attack_target(g, achr_ref, true, true),
+            AttackAdmission::Refuse
+        );
+
+        // Non-Oblivion dead actor refuses even in assisted mode.
+        let fnv_plugins = t06_attack_plugin(false, 0x0005_6000, "SiblingDead", false);
+        let mut fnv = ScriptState::over_plugins(&fnv_plugins);
+        let fg = &mut fnv.rt.as_mut().unwrap().game;
+        fg.new_game();
+        let fnv_acre = FormId(0x0005_6000 + 11);
+        fg.extra.entry(fnv_acre).or_default().dead = true;
+        assert_eq!(
+            classify_attack_target(fg, fnv_acre, true, true),
+            AttackAdmission::Refuse
+        );
     }
 }
 

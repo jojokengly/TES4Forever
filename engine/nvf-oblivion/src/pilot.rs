@@ -1430,7 +1430,10 @@ fn marker_travel_requires_opt_in_and_long_tamriel_leg() {
 /// faction-authorized unkeyed `RequiresKey` door access.
 pub fn requires_missing_key(g: &Game<'_>, door: u32) -> bool {
     let id = FormId(door);
-    g.is_oblivion() && g.door_locked_against(FormId::PLAYER_REF, id) && key_only_lock(&g.world, id)
+    g.is_oblivion()
+        && g.door_locked_against(FormId::PLAYER_REF, id)
+        && key_only_lock(&g.world, id)
+        && !regional::script_may_unlock_on_activate(g, &g.world, id)
 }
 
 fn key_only_lock(world: &fnv_sim::World<'_>, id: FormId) -> bool {
@@ -1550,6 +1553,9 @@ fn player_portal_policy(
             continue;
         };
         let locked = game.door_locked_against_in(world, FormId::PLAYER_REF, id);
+        let script_unlocks = locked
+            && key_only_lock(world, id)
+            && regional::script_may_unlock_on_activate(game, world, id);
         // A landing need not link back, but an authored XTEL must still
         // resolve. An ACTI with XTEL has no default door activation.
         if !world.present(id)
@@ -1558,7 +1564,7 @@ fn player_portal_policy(
             || placed.parent_activate_only
             || game.activation_refused(id)
             || game.player_interaction_disabled(id)
-            || (locked && (travel || key_only_lock(world, id)))
+            || (locked && (travel || (key_only_lock(world, id) && !script_unlocks)))
         {
             params.refused_doors.push(edge.door);
             continue;
@@ -1577,7 +1583,7 @@ fn player_portal_policy(
                     matches!(&base.data, fnv_sim::forms::BaseData::Door(d) if d.minimal_use)
                 })
         });
-        let scripted = activation_may_lock(game, world, id);
+        let scripted = activation_may_lock(game, world, id) || script_unlocks;
         if travel && scripted {
             params.refused_doors.push(edge.door);
         } else if scripted || (minimal && !params.through_minimal_use) {
@@ -1600,7 +1606,10 @@ fn player_portal_policy(
             || placed.parent_activate_only
             || game.activation_refused(id)
             || game.player_interaction_disabled(id)
-            || (locked && (travel || key_only_lock(world, id)))
+            || (locked
+                && (travel
+                    || (key_only_lock(world, id)
+                        && !regional::script_may_unlock_on_activate(game, world, id))))
         {
             if !params.refused_doors.contains(&door) {
                 params.refused_doors.push(door);
@@ -6926,7 +6935,8 @@ fn frontier_accessible(
     };
     !grid.outgoing(goal.space, &all, nav).any(|(_, d)| d.door_at == Some(goal.pos))
         || grid.outgoing(goal.space, params, nav).any(|(_, d)| {
-            d.door_at == Some(goal.pos) && !crate::navmesh::portal_locked(nav, params, d)
+            d.door_at == Some(goal.pos)
+                && (params.open_locked || !crate::navmesh::portal_locked(nav, params, d))
         })
 }
 
@@ -7251,7 +7261,7 @@ pub fn route_for_mode_with_portal_queue(
                     && matches!(from.space, Space::World(_))
                     && p.legs.last().is_some_and(|leg| leg.space == from.space)))
                     && p.legs[0].space == from.space
-                    && !crosses_refusal(phys, &p.legs[0].points, &params.refused_doors)
+                    && !routing::crosses_refusal_departing(phys, &p.legs[0].points, &params.refused_doors)
             });
             if let Some((mut path, src)) = local_ok {
                 let tail: Vec<PlannedPortalStep> = queue.remaining.iter().copied().collect();
@@ -7694,7 +7704,7 @@ fn check_refused_leg(
         let Some(leg) = path.legs.first() else {
             return Ok(());
         };
-        if !crosses_refusal(phys, &leg.points, refused) {
+        if !routing::crosses_refusal_departing(phys, &leg.points, refused) {
             return Ok(());
         }
         let blocked = || RouteFailure::blocked("empty leg", &[]);
@@ -7711,7 +7721,7 @@ fn check_refused_leg(
     };
     let valid = |phys: &mut nvf_play::phys::PhysState, points: &[[f32; 3]]| {
         points.len() >= 2
-            && !crosses_refusal(phys, points, refused)
+            && !routing::crosses_refusal_departing(phys, points, refused)
             && points.windows(2).all(|w| walk_clearance(phys, w[0], w[1], openable))
     };
     let mut via: Vec<_> = grid
@@ -7785,7 +7795,7 @@ fn check_refused_leg(
         && path.legs[0].door.is_none()
     {
         if let Some(alternate) = crate::navmesh::bridge::reconnect(grid, nav, from, to, params, phys)
-            .filter(|p| !crosses_refusal(phys, &p.legs[0].points, refused))
+            .filter(|p| !routing::crosses_refusal_departing(phys, &p.legs[0].points, refused))
         {
             *path = alternate;
             return Ok(());
@@ -7826,7 +7836,7 @@ fn check_refused_leg(
                                 );
                             });
                         }
-                        if spliced != orig_leg0 && !crosses_refusal(phys, &spliced, refused) {
+                        if spliced != orig_leg0 && !routing::crosses_refusal_departing(phys, &spliced, refused) {
                             let seg_len = |pts: &[[f32; 3]]| {
                                 pts.windows(2)
                                     .map(|w| Vec3::from_array(w[0]).distance(w[1].into()))

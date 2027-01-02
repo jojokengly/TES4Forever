@@ -834,11 +834,170 @@ impl Game<'_> {
         self.extra.get(&actor).and_then(|e| e.woken_until).is_some_and(|t| self.time < t)
     }
 
+    /// Whether `id` is an eligible sleep-flagged `FURN` bed for `actor`, mirroring
+    /// `nvf_oblivion::ai::wander::permitted` (present, same cell, sleep flag with an
+    /// enabled marker bit, unscripted, unrefused, unused by another actor, and permitted
+    /// ownership).
+    fn sleep_bed_eligible(&self, actor: FormId, actor_cell: FormId, id: FormId, direct_target: bool) -> bool {
+        use crate::package::furniture;
+        let Some(r) = self.world.placed.get(id) else {
+            return false;
+        };
+        let Some(&flags) = self.data.furniture.get(&r.base) else {
+            return false;
+        };
+        if flags & furniture::SLEEP == 0
+            || flags & 0x3fff_ffff == 0
+            || !self.present(id)
+            || self.cell_of(id) != Some(actor_cell)
+            || self.activation_refused(id)
+            || self.parent_activate_only(id)
+            || self.data.script_of_base(r.base).is_some()
+            || self.furniture_used_by_other(actor, id)
+        {
+            return false;
+        }
+        !self.ownership(id).is_some_and(|owner| {
+            // An explicitly assigned bed authorizes sleep inside a faction-owned cell;
+            // a bed's own XOWN owner still wins.
+            let assigned = direct_target && owner.from_cell;
+            !assigned && !self.counts_as_owner(actor, &owner)
+        })
+    }
+
+    fn within_sleep_radius(&self, actor: FormId, anchor: [f32; 3], max_dist: f32) -> bool {
+        let Some(pos) = crate::awareness::position(self, actor) else {
+            return false;
+        };
+        let dx = pos[0] - anchor[0];
+        let dy = pos[1] - anchor[1];
+        let dz = pos[2] - anchor[2];
+        (dx * dx + dy * dy + dz * dz).sqrt() <= max_dist
+    }
+
+    /// Validate a reference-anchored TES4 `Sleep` location/target: the reference must
+    /// exist in `world.placed`, be `present` (not disabled/deleted), stand in `actor_cell`,
+    /// satisfy [`Self::sleep_bed_eligible`] when it is a `FURN` record (direct bed target),
+    /// and lie within `max_dist` of `actor`.
+    fn sleep_ref_anchor_valid(
+        &self,
+        actor: FormId,
+        actor_cell: FormId,
+        target_ref: FormId,
+        direct_target: bool,
+        max_dist: f32,
+    ) -> bool {
+        let Some(placed) = self.world.placed.get(target_ref) else {
+            return false;
+        };
+        if !self.present(target_ref) || self.cell_of(target_ref) != Some(actor_cell) {
+            return false;
+        }
+        let is_furn = self.data.sig(placed.base) == Some(*b"FURN")
+            || self.data.furniture.contains_key(&placed.base);
+        if is_furn && !self.sleep_bed_eligible(actor, actor_cell, target_ref, direct_target) {
+            return false;
+        }
+        crate::awareness::position(self, target_ref)
+            .is_some_and(|anchor| self.within_sleep_radius(actor, anchor, max_dist))
+    }
+
     /// The actor lies on a bed (furniture marker 1–10, on it, not getting on or off): it
     /// detects as a sleeper [hypothesis: lying on a bed is what "sleeping" means to the
-    /// detector skill].
+    /// detector skill]. In live TES4 Oblivion (`is_oblivion() && !headless_packages`), an
+    /// unwoken, non-combat, non-talking actor resting at a valid, present `Sleep` package
+    /// anchor (an eligible bed or a present non-`FURN` marker within the package radius)
+    /// also counts as asleep for detection (`GetSleeping` remains tied to physical
+    /// `FurnitureUse`).
     pub fn asleep(&self, actor: FormId) -> bool {
-        self.furniture_use(actor).is_some_and(|u| crate::functions::furniture::bed(&u) && u.state == 3)
+        if self.furniture_use(actor).is_some_and(|u| crate::functions::furniture::bed(&u) && u.state == 3) {
+            return true;
+        }
+        if !self.is_oblivion() || self.cfg.headless_packages || actor == FormId::PLAYER_REF {
+            return false;
+        }
+        if self.is_dead(actor)
+            || self.woken(actor)
+            || self.is_talking(actor)
+            || self.talks_with_player(actor)
+            || self.awareness.state(actor).in_combat()
+            || self.extra.get(&actor).is_some_and(|e| {
+                e.out_cold()
+                    || e.restrained
+                    || e.ai_phase == Some(crate::ai::AiPhase::Travelling)
+            })
+        {
+            return false;
+        }
+        let Some(pkg) = self.extra.get(&actor).and_then(|e| e.current_package) else {
+            return false;
+        };
+        let Some(def) = self.package_def(&pkg).filter(|d| d.ty == crate::package::PackageType::Sleep) else {
+            return false;
+        };
+        use crate::package::{LocationKind, TargetKind};
+        let Some((kind, radius)) = def
+            .location
+            .map(|l| (l.kind, l.radius))
+            .or_else(|| {
+                let t = def.target?;
+                let kind = match t.kind {
+                    TargetKind::Reference(r) => LocationKind::NearReference(r),
+                    TargetKind::ObjectId(b) => LocationKind::ObjectId(b),
+                    TargetKind::ObjectType(ty) => LocationKind::ObjectType(ty),
+                    TargetKind::LinkedReference => LocationKind::NearLinked,
+                    TargetKind::Other(_) => return None,
+                };
+                Some((kind, 0))
+            })
+        else {
+            return false;
+        };
+        let Some(actor_cell) = self.cell_of(actor) else {
+            return false;
+        };
+        let max_dist = (radius.max(0) as f32).max(256.0);
+        match kind {
+            LocationKind::NearReference(Some(target_ref)) => {
+                self.sleep_ref_anchor_valid(actor, actor_cell, target_ref, true, max_dist)
+            }
+            LocationKind::NearLinked => self.linked_ref(actor).is_some_and(|target_ref| {
+                self.sleep_ref_anchor_valid(actor, actor_cell, target_ref, false, max_dist)
+            }),
+            LocationKind::NearEditor => self.world.placed.get(actor).is_some_and(|placed| {
+                placed.cell == Some(actor_cell) && self.within_sleep_radius(actor, placed.pos, max_dist)
+            }),
+            LocationKind::InCell(Some(c)) => c == actor_cell,
+            LocationKind::NearCurrent => true,
+            LocationKind::ObjectId(Some(base)) => self
+                .world
+                .placed
+                .by_cell
+                .get(&actor_cell)
+                .into_iter()
+                .flatten()
+                .copied()
+                .any(|cand| {
+                    self.world.placed.get(cand).is_some_and(|p| p.base == base)
+                        && self.sleep_bed_eligible(actor, actor_cell, cand, false)
+                        && crate::awareness::position(self, cand)
+                            .is_some_and(|anchor| self.within_sleep_radius(actor, anchor, max_dist))
+                }),
+            LocationKind::ObjectType(11) => self
+                .world
+                .placed
+                .by_cell
+                .get(&actor_cell)
+                .into_iter()
+                .flatten()
+                .copied()
+                .any(|cand| {
+                    self.sleep_bed_eligible(actor, actor_cell, cand, false)
+                        && crate::awareness::position(self, cand)
+                            .is_some_and(|anchor| self.within_sleep_radius(actor, anchor, max_dist))
+                }),
+            _ => false,
+        }
     }
 
     /// The detection of `target` by `detector` in situation `s`, recorded for the script
@@ -855,7 +1014,19 @@ impl Game<'_> {
     /// what it detected; docs/spec-notes/unconscious.md §3].
     pub fn detect(&mut self, settings: &Settings, detector: FormId, target: FormId, s: &Situation) -> (Detection, Option<Band>) {
         let p = self.detection_pair(detector, target);
-        let mut d = settings.evaluate(&p, s);
+        // [documented: TES4 sleeping perception] A sleeping live Oblivion NPC has closed
+        // eyes (no visual sight cone) while remaining responsive to loud sounds subject to
+        // `fSneakSleepBonus`.
+        let effective = if self.is_oblivion()
+            && !self.cfg.headless_packages
+            && detector != FormId::PLAYER_REF
+            && s.detector_asleep
+        {
+            Situation { in_view: false, ..*s }
+        } else {
+            *s
+        };
+        let mut d = settings.evaluate(&p, &effective);
         // [design] TES4 player script sight can also come from the actor's
         // forward eye ray when the third-person camera misses. Neither the
         // detection band nor an NPC's reverse sight is evidence of a clear ray.

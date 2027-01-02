@@ -157,13 +157,89 @@ pub fn check_water(phys: &PhysState, path: &Path) -> Result<(), RouteFailure> {
     Ok(())
 }
 
+/// Returns `true` when `points` crosses or approaches a refused door collider.
+///
+/// Segment `0` allows separating cleanly from initial grazing contact at the
+/// player's starting pose (for example, turning away from a door that was just
+/// activated and refused), provided:
+/// 1. No ray at ankle, torso, or head height along segment `0` hits a refused door,
+/// 2. The initial capsule sweep hit occurs right at the start (`distance <= skin + 1`),
+/// 3. Advancing a small clearance step (`< radius * 0.5`) along segment `0` clears all
+///    refused colliders for the remainder of segment `0`, and
+/// 4. No later segment touches any refused door [design].
+pub(crate) fn crosses_refusal_departing(
+    phys: &mut PhysState,
+    points: &[[f32; 3]],
+    refused: &[u32],
+) -> bool {
+    if refused.is_empty() {
+        return false;
+    }
+    let p = phys.player.as_ref().map(|c| c.params).unwrap_or_default();
+    let filter = player_filter(phys);
+    let q = phys.world.queries_no_hitvol();
+    let denied =
+        |owner| matches!(owner, fnv_phys::Owner::Ref { form_id, .. } if refused.contains(&form_id));
+    points.windows(2).enumerate().any(|(idx, pair)| {
+        let start = Vec3::from_array(pair[0]);
+        let delta = Vec3::from_array(pair[1]) - start;
+        let len = delta.length();
+        if !len.is_finite() {
+            return true;
+        }
+        if len <= f32::EPSILON {
+            return false;
+        }
+        let dir = delta / len;
+        let ray_hit = |z_off: f32| {
+            q.ray_all((start + Vec3::Z * z_off).to_array(), dir.to_array(), len, &filter)
+                .iter()
+                .any(|h| denied(h.owner))
+        };
+        if ray_hit(p.height * 0.5) {
+            return true;
+        }
+        let Some(hit) = q
+            .sweep_capsule(
+                (start + Vec3::Z * p.skin).to_array(),
+                (start + delta + Vec3::Z * p.skin).to_array(),
+                p.radius,
+                p.height,
+                &filter,
+            )
+            .filter(|h| denied(h.owner))
+        else {
+            return false;
+        };
+        if idx != 0 || !(hit.distance <= p.skin + 1.0) {
+            return true;
+        }
+        if ray_hit(p.skin + 4.0) || ray_hit(p.height * 0.9) {
+            return true;
+        }
+        let step = (p.skin * 2.0 + 4.0).min(p.radius * 0.45).min(len * 0.45);
+        if step <= f32::EPSILON {
+            return true;
+        }
+        let nudged = start + dir * step;
+        q.sweep_capsule(
+            (nudged + Vec3::Z * p.skin).to_array(),
+            (start + delta + Vec3::Z * p.skin).to_array(),
+            p.radius,
+            p.height,
+            &filter,
+        )
+        .is_some_and(|h| denied(h.owner))
+    })
+}
+
 pub(super) fn admitted(phys: &mut PhysState, path: &Path, p: &PathParams) -> bool {
     path.legs.first().is_some_and(|leg| {
         !leg.points.is_empty()
             && check_water(phys, path).is_ok()
             && leg.door.is_none_or(|d| !p.refused_doors.contains(&d.door))
             && !leg.door_stops.iter().any(|s| p.refused_doors.contains(&s.door))
-            && !crosses_refusal(phys, &leg.points, &p.refused_doors)
+            && !crosses_refusal_departing(phys, &leg.points, &p.refused_doors)
     })
 }
 
@@ -249,7 +325,11 @@ pub(super) fn local_prefix(
     for (i, w) in leg.points[..leg.points.len().checked_sub(1)?].windows(2).enumerate() {
         if !phys.ready_at(w[1])
             || !grid.segment_respects_subspaces_places(Place { pos: w[0], ..from }, Place { pos: w[1], ..from })
-            || crosses_refusal(phys, w, &p.refused_doors)
+            || (if i == 0 {
+                crosses_refusal_departing(phys, w, &p.refused_doors)
+            } else {
+                crosses_refusal(phys, w, &p.refused_doors)
+            })
             || !clear(phys, w, open)
         {
             break;
@@ -314,7 +394,7 @@ pub(super) fn executable(
                 };
                 (pts.first() == Some(&from.pos)
                     && pts.last() == Some(&at)
-                    && !crosses_refusal(phys, &pts, &p.refused_doors))
+                    && !crosses_refusal_departing(phys, &pts, &p.refused_doors))
                 .then_some((i, pts))
             });
             let Some((i, pts)) = join else {
@@ -327,6 +407,7 @@ pub(super) fn executable(
     let first = path.legs.first().ok_or_else(|| RouteFailure::blocked("empty route", &[]))?;
     let mut stop = first.points.len();
     let mut failure = None;
+    let mut unloaded = false;
     let exterior = matches!(from.space, Space::World(_));
     let land = exterior
         && !matches!(queue.surface_frontier, Some(SurfaceStop::Shore(_)))
@@ -343,6 +424,7 @@ pub(super) fn executable(
             }
             if !phys.ready_at(w[0]) || !phys.ready_at(w[1]) {
                 stop = i + 1;
+                unloaded = true;
                 failure = Some(RouteFailure::NoValidApproach { which: "unloaded connector", at: w[1] });
                 break;
             }
@@ -363,7 +445,10 @@ pub(super) fn executable(
     }
     if let Some(reason) = failure {
         let at = first.points[stop - 1];
-        if distance(from.pos, at) <= 16. || queue.surface_windows >= 32 || p.open_locked {
+        if distance(from.pos, at) <= 16.
+            || queue.surface_windows >= 32
+            || (p.open_locked && !unloaded)
+        {
             return Err(reason);
         }
         debug!("frontier at {at:?} before {reason:?}");

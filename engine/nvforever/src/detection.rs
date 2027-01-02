@@ -924,6 +924,48 @@ fn in_combat_with_someone_else(aware: Option<&fnv_game::awareness::Awareness>, t
     aware.is_some_and(|a| a.state == State::Combat && !a.targets.contains_key(&target))
 }
 
+/// Resources consulted by the TES4-only detection pause gate (`measure`).
+type PauseGate<'w> = (
+    Option<Res<'w, bevy::prelude::State<nvf_play::PlayState>>>,
+    Option<Res<'w, nvf_play::pause::Paused>>,
+    Option<Res<'w, nvf_play::loading::Loading>>,
+    Option<Res<'w, nvf_play::chargen::ChargenMenus>>,
+    Option<Res<'w, nvf_play::ExternalModalOverlay>>,
+);
+
+/// Snapshot of modal/pause/loading state for [`detection_world_paused`].
+#[derive(Clone, Copy, Debug, Default)]
+struct DetectionPauseGate {
+    is_oblivion: bool,
+    loading: bool,
+    time_held: bool,
+    world_runs_in_menu: bool,
+    play_state_playing: bool,
+    ui_paused: bool,
+    oblivion_modal_open: bool,
+}
+
+/// Whether live detection measurement must stand still for TES4 Oblivion.
+///
+/// Strictly TES4-gated (`is_oblivion`): Fallout: New Vegas (`!is_oblivion`) preserves its
+/// exact pre-Wave-2 behavior. For TES4:
+/// - Genuine loading (`loading`) always suspends detection (solo and co-op alike).
+/// - Modal menus (`time_held`), Oblivion chargen/external overlays (`oblivion_modal_open`),
+///   UI pause (`ui_paused`), and non-playing `PlayState` suspend detection when
+///   `!world_runs_in_menu`; live co-op worlds where another player remains in play
+///   (`world_runs_in_menu == true`) continue measuring even with an external overlay open.
+fn detection_world_paused(gate: DetectionPauseGate) -> bool {
+    if !gate.is_oblivion {
+        return false;
+    }
+    gate.loading
+        || (!gate.world_runs_in_menu
+            && (gate.time_held
+                || !gate.play_state_playing
+                || gate.ui_paused
+                || gate.oblivion_modal_open))
+}
+
 /// Measure every pair (the module notes).
 #[allow(clippy::too_many_arguments)]
 fn measure(
@@ -943,6 +985,7 @@ fn measure(
     (point_lights, spot_lights, camera, world, lit_puppets): Scene,
     mut gauges: Option<ResMut<nvf_play::sneak_gauges::SneakGauges>>,
     mut cover: Option<ResMut<nvf_play::sound_cover::SoundCover>>,
+    (play_state, ui_paused, loading, chargen_menus, external_modal): PauseGate,
 ) {
     let state = &mut *state;
     // Shots, heard at the next measurement.
@@ -983,8 +1026,37 @@ fn measure(
     // Whether the actors' sight of the player is measured: force greets ask for it
     // (`Game::greet_sight`). Told every frame, so that it holds from the first frame the
     // residents run, before the first measurement.
-    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        rt.game.detection.measures_player = !(unseen() || rt.game.toggles.detection_off);
+    let (is_oblivion, game_loading, time_held, world_runs_in_menu) =
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.detection.measures_player = !(unseen() || rt.game.toggles.detection_off);
+            (
+                rt.game.is_oblivion(),
+                rt.game.loading,
+                rt.game.time_held(),
+                rt.game.world_runs_in_menu,
+            )
+        } else {
+            (nvf_assets::data::oblivion_game(), false, false, false)
+        };
+    let loading_active = game_loading || loading.as_deref().is_some_and(|l| l.active());
+    let play_state_playing = play_state
+        .as_deref()
+        .is_none_or(|s| *s.get() == nvf_play::PlayState::Playing);
+    let is_ui_paused = ui_paused.as_deref().is_some_and(|p| p.0);
+    let oblivion_modal_open = matches!(
+        chargen_menus.as_deref().and_then(|m| m.open.as_ref()),
+        Some(nvf_play::chargen::OpenMenu::Oblivion(_))
+    ) || external_modal.as_deref().is_some_and(|m| m.0);
+    if detection_world_paused(DetectionPauseGate {
+        is_oblivion,
+        loading: loading_active,
+        time_held,
+        world_runs_in_menu,
+        play_state_playing,
+        ui_paused: is_ui_paused,
+        oblivion_modal_open,
+    }) {
+        return;
     }
     let now = time.elapsed_secs();
     if now < state.next {
@@ -2089,6 +2161,166 @@ mod tests {
         assert_eq!(landing(&shot), Some(([10.0, 20.0, 30.0 + LANDING_OFF_SURFACE], 7)));
         for none in [ImpactFx { actor: Some(9), ..shot }, ImpactFx { shot: None, ..shot }, ImpactFx { shooter: FormId(0), ..shot }] {
             assert_eq!(landing(&none), None);
+        }
+    }
+
+    #[test]
+    fn t08_detection_pauses_when_modal_menu_loading_or_pause_holds_world() {
+        let base_tes4 = DetectionPauseGate {
+            is_oblivion: true,
+            play_state_playing: true,
+            ..Default::default()
+        };
+        // 1. Negative control: FNV (`is_oblivion == false`) is completely unaffected even
+        //    when menus, overlays, pause, or loading flags are set.
+        assert!(!detection_world_paused(DetectionPauseGate {
+            is_oblivion: false,
+            loading: true,
+            time_held: true,
+            world_runs_in_menu: false,
+            play_state_playing: false,
+            ui_paused: true,
+            oblivion_modal_open: true,
+        }));
+
+        // 2. Solo TES4: active unpaused play measures; loading, modal menu (`time_held`),
+        //    non-playing PlayState, UI pause, and Oblivion modal overlays all suspend it.
+        assert!(!detection_world_paused(base_tes4));
+        assert!(detection_world_paused(DetectionPauseGate { loading: true, ..base_tes4 }));
+        assert!(detection_world_paused(DetectionPauseGate { time_held: true, ..base_tes4 }));
+        assert!(detection_world_paused(DetectionPauseGate { play_state_playing: false, ..base_tes4 }));
+        assert!(detection_world_paused(DetectionPauseGate { ui_paused: true, ..base_tes4 }));
+        assert!(detection_world_paused(DetectionPauseGate { oblivion_modal_open: true, ..base_tes4 }));
+
+        // 3. Co-op TES4 (`world_runs_in_menu == true`): continues measuring even with an
+        //    external modal overlay / non-playing PlayState / UI pause on this client,
+        //    while still blocking on genuine world loading (`loading == true`).
+        let coop_tes4 = DetectionPauseGate {
+            world_runs_in_menu: true,
+            play_state_playing: false,
+            ui_paused: true,
+            oblivion_modal_open: true,
+            ..base_tes4
+        };
+        assert!(!detection_world_paused(coop_tes4));
+        assert!(detection_world_paused(DetectionPauseGate { loading: true, ..coop_tes4 }));
+    }
+
+    #[test]
+    fn t08_detection_measure_schedule_respects_fnv_and_oblivion_gates() {
+        let minimal_tes4_plugin = || {
+            let hedr = [1.0f32.to_le_bytes(), 1u32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+            let mut body = Vec::with_capacity(6 + hedr.len());
+            body.extend_from_slice(b"HEDR");
+            body.extend_from_slice(&(hedr.len() as u16).to_le_bytes());
+            body.extend_from_slice(&hedr);
+            let mut bytes = Vec::with_capacity(20 + body.len());
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&body);
+            fnv_esm::Plugin::parse(&bytes, "T08DetGate.esm".into()).unwrap()
+        };
+        let make_app = |script: ScriptState| {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .init_resource::<DetectionState>()
+                .add_message::<ShotFired>()
+                .add_message::<ImpactFx>()
+                .add_message::<ActorHit>()
+                .add_message::<ExplosionFx>()
+                .add_message::<crate::coop::PuppetShot>()
+                .insert_resource(script)
+                .add_systems(Update, measure);
+            app
+        };
+
+        // 1. FNV control: `measure` runs normally and advances `state.next` even when
+        //    `ExternalModalOverlay(true)`, `Paused(true)`, and `PlayState::Menu` are set.
+        {
+            let mut app = make_app(ScriptState::over_plugins(&[]));
+            app.insert_resource(bevy::prelude::State::new(nvf_play::PlayState::Menu))
+                .insert_resource(nvf_play::pause::Paused(true))
+                .insert_resource(nvf_play::ExternalModalOverlay(true));
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
+            app.update();
+            assert!(
+                app.world().resource::<DetectionState>().next > 0.0,
+                "FNV detection must run unaffected by TES4 overlay/pause gate"
+            );
+        }
+
+        // 2. TES4 solo + co-op scheduled controls inside Bevy's `Update` schedule.
+        {
+            let plugins = [minimal_tes4_plugin()];
+            let mut app = make_app(ScriptState::over_plugins(&plugins));
+            app.insert_resource(bevy::prelude::State::new(nvf_play::PlayState::Playing))
+                .insert_resource(nvf_play::pause::Paused(false))
+                .insert_resource(nvf_play::ExternalModalOverlay(true));
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
+            app.update();
+            assert_eq!(
+                app.world().resource::<DetectionState>().next,
+                0.0,
+                "solo TES4 detection must pause when ExternalModalOverlay(true) is active"
+            );
+
+            // Co-op (`world_runs_in_menu == true`) continues measuring even while
+            // `ExternalModalOverlay(true)` remains set.
+            app.world_mut()
+                .resource_mut::<ScriptState>()
+                .rt
+                .as_mut()
+                .unwrap()
+                .game
+                .world_runs_in_menu = true;
+            app.update();
+            let next_after_coop = app.world().resource::<DetectionState>().next;
+            assert!(
+                next_after_coop > 0.0,
+                "co-op TES4 with world_runs_in_menu must keep measuring through external overlay"
+            );
+
+            // Genuine loading (`game.loading == true`) still suspends co-op TES4 detection.
+            app.world_mut()
+                .resource_mut::<ScriptState>()
+                .rt
+                .as_mut()
+                .unwrap()
+                .game
+                .loading = true;
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
+            app.update();
+            assert_eq!(
+                app.world().resource::<DetectionState>().next,
+                next_after_coop,
+                "co-op TES4 must still block detection during genuine loading"
+            );
+
+            // Solo TES4 modal message box (`menu 1001`) suspends detection; closing it resumes.
+            {
+                let mut script = app.world_mut().resource_mut::<ScriptState>();
+                let g = &mut script.rt.as_mut().unwrap().game;
+                g.loading = false;
+                g.world_runs_in_menu = false;
+                g.menu = Some(1001);
+            }
+            app.world_mut().resource_mut::<nvf_play::ExternalModalOverlay>().0 = false;
+            app.update();
+            assert_eq!(
+                app.world().resource::<DetectionState>().next,
+                next_after_coop,
+                "solo TES4 modal menu 1001 must suspend detection"
+            );
+
+            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.menu = None;
+            app.update();
+            assert!(
+                app.world().resource::<DetectionState>().next > next_after_coop,
+                "solo TES4 detection must resume once modal menu 1001 closes"
+            );
         }
     }
 }

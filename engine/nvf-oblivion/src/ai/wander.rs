@@ -160,7 +160,42 @@ pub fn update_wander_seats(
                 });
             let bed = match location {
                 Some(LocationKind::NearReference(Some(r))) => {
-                    (npc.package_target_ref == Some(r) && eligible(r).is_some()).then_some(r)
+                    if npc.package_target_ref != Some(r) {
+                        None
+                    } else if eligible(r).is_some() {
+                        Some(r)
+                    } else if let Some(anchor) = game.world.placed.get(r).filter(|p| {
+                        !game.data.furniture.contains_key(&p.base)
+                            && game.present(r)
+                            && game.cell_of(r) == Some(FormId(npc.cell_id))
+                    }) {
+                        // A Sleep package may target a placed marker reference (e.g. XMarker)
+                        // near beds rather than a FURN directly. Missing targets and
+                        // ineligible explicit FURN targets still return None.
+                        let anchor_pos = game.world.peek(r).map_or(anchor.pos, |s| s.pos);
+                        let radius = def
+                            .location
+                            .map_or(256.0, |l| (l.radius.max(0) as f32).max(256.0));
+                        game.world
+                            .placed
+                            .by_cell
+                            .get(&FormId(npc.cell_id))
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .filter(|&cand| {
+                                game.world
+                                    .placed
+                                    .get(cand)
+                                    .map(|p| game.world.peek(cand).map_or(p.pos, |s| s.pos))
+                                    .is_some_and(|p| Vec3::from(p).distance(anchor_pos.into()) <= radius)
+                            })
+                            .filter_map(|cand| eligible(cand).map(|d| (d, cand)))
+                            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                            .map(|(_, cand)| cand)
+                    } else {
+                        None
+                    }
                 }
                 // PACK object-type 11 is Furniture (package::object_type_name).
                 Some(LocationKind::ObjectId(Some(_)) | LocationKind::ObjectType(11)) => game

@@ -234,6 +234,33 @@ pub fn trip_hours(no_travel_time: bool, co_op: bool, distance: f32, walk: f32, t
     }
 }
 
+/// Calibrated Oblivion fast-travel distance per game hour at `TimeScale 30`
+/// (`T241`: `17,640u -> +1.00h`).
+pub const OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30: f64 = 17_640.0;
+
+/// Observed 2006 Oblivion long-distance fast-travel clock cap at `TimeScale 30`
+/// (`T261`: `83,664u` and `175,444u` routes both elapsed `5.00h`), scaling
+/// proportionally with `time_scale / 30.0`.
+pub const MAX_OBLIVION_FAST_TRAVEL_HOURS_AT_TS30: f64 = 5.0;
+
+/// Canonical Oblivion fast-travel clock advancement over 3D distance `distance` at
+/// `time_scale`, matching `nvf_oblivion::oblivion_menu::journal_map::oblivion_fast_travel_hours`
+/// while honoring `no_travel_time` and `co_op`.
+pub fn oblivion_trip_hours(no_travel_time: bool, co_op: bool, distance: f32, time_scale: f64) -> f64 {
+    if no_travel_time
+        || co_op
+        || !distance.is_finite()
+        || distance <= 0.0
+        || !time_scale.is_finite()
+        || time_scale <= 0.0
+    {
+        return 0.0;
+    }
+    let scale = time_scale / 30.0;
+    let raw = (f64::from(distance) / OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30) * scale;
+    raw.min(MAX_OBLIVION_FAST_TRAVEL_HOURS_AT_TS30 * scale)
+}
+
 /// The game's TimeScale when the plugins lack the global [documented: GECK wiki
 /// TimeScale, default 30].
 const OWN_TIME_SCALE: f64 = 30.0;
@@ -651,9 +678,12 @@ pub fn go(
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
     // In a co-op game no time passes either: the clock is every player's (host or guest).
     let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
-    // Oblivion (T241): 17,640u at TimeScale 30 advances GameHour by +1.00h (147 u/s effective).
-    let travel_walk = if nvf_assets::data::oblivion_game() { 147.0 } else { crate::player::MoveSpeeds::OBSERVED.walk };
-    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, travel_walk, scale);
+    let no_travel_time = tweaks.as_ref().is_some_and(|t| t.no_travel_time);
+    let hours = if nvf_assets::data::oblivion_game() {
+        oblivion_trip_hours(no_travel_time, co_op, distance, scale)
+    } else {
+        trip_hours(no_travel_time, co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale)
+    };
     let travel = Travel { world, interior, feet: dest_pos, heading_deg: crate::activate::outcome::heading_deg(dest_rot), pitch_deg: None };
     info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",
@@ -1036,5 +1066,29 @@ end)"#,
             Err(_) => None,
         };
         assert_eq!(observed, None, "failed advance_hours must leave observed_hours_advanced as None");
+    }
+
+    #[test]
+    fn t08_oblivion_fast_travel_hours_caps_long_hops_and_preserves_fnv() {
+        // Short Oblivion hop matches T241 (17,640u -> +1.00h at TS30).
+        assert!((oblivion_trip_hours(false, false, 17_640.0, 30.0) - 1.0).abs() < 1e-9);
+        // Medium hop under cap stays proportional (74,097u -> ~4.2005h).
+        let medium = oblivion_trip_hours(false, false, 74_097.0, 30.0);
+        assert!((medium - (74_097.0 / 17_640.0)).abs() < 1e-6);
+        assert!(medium < 5.0);
+        // Long cross-map hop (e.g. 193,653u) is capped at 5.00h at TS30 instead of ~10.98h.
+        assert!((oblivion_trip_hours(false, false, 193_653.0, 30.0) - 5.0).abs() < 1e-9);
+        // TimeScale scales both linear rate and cap proportionally (TS15 -> 2.50h cap).
+        assert!((oblivion_trip_hours(false, false, 17_640.0, 15.0) - 0.5).abs() < 1e-9);
+        assert!((oblivion_trip_hours(false, false, 193_653.0, 15.0) - 2.5).abs() < 1e-9);
+        // Tweaks, co-op, and invalid/non-positive inputs yield 0.0h.
+        assert_eq!(oblivion_trip_hours(true, false, 193_653.0, 30.0), 0.0);
+        assert_eq!(oblivion_trip_hours(false, true, 193_653.0, 30.0), 0.0);
+        assert_eq!(oblivion_trip_hours(false, false, 0.0, 30.0), 0.0);
+        assert_eq!(oblivion_trip_hours(false, false, f32::NAN, 30.0), 0.0);
+        assert_eq!(oblivion_trip_hours(false, false, 17_640.0, 0.0), 0.0);
+        // Negative control: FNV `trip_hours` remains uncapped and unchanged.
+        let fnv_long = trip_hours(false, false, 193_653.0, crate::player::MoveSpeeds::OBSERVED.walk, 30.0);
+        assert!(fnv_long > 15.0, "FNV trip_hours must remain uncapped, got {fnv_long}");
     }
 }

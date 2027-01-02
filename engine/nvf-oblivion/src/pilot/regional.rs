@@ -19,6 +19,253 @@ use std::{
 
 type Access<'a> = Option<&'a dyn Fn(&PortalArc) -> bool>;
 
+struct OnActivateScan<'a, 'w> {
+    table: &'a fnv_script::FunctionTable,
+    world: &'a fnv_sim::World<'w>,
+    unit: &'a fnv_script::unit::ScriptUnit,
+    door: fnv_sim::FormId,
+    unlock_op: Option<u16>,
+    moveto_op: Option<u16>,
+    get_item_op: Option<u16>,
+    unlocks_door: bool,
+    missing_key: bool,
+}
+
+impl OnActivateScan<'_, '_> {
+    fn resolve_ref(&self, r: fnv_script::ir::RefIndex) -> Option<fnv_sim::FormId> {
+        match self.unit.slot(r)? {
+            fnv_script::unit::RefSlot::Form(f) => Some(fnv_sim::FormId(f)),
+            _ => None,
+        }
+    }
+
+    fn player_has_item(&self, item: fnv_sim::FormId) -> bool {
+        self.world
+            .peek(fnv_sim::FormId::PLAYER_REF)
+            .and_then(|s| s.inventory.as_ref())
+            .is_some_and(|inv| inv.count(item) > 0)
+    }
+
+    fn block_matches_player(&self, block: &fnv_script::ir::Block) -> bool {
+        match block.params.as_deref() {
+            None | Some([]) => true,
+            Some([fnv_script::ir::Arg::Ref(r), ..]) => {
+                self.resolve_ref(*r) == Some(fnv_sim::FormId::PLAYER_REF)
+            }
+            Some(_) => false,
+        }
+    }
+
+    fn check_get_item_operand(&mut self, item: Option<fnv_sim::FormId>) {
+        match item {
+            None => self.missing_key = true,
+            Some(form) => match self.world.forms.sig(form) {
+                None => self.missing_key = true,
+                Some(sig) if sig == *b"KEYM" && !self.player_has_item(form) => {
+                    self.missing_key = true;
+                }
+                Some(_) => {}
+            },
+        }
+    }
+
+    fn inspect_call(&mut self, call: &fnv_script::ir::Call) {
+        if Some(call.opcode) == self.unlock_op {
+            let targets_door = match call.on {
+                None => true,
+                Some(r) => self.resolve_ref(r) == Some(self.door),
+            };
+            if targets_door {
+                self.unlocks_door = true;
+            }
+        }
+        if Some(call.opcode) == self.moveto_op
+            && call.on.and_then(|r| self.resolve_ref(r)) == Some(fnv_sim::FormId::PLAYER_REF)
+        {
+            self.unlocks_door = true;
+        }
+        if Some(call.opcode) == self.get_item_op {
+            let operand = match call.args.first() {
+                Some(fnv_script::ir::Arg::Ref(r)) => self.resolve_ref(*r),
+                _ => None,
+            };
+            self.check_get_item_operand(operand);
+        }
+    }
+
+    fn inspect_xcall(&mut self, call: &fnv_script::ir::XCall) {
+        let opcode = match &call.func {
+            fnv_script::ir::FuncId::Opcode(op) => Some(*op),
+            fnv_script::ir::FuncId::Name(name) => self.table.by_name(name),
+        };
+        let Some(opcode) = opcode else {
+            return;
+        };
+        if Some(opcode) == self.unlock_op {
+            let targets_door = match call.on.as_deref() {
+                None => true,
+                Some(fnv_script::ir::XExpr::Ref { r }) => self.resolve_ref(*r) == Some(self.door),
+                Some(_) => false,
+            };
+            if targets_door {
+                self.unlocks_door = true;
+            }
+        }
+        if Some(opcode) == self.moveto_op
+            && matches!(
+                call.on.as_deref(),
+                Some(fnv_script::ir::XExpr::Ref { r })
+                    if self.resolve_ref(*r) == Some(fnv_sim::FormId::PLAYER_REF)
+            )
+        {
+            self.unlocks_door = true;
+        }
+        if Some(opcode) == self.get_item_op {
+            let operand = match call.args.first() {
+                Some(fnv_script::ir::XExpr::Ref { r }) => self.resolve_ref(*r),
+                _ => None,
+            };
+            self.check_get_item_operand(operand);
+        }
+    }
+
+    fn inspect_xexpr(&mut self, root: &fnv_script::ir::XExpr) {
+        use fnv_script::ir::XExpr;
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop() {
+            match expr {
+                XExpr::Call { call } => {
+                    self.inspect_xcall(call);
+                    if let Some(on) = call.on.as_deref() {
+                        stack.push(on);
+                    }
+                    for arg in &call.args {
+                        stack.push(arg);
+                    }
+                }
+                XExpr::Unary { e, .. } => stack.push(e),
+                XExpr::Binary { l, r, .. } => {
+                    stack.push(l);
+                    stack.push(r);
+                }
+                XExpr::Member { l, .. } => stack.push(l),
+                XExpr::Assign { target, value, .. } => {
+                    stack.push(target);
+                    stack.push(value);
+                }
+                XExpr::Num { .. }
+                | XExpr::Str { .. }
+                | XExpr::Var { .. }
+                | XExpr::Ref { .. }
+                | XExpr::Enum { .. }
+                | XExpr::Axis { .. }
+                | XExpr::Lambda { .. } => {}
+            }
+        }
+    }
+
+    fn inspect_expr(&mut self, expr: &fnv_script::ir::Expr) {
+        for token in &expr.0 {
+            match token {
+                fnv_script::ir::Token::Call { call } => self.inspect_call(call),
+                fnv_script::ir::Token::X { e } => self.inspect_xexpr(e),
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_stmts(&mut self, stmts: &[fnv_script::ir::Stmt]) {
+        use fnv_script::ir::Stmt;
+        for stmt in stmts {
+            match stmt {
+                Stmt::Set { expr, .. } => self.inspect_expr(expr),
+                Stmt::If { arms, otherwise } => {
+                    for arm in arms {
+                        self.inspect_expr(&arm.cond);
+                        self.walk_stmts(&arm.body);
+                    }
+                    if let Some(body) = otherwise {
+                        self.walk_stmts(body);
+                    }
+                }
+                Stmt::Call { call } => self.inspect_call(call),
+                Stmt::Unmatched { cond: Some(c), .. } => self.inspect_expr(c),
+                Stmt::Let { expr } | Stmt::Eval { expr } | Stmt::GoToExpr { expr } => {
+                    self.inspect_xexpr(expr);
+                }
+                Stmt::While { cond, body } => {
+                    self.inspect_xexpr(cond);
+                    self.walk_stmts(body);
+                }
+                Stmt::ForEach { head, body } => {
+                    self.inspect_xexpr(&head.var);
+                    self.inspect_xexpr(&head.source);
+                    self.walk_stmts(body);
+                }
+                Stmt::Return
+                | Stmt::Unmatched { cond: None, .. }
+                | Stmt::Label { .. }
+                | Stmt::GoTo { .. }
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Raw { .. } => {}
+            }
+        }
+    }
+}
+
+/// Returns `true` when an Oblivion `DOOR` reference has an enabled `OnActivate`
+/// block (eligible for the player) that unlocks THIS door (`Unlock` with implicit
+/// self receiver or explicit receiver resolving to `id`) or moves the player
+/// (`MoveTo` with receiver resolving to `FormId::PLAYER_REF`), without any
+/// `GetItemCount` check in `OnActivate` requiring an uncarried `KEYM` or an
+/// unresolved item operand.
+///
+/// Inspects the decoded `ON_ACTIVATE` IR directly so unrelated command receivers
+/// cannot admit `id` and unrelated `KEYM` references outside `GetItemCount`
+/// operands cannot falsely reject `id` [design].
+pub fn script_may_unlock_on_activate(
+    g: &fnv_game::Game<'_>,
+    world: &fnv_sim::World<'_>,
+    id: fnv_sim::FormId,
+) -> bool {
+    if !g.is_oblivion() {
+        return false;
+    }
+    let Some(placed) = world.placed.get(id) else {
+        return false;
+    };
+    if world.forms.sig(placed.base) != Some(*b"DOOR") {
+        return false;
+    }
+    let Some(script) = g.ref_script(id) else {
+        return false;
+    };
+    let Some(unit) = g.data.enabled_script(script) else {
+        return false;
+    };
+    if !unit.has_block(fnv_game::game::event::ON_ACTIVATE) {
+        return false;
+    }
+    let mut scan = OnActivateScan {
+        table: &g.data.table,
+        world,
+        unit: &unit.unit,
+        door: id,
+        unlock_op: g.data.table.by_name("Unlock"),
+        moveto_op: g.data.table.by_name("MoveTo"),
+        get_item_op: g.data.table.by_name("GetItemCount"),
+        unlocks_door: false,
+        missing_key: false,
+    };
+    for block in &unit.program.blocks {
+        if block.event == fnv_game::game::event::ON_ACTIVATE && scan.block_matches_player(block) {
+            scan.walk_stmts(&block.body);
+        }
+    }
+    scan.unlocks_door && !scan.missing_key
+}
+
 const INSPECTIONS: usize = 16_384;
 const LABELS: usize = 2048;
 const RELAX: usize = 8192;

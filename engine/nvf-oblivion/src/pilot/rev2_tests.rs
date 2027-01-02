@@ -1174,3 +1174,94 @@ fn t04_recoverable_wait_exhausted_and_oscillating_snag_clock() {
         None
     );
 }
+
+#[test]
+fn t07_rev2_interior_connected_subspace_allowed_while_sealed_chamber_rejected() {
+    use fnv_nav::pathgrid::SubSpaceVolume;
+    use fnv_world::pathgrid::{PathGrid, PathGridPoint, PathGridRefLink};
+    use std::collections::BTreeMap;
+
+    let space = Space::Interior(7);
+    let gate_ref = 777u32;
+    let build_grid = |connected: bool| {
+        let points = [[200., 200., 1.], [900., 900., 1.], [1600., 1600., 1.]]
+            .into_iter()
+            .map(|pos| PathGridPoint {
+                pos,
+                connection_count: 1,
+                auto_generated: false,
+                enabled: true,
+            })
+            .collect();
+        let adjacency = if connected {
+            vec![vec![1], vec![0, 2], vec![1]]
+        } else {
+            vec![vec![], vec![], vec![]]
+        };
+        let mut grid = fnv_nav::PathGrids::assemble(
+            BTreeMap::from([(
+                7,
+                PathGrid {
+                    cell: 7,
+                    form_id: 70,
+                    points,
+                    adjacency,
+                    inter_cell: vec![],
+                    ref_links: vec![PathGridRefLink {
+                        reference: gate_ref,
+                        points: vec![1],
+                    }],
+                },
+            )]),
+            |_| Some(space),
+        );
+        grid.add_subspace(SubSpaceVolume::from_placement(
+            46,
+            space,
+            [200., 200., 0.],
+            [300., 300., 120.],
+            [0.; 3],
+            1.,
+        ));
+        grid
+    };
+
+    let mut phys = rev22_interior_floor();
+    let mut connected = build_grid(true);
+    let d = calibration_probe(&mut phys, 1., None, false, Some(&connected));
+    assert!(matches!(d, rev2::Decision::Place(_)), "{d:?}");
+
+    // Disabling the ref-linked bridge node blocks crossing the interior SBSP boundary.
+    connected.set_linked_points_enabled(gate_ref, false);
+    assert!(matches!(
+        calibration_probe(&mut phys, 1., None, false, Some(&connected)),
+        rev2::Decision::Refuse(_)
+    ));
+
+    // Re-enabling restores access, while a destination vertical-storey SBSP mismatch
+    // still fails closed via segment_respects_subspaces_places(landed, at).
+    connected.set_linked_points_enabled(gate_ref, true);
+    assert!(matches!(
+        calibration_probe(&mut phys, 1., None, false, Some(&connected)),
+        rev2::Decision::Place(_)
+    ));
+    connected.add_subspace(SubSpaceVolume::from_placement(
+        47,
+        space,
+        [1600., 1600., 0.],
+        [500., 500., 60.],
+        [0.; 3],
+        1.,
+    ));
+    assert!(matches!(
+        calibration_probe(&mut phys, 96., None, false, Some(&connected)),
+        rev2::Decision::Refuse(_)
+    ));
+
+    // A sealed/disconnected interior SBSP chamber with zero connecting edges stays refused.
+    let sealed = build_grid(false);
+    assert!(matches!(
+        calibration_probe(&mut phys, 1., None, false, Some(&sealed)),
+        rev2::Decision::Refuse(_)
+    ));
+}

@@ -636,6 +636,29 @@ impl Awareness {
         self.alarms.retain(|a| a.cause != Cause::LostTarget || !over(&a.owner));
     }
 
+    /// In TES4 Oblivion (`Game::is_oblivion()`), `fnv_ai::alert` does not drive combat
+    /// search (`residents::drive` returns early before `fnv_ai`), so nothing calls
+    /// [`Self::give_up_search`] / [`Game::searched_once`]. Expire each `Cause::LostTarget`
+    /// alarm once its target has stayed hidden for at least [`Timers::forget_target`]
+    /// without a recent group sighting (`shared`) and without an active `StartCombat`
+    /// order (`retain_order`), preventing [`LOST_SEARCH_STALL_SECONDS`] (300 s) from
+    /// pinning combat [design].
+    pub(crate) fn give_up_oblivion_search(&mut self, now: f64, t: &Timers, retain_order: impl Fn(FormId) -> bool) {
+        if self.state != State::Lost {
+            return;
+        }
+        let targets = &self.targets;
+        let shared = &self.shared;
+        let over = |o: &FormId| {
+            !retain_order(*o)
+                && !shared.get(o).is_some_and(|s| now - s < t.forget_target)
+                && targets
+                    .get(o)
+                    .is_none_or(|x| x.band == Band::Hidden && x.hidden_since.is_some_and(|h| now - h >= t.forget_target))
+        };
+        self.alarms.retain(|a| a.cause != Cause::LostTarget || !over(&a.owner));
+    }
+
     /// Put an alarm on the alert list, or refresh the one of the same owner and cause.
     /// An alert actor that hears an event adds its owner to its target list (not
     /// detected) [documented: Category:Detection].
@@ -2394,8 +2417,12 @@ impl Game<'_> {
             }
             // With nobody it detects left to fight, whoever is firing at it (#9602).
             self.turn_to_shooters(id, &t);
+            let is_oblivion = self.is_oblivion();
             let forced = &self.awareness.forced;
             let a = self.awareness.actors.get_mut(&id).expect("listed");
+            if is_oblivion {
+                a.give_up_oblivion_search(now, &t, |target| forced.contains(&(id, target)));
+            }
             let change = a.settle_retaining(id, now, &t, may_alert, |target| forced.contains(&(id, target)));
             if self.tweaks.hostiles_prefer_player {
                 self.prefer_player(id, change.is_some_and(|c| c.to == State::Combat));
@@ -2932,7 +2959,7 @@ impl Game<'_> {
 
     /// `actor`'s Aggression, kept for the rest of a detection round's hostility
     /// (`detection::Round::aggression`).
-    fn aggression_kept(&mut self, actor: FormId) -> i64 {
+    pub(crate) fn aggression_kept(&mut self, actor: FormId) -> i64 {
         let keep = self.detection_round.as_ref().is_some_and(|r| r.hostile.is_some());
         if let Some(&a) = self.detection_round.as_ref().filter(|_| keep).and_then(|r| r.aggression.get(&actor)) {
             return a;

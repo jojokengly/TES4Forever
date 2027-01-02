@@ -409,6 +409,7 @@ impl Schedule {
                     &mut clock.leg,
                 ) {
                     Some(true) => {
+                        sync_unloaded_walk_cell(game, actor, clock);
                         linked_hash = compute_linked_hash(game);
                         clock.failed_walk = None;
                         actor_moved = true;
@@ -821,6 +822,7 @@ impl Schedule {
                 &mut clock.leg,
             ) {
                 Some(true) => {
+                    sync_unloaded_walk_cell(game, actor, clock);
                     linked_hash = compute_linked_hash(game);
                     clock.failed_walk = None;
                     if !already_moved {
@@ -843,6 +845,21 @@ impl Schedule {
             self.cursor_index = 0;
         }
         moved
+    }
+}
+
+/// Keep `clock.seen` aligned with an unloaded actor's own cross-cell walk so crossing an
+/// interior load door on an active leg does not force a spurious `refresh = true` package
+/// re-evaluation on the next 1-second tick. Entering a loaded cell, hour rollovers, and
+/// external `MoveTo`s still trigger a full refresh [design].
+fn sync_unloaded_walk_cell(game: &Game<'_>, actor: FormId, clock: &mut Progress) {
+    let post_cell = game.cell_of(actor);
+    let post_loaded = post_cell.is_some_and(|c| game.loaded_cells.contains(&c));
+    if !post_loaded {
+        if let Some((seen_cell, seen_loaded, _)) = &mut clock.seen {
+            *seen_cell = post_cell;
+            *seen_loaded = false;
+        }
     }
 }
 
@@ -993,6 +1010,7 @@ fn settle_walk_step(
         });
         return match outcome {
             Some(true) => {
+                sync_unloaded_walk_cell(game, actor, clock);
                 *linked_hash = compute_linked_hash(game);
                 clock.failed_walk = None;
                 true
@@ -1116,6 +1134,7 @@ fn settle_walk_step(
     }
     match outcome {
         Some(true) => {
+            sync_unloaded_walk_cell(game, actor, clock);
             *linked_hash = compute_linked_hash(game);
             clock.failed_walk = None;
             true
@@ -6143,6 +6162,388 @@ mod tests {
                 "C6 A->B->A (uncapped_frame2={uncapped_frame2}): OnPackageDone must fire twice"
             );
             assert_eq!(sch_def.clocks[&a2].deferred.len(), 0);
+        }
+    }
+
+    #[test]
+    fn t08_undrawn_cross_cell_walk_does_not_ping_pong_random_package() {
+        use super::{pose, NavGraph, PathGrids, Resident, Schedule};
+        let schema = fnv_esm::Schema::load_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion"),
+        )
+        .unwrap();
+        let sub = |sig: &[u8; 4], data: &[u8]| {
+            let mut v = sig.to_vec();
+            v.extend((data.len() as u16).to_le_bytes());
+            v.extend(data);
+            v
+        };
+        let rec = |sig: &[u8; 4], id: u32, body: &[u8]| {
+            let mut v = sig.to_vec();
+            v.extend((body.len() as u32).to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(id.to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(body);
+            v
+        };
+        let group = |label: [u8; 4], ty: u32, body: &[u8]| {
+            let mut v = b"GRUP".to_vec();
+            v.extend(((body.len() + 20) as u32).to_le_bytes());
+            v.extend(label);
+            v.extend(ty.to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(body);
+            v
+        };
+
+        let b = 0xE600u32;
+        let cell_a = b + 10;
+        let cell_b = b + 11;
+        let door_base = b + 2;
+        let stat_base = b + 3;
+        let door_ab = b + 20;
+        let door_ba = b + 21;
+        let marker_a = b + 22;
+        let marker_b = b + 23;
+        let pkg_rand = b + 30;
+        let pkg_fallback = b + 31;
+        let npc_base = b + 40;
+        let dummy_base = b + 41;
+        let actor = b + 60;
+        let dummy_actor = b + 61;
+
+        let h = sub(
+            b"HEDR",
+            &[1f32.to_le_bytes(), 1u32.to_le_bytes(), 4096u32.to_le_bytes()].concat(),
+        );
+        let mut bytes = rec(b"TES4", 0, &h);
+        bytes[8] = 1;
+        let mut globs = Vec::new();
+        for (i, (name, val)) in [
+            ("GameYear\0", 433f32),
+            ("GameMonth\0", 7.0),
+            ("GameDay\0", 27.0),
+            ("GameDaysPassed\0", 1.0),
+            ("GameHour\0", 21.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            globs.extend(rec(
+                b"GLOB",
+                b + 80 + i as u32,
+                &[
+                    sub(b"EDID", name.as_bytes()),
+                    sub(b"FNAM", b"f"),
+                    sub(b"FLTV", &val.to_le_bytes()),
+                ]
+                .concat(),
+            ));
+        }
+        bytes.extend(group(*b"GLOB", 0, &globs));
+        bytes.extend(group(
+            *b"DOOR",
+            0,
+            &rec(b"DOOR", door_base, &sub(b"EDID", b"T08Door\0")),
+        ));
+        bytes.extend(group(
+            *b"STAT",
+            0,
+            &rec(b"STAT", stat_base, &sub(b"EDID", b"T08Mark\0")),
+        ));
+
+        // CTDA: GetRandomPercent (index 77) >= 50.0 (Cmp::Ge = 3 << 5).
+        let mut ctda = [0u8; 24];
+        ctda[0] = 3u8 << 5;
+        ctda[4..8].copy_from_slice(&50.0f32.to_le_bytes());
+        ctda[8..10].copy_from_slice(&77u16.to_le_bytes());
+        let mut psdt_evening = [255u8, 255, 0, 20, 0, 0, 0, 0];
+        psdt_evening[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let pkg_rand_body = [
+            sub(b"EDID", b"T08PkgRand\0"),
+            sub(b"PKDT", &[0, 0, 0, 0, 6, 0, 0, 0]),
+            sub(b"PLDT", &[[0; 4], marker_b.to_le_bytes(), [0; 4]].concat()),
+            sub(b"PSDT", &psdt_evening),
+            sub(b"CTDA", &ctda),
+        ]
+        .concat();
+        let pkg_fallback_body = [
+            sub(b"EDID", b"T08PkgFallback\0"),
+            sub(b"PKDT", &[0, 0, 0, 0, 6, 0, 0, 0]),
+            sub(b"PLDT", &[[0; 4], marker_a.to_le_bytes(), [0; 4]].concat()),
+            sub(b"PSDT", &[255, 255, 0, 255, 0, 0, 0, 0]),
+        ]
+        .concat();
+        bytes.extend(group(
+            *b"PACK",
+            0,
+            &[
+                rec(b"PACK", pkg_rand, &pkg_rand_body),
+                rec(b"PACK", pkg_fallback, &pkg_fallback_body),
+            ]
+            .concat(),
+        ));
+        bytes.extend(group(
+            *b"NPC_",
+            0,
+            &[
+                rec(
+                    b"NPC_",
+                    npc_base,
+                    &[
+                        sub(b"EDID", b"T08Scholar\0"),
+                        sub(b"PKID", &pkg_rand.to_le_bytes()),
+                        sub(b"PKID", &pkg_fallback.to_le_bytes()),
+                    ]
+                    .concat(),
+                ),
+                rec(
+                    b"NPC_",
+                    dummy_base,
+                    &[
+                        sub(b"EDID", b"T08Sentinel\0"),
+                        sub(b"PKID", &pkg_fallback.to_le_bytes()),
+                    ]
+                    .concat(),
+                ),
+            ]
+            .concat(),
+        ));
+
+        let pos_bytes = |x: f32| {
+            [x, 0., 0., 0., 0., 0.]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        let zpos = pos_bytes(0.);
+        let dpos = pos_bytes(20.);
+        let far_pos = pos_bytes(200.);
+        let xtel_ab = [&door_ba.to_le_bytes()[..], &zpos[..]].concat();
+        let xtel_ba = [&door_ab.to_le_bytes()[..], &dpos[..]].concat();
+        let refs_a = [
+            rec(
+                b"ACHR",
+                actor,
+                &[sub(b"NAME", &npc_base.to_le_bytes()), sub(b"DATA", &zpos)].concat(),
+            ),
+            rec(
+                b"ACHR",
+                dummy_actor,
+                &[sub(b"NAME", &dummy_base.to_le_bytes()), sub(b"DATA", &zpos)].concat(),
+            ),
+            rec(
+                b"REFR",
+                marker_a,
+                &[sub(b"NAME", &stat_base.to_le_bytes()), sub(b"DATA", &zpos)].concat(),
+            ),
+            rec(
+                b"REFR",
+                door_ab,
+                &[
+                    sub(b"NAME", &door_base.to_le_bytes()),
+                    sub(b"DATA", &dpos),
+                    sub(b"XTEL", &xtel_ab),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let refs_b = [
+            rec(
+                b"REFR",
+                marker_b,
+                &[
+                    sub(b"NAME", &stat_base.to_le_bytes()),
+                    sub(b"DATA", &far_pos),
+                ]
+                .concat(),
+            ),
+            rec(
+                b"REFR",
+                door_ba,
+                &[
+                    sub(b"NAME", &door_base.to_le_bytes()),
+                    sub(b"DATA", &zpos),
+                    sub(b"XTEL", &xtel_ba),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+
+        let make_pgrd = |id: u32, x1: f32| {
+            let mut pts = [0u8; 32];
+            pts[12] = 1;
+            pts[28] = 1;
+            pts[16..20].copy_from_slice(&x1.to_le_bytes());
+            rec(
+                b"PGRD",
+                id,
+                &[
+                    sub(b"DATA", &[2, 0]),
+                    sub(b"PGRP", &pts),
+                    sub(b"PGRR", &[1, 0, 0, 0]),
+                ]
+                .concat(),
+            )
+        };
+        let cell_a_rec = [
+            rec(
+                b"CELL",
+                cell_a,
+                &[sub(b"EDID", b"T08Hall\0"), sub(b"DATA", &[1])].concat(),
+            ),
+            group(
+                cell_a.to_le_bytes(),
+                6,
+                &[
+                    group(cell_a.to_le_bytes(), 9, &refs_a),
+                    make_pgrd(b + 50, 20.),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let cell_b_rec = [
+            rec(
+                b"CELL",
+                cell_b,
+                &[sub(b"EDID", b"T08Cellar\0"), sub(b"DATA", &[1])].concat(),
+            ),
+            group(
+                cell_b.to_le_bytes(),
+                6,
+                &[
+                    group(cell_b.to_le_bytes(), 9, &refs_b),
+                    make_pgrd(b + 51, 200.),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        bytes.extend(group(*b"CELL", 0, &[cell_a_rec, cell_b_rec].concat()));
+
+        let plugins = [fnv_esm::Plugin::parse(&bytes, "T08CrossCell.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let mut nav = NavGraph::default();
+        let grid = PathGrids::load(
+            &lo,
+            &schema,
+            &fnv_world::WorldIndex::build(&lo, &schema),
+            &mut nav,
+        );
+
+        let dummy = Resident {
+            actor: FormId(dummy_actor),
+            speed: 40.,
+            drawn: false,
+            held: false,
+        };
+        let member = Resident {
+            actor: FormId(actor),
+            speed: 40.,
+            drawn: false,
+            held: false,
+        };
+        let roster = [dummy, member];
+        // Compare unbounded and budget-deferred service across the cross-cell door walk.
+        for budget in [None, Some(std::time::Duration::ZERO)] {
+            let mut script = nvf_play::script::ScriptState::over_plugins(&plugins);
+            let g = &mut script.rt.as_mut().unwrap().game;
+            g.cfg.package_interval = Some(10.);
+            g.fixed_random_percent = Some(75);
+            let mut sched = Schedule::default();
+
+            // Tick 1: actor picks `pkg_rand` (75 >= 50), crosses door into unloaded `cell_b`.
+            // Under `budget = Some(Duration::ZERO)`, `dummy` consumes the frame budget so
+            // `actor` defers into `DeferredStep::Walk` and settles through `settle_walk_step`!
+            sched.tick_with_budget(g, Some(&grid), &nav, roster, 1.0, None, budget);
+            if budget.is_some() {
+                assert!(
+                    !sched.clocks[&FormId(actor)].deferred.is_empty(),
+                    "budget=0 must defer second resident to exercise settle_walk_step"
+                );
+                sched.tick_with_budget(g, Some(&grid), &nav, roster, 0.0, None, budget);
+            }
+            assert_eq!(
+                g.extra.get(&FormId(actor)).and_then(|e| e.current_package),
+                Some(FormId(pkg_rand)),
+                "budget={budget:?}: initial walk must pick random package"
+            );
+            let (c1, p1) = pose(g, FormId(actor)).unwrap();
+            assert_eq!(c1, FormId(cell_b), "budget={budget:?}: must cross into cell_b");
+            assert!(
+                (p1[0] - 20.0).abs() < 1e-3,
+                "budget={budget:?}: expected x=20 inside cell_b, got {}",
+                p1[0]
+            );
+
+            // Flip GetRandomPercent below threshold: next 1s tick in unloaded `cell_b`
+            // MUST NOT spuriously refresh and ping-pong back to `cell_a`!
+            g.fixed_random_percent = Some(10);
+            sched.tick_with_budget(g, Some(&grid), &nav, roster, 1.0, None, budget);
+            if budget.is_some() && pose(g, FormId(actor)).unwrap().1[0] <= 20.0 {
+                sched.tick_with_budget(g, Some(&grid), &nav, roster, 0.0, None, budget);
+            }
+            assert_eq!(
+                g.extra.get(&FormId(actor)).and_then(|e| e.current_package),
+                Some(FormId(pkg_rand)),
+                "budget={budget:?}: cross-cell walk must NOT trigger a 1s random re-roll"
+            );
+            let (c2, p2) = pose(g, FormId(actor)).unwrap();
+            assert_eq!(c2, FormId(cell_b));
+            assert!(
+                p2[0] > 50.0,
+                "budget={budget:?}: actor must keep advancing in cell_b, got x={}",
+                p2[0]
+            );
+
+            // Control 1: `sync_resident_package` pushes `package_due` forward via
+            // `package_chosen`, preventing an immediate re-roll on the next `tick_packages`.
+            g.time = 5.0;
+            g.fixed_random_percent = Some(80);
+            g.extra.entry(FormId(actor)).or_default().package_due = Some(5.0);
+            assert_eq!(g.sync_resident_package(FormId(actor)), Some(FormId(pkg_rand)));
+            assert!(
+                g.extra[&FormId(actor)]
+                    .package_due
+                    .is_some_and(|due| due >= 14.9),
+                "sync_resident_package must advance package_due by the Oblivion cadence"
+            );
+
+            // Control 2: genuine hour rollover STILL refreshes and evaluates `GetRandomPercent`.
+            g.fixed_random_percent = Some(10);
+            let _ = g.world.advance_hours(1.0);
+            sched.tick_with_budget(g, Some(&grid), &nav, [member], 1.0, None, None);
+            assert_eq!(
+                g.extra.get(&FormId(actor)).and_then(|e| e.current_package),
+                Some(FormId(pkg_fallback)),
+                "hour rollover must still refresh package conditions"
+            );
+
+            // Control 3: external MoveTo into `cell_a` (different cell from `cell_b`) STILL
+            // refreshes, while `dt = 0.1` keeps the actor inside `cell_a` (`x = 4.0`).
+            g.fixed_random_percent = Some(80);
+            g.set_actor_place(FormId(actor), Some(FormId(cell_a)), [0., 0., 0.], 0.)
+                .unwrap();
+            sched.tick_with_budget(g, Some(&grid), &nav, [member], 0.1, None, None);
+            assert_eq!(
+                g.extra.get(&FormId(actor)).and_then(|e| e.current_package),
+                Some(FormId(pkg_rand)),
+                "external MoveTo must still trigger a schedule refresh"
+            );
+
+            // Control 4: loading `cell_a` STILL triggers a loaded-cell refresh.
+            g.fixed_random_percent = Some(10);
+            g.set_loaded([FormId(cell_a)].into_iter().collect());
+            sched.tick_with_budget(g, Some(&grid), &nav, [member], 0.1, None, None);
+            assert_eq!(
+                g.extra.get(&FormId(actor)).and_then(|e| e.current_package),
+                Some(FormId(pkg_fallback)),
+                "loading the actor's cell must still trigger a schedule refresh"
+            );
         }
     }
 }

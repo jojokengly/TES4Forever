@@ -733,3 +733,1178 @@ fn nav4_pending_and_limited_do_not_refuse_an_exit() {
     assert_eq!(failed, None);
     assert_eq!(queue.next_step().unwrap().door.door, 743);
 }
+
+#[test]
+fn t07_script_may_unlock_on_activate_positive_negative_override_and_fnv() {
+    use fnv_script::{
+        compile::{compile, Env, FormInfo},
+        unit::RefSlot,
+        FunctionTable, VarDecl,
+    };
+    use std::path::Path;
+
+    let table = FunctionTable::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json"),
+    )
+    .expect("functions.json");
+
+    struct ScriptEnv {
+        key: u32,
+        marker: u32,
+    }
+    impl Env for ScriptEnv {
+        fn form(&self, name: &str) -> Option<FormInfo> {
+            match name.to_ascii_lowercase().as_str() {
+                "player" => Some(FormInfo {
+                    form: FormId::PLAYER_REF.0,
+                    sig: *b"ACHR",
+                }),
+                "gatekey" => Some(FormInfo {
+                    form: self.key,
+                    sig: *b"KEYM",
+                }),
+                "exitmarker" => Some(FormInfo {
+                    form: self.marker,
+                    sig: *b"REFR",
+                }),
+                _ => None,
+            }
+        }
+        fn info(&self, id: u32) -> Option<FormInfo> {
+            if id == FormId::PLAYER_REF.0 {
+                Some(FormInfo {
+                    form: id,
+                    sig: *b"ACHR",
+                })
+            } else if id == self.key {
+                Some(FormInfo {
+                    form: id,
+                    sig: *b"KEYM",
+                })
+            } else if id == self.marker {
+                Some(FormInfo {
+                    form: id,
+                    sig: *b"REFR",
+                })
+            } else {
+                None
+            }
+        }
+        fn editor_id(&self, id: u32) -> Option<String> {
+            if id == FormId::PLAYER_REF.0 {
+                Some("Player".into())
+            } else if id == self.key {
+                Some("GateKey".into())
+            } else if id == self.marker {
+                Some("ExitMarker".into())
+            } else {
+                None
+            }
+        }
+        fn local_form(&self, _: u32) -> Option<u32> {
+            None
+        }
+        fn script_vars(&self, _: u32) -> Option<Vec<VarDecl>> {
+            None
+        }
+    }
+
+    let build_scpt = |fid: u32, edid: &str, src: &str, env: &ScriptEnv, tes4: bool| {
+        let compiled = compile(src, &table, env, None);
+        assert!(
+            compiled.errors().next().is_none(),
+            "compile {edid}: {:?}",
+            compiled.diags
+        );
+        let mut schr = [0u8; 20];
+        schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+        schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+        schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+        if !tes4 {
+            schr[18] = 1;
+        }
+        let mut body = sub(b"EDID", format!("{edid}\0").as_bytes());
+        body.extend(sub(b"SCHR", &schr));
+        body.extend(sub(b"SCDA", &compiled.bytes));
+        body.extend(sub(b"SCTX", src.as_bytes()));
+        for r in &compiled.refs {
+            if let RefSlot::Form(f) | RefSlot::Unmapped(f) = *r {
+                body.extend(sub(b"SCRO", &f.to_le_bytes()));
+            }
+        }
+        rec(b"SCPT", fid, &body, tes4)
+    };
+
+    for (base, label) in [(0x5100u32, "Passage"), (0x8200u32, "Portail")] {
+        let key_id = base + 1;
+        let marker_base = base + 2;
+        let marker_ref = base + 3;
+        let scpt_unlock = base + 4;
+        let scpt_moveto = base + 5;
+        let scpt_keyed = base + 6;
+        let scpt_gamemode = base + 7;
+        let scpt_plain = base + 8;
+        let door_base_unlock = base + 10;
+        let door_base_moveto = base + 11;
+        let door_base_keyed = base + 12;
+        let door_base_sealed = base + 13;
+        let door_base_gamemode = base + 14;
+        let door_base_plain = base + 15;
+        let acti_base_unlock = base + 16;
+        let door_ref_unlock = base + 20;
+        let door_ref_moveto = base + 21;
+        let door_ref_keyed = base + 22;
+        let door_ref_sealed = base + 23;
+        let door_ref_gamemode = base + 24;
+        let door_ref_plain = base + 25;
+        let acti_ref_unlock = base + 26;
+        let peer_ref = base + 27;
+        let cell_a = base + 30;
+        let cell_b = base + 31;
+
+        let env = ScriptEnv {
+            key: key_id,
+            marker: marker_ref,
+        };
+
+        let make_plugin = |tes4: bool| {
+            let mut bytes = header(tes4, &[]);
+            bytes.extend(grup_top(
+                b"NPC_",
+                &rec(b"NPC_", FormId::PLAYER_BASE.0, &sub(b"EDID", b"Walker\0"), tes4),
+                tes4,
+            ));
+            bytes.extend(grup_top(
+                b"KEYM",
+                &rec(b"KEYM", key_id, &sub(b"EDID", b"GateKey\0"), tes4),
+                tes4,
+            ));
+            bytes.extend(grup_top(
+                b"STAT",
+                &rec(b"STAT", marker_base, &sub(b"EDID", b"ExitMarkBase\0"), tes4),
+                tes4,
+            ));
+            let mut scpts = Vec::new();
+            scpts.extend(build_scpt(
+                scpt_unlock,
+                &format!("{label}UnlockScr"),
+                &format!("scn {label}UnlockScr\nBegin OnActivate\nUnlock\nActivate\nEnd\n"),
+                &env,
+                tes4,
+            ));
+            scpts.extend(build_scpt(
+                scpt_moveto,
+                &format!("{label}MoveScr"),
+                &format!("scn {label}MoveScr\nBegin OnActivate\nplayer.MoveTo ExitMarker\nEnd\n"),
+                &env,
+                tes4,
+            ));
+            scpts.extend(build_scpt(
+                scpt_keyed,
+                &format!("{label}KeyedScr"),
+                &format!(
+                    "scn {label}KeyedScr\nBegin OnActivate\nif player.GetItemCount GateKey > 0\nUnlock\nActivate\nendif\nEnd\n"
+                ),
+                &env,
+                tes4,
+            ));
+            scpts.extend(build_scpt(
+                scpt_gamemode,
+                &format!("{label}ModeScr"),
+                &format!("scn {label}ModeScr\nBegin GameMode\nUnlock\nEnd\n"),
+                &env,
+                tes4,
+            ));
+            scpts.extend(build_scpt(
+                scpt_plain,
+                &format!("{label}PlainScr"),
+                &format!("scn {label}PlainScr\nBegin OnActivate\nActivate\nEnd\n"),
+                &env,
+                tes4,
+            ));
+            bytes.extend(grup_top(b"SCPT", &scpts, tes4));
+
+            let mut doors = Vec::new();
+            for (did, scpt) in [
+                (door_base_unlock, Some(scpt_unlock)),
+                (door_base_moveto, Some(scpt_moveto)),
+                (door_base_keyed, Some(scpt_keyed)),
+                (door_base_sealed, None),
+                (door_base_gamemode, Some(scpt_gamemode)),
+                (door_base_plain, Some(scpt_plain)),
+            ] {
+                let mut body = sub(b"EDID", format!("{label}Door{did}\0").as_bytes());
+                if let Some(s) = scpt {
+                    body.extend(sub(b"SCRI", &s.to_le_bytes()));
+                }
+                doors.extend(rec(b"DOOR", did, &body, tes4));
+            }
+            bytes.extend(grup_top(b"DOOR", &doors, tes4));
+
+            let mut acti_body = sub(b"EDID", format!("{label}Acti\0").as_bytes());
+            acti_body.extend(sub(b"SCRI", &scpt_unlock.to_le_bytes()));
+            bytes.extend(grup_top(b"ACTI", &rec(b"ACTI", acti_base_unlock, &acti_body, tes4), tes4));
+
+            let pos = [128f32, 128., 0., 0., 0., 0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            let mut lock_keyed = vec![0u8; if tes4 { 12 } else { 20 }];
+            lock_keyed[0] = 100;
+            lock_keyed[4..8].copy_from_slice(&key_id.to_le_bytes());
+            let mut lock_unkeyed = vec![0u8; if tes4 { 12 } else { 20 }];
+            lock_unkeyed[0] = 100;
+
+            let mut refs_a = Vec::new();
+            refs_a.extend(rec(
+                b"REFR",
+                marker_ref,
+                &[sub(b"EDID", b"ExitMarker\0"), sub(b"NAME", &marker_base.to_le_bytes()), sub(b"DATA", &pos)].concat(),
+                tes4,
+            ));
+            for (rid, dbase, xloc, xtel) in [
+                (door_ref_unlock, door_base_unlock, Some(lock_keyed.as_slice()), true),
+                (door_ref_moveto, door_base_moveto, Some(lock_keyed.as_slice()), true),
+                (door_ref_keyed, door_base_keyed, Some(lock_keyed.as_slice()), true),
+                (door_ref_sealed, door_base_sealed, Some(lock_unkeyed.as_slice()), true),
+                (door_ref_gamemode, door_base_gamemode, Some(lock_keyed.as_slice()), true),
+                (door_ref_plain, door_base_plain, Some(lock_keyed.as_slice()), true),
+                (acti_ref_unlock, acti_base_unlock, None, false),
+            ] {
+                let mut body = [sub(b"NAME", &dbase.to_le_bytes()), sub(b"DATA", &pos)].concat();
+                if xtel {
+                    body.extend(sub(b"XTEL", &[peer_ref.to_le_bytes().to_vec(), pos.clone()].concat()));
+                }
+                if let Some(lock) = xloc {
+                    body.extend(sub(b"XLOC", lock));
+                }
+                refs_a.extend(rec(b"REFR", rid, &body, tes4));
+            }
+            let refs_b = rec(
+                b"REFR",
+                peer_ref,
+                &[sub(b"NAME", &door_base_sealed.to_le_bytes()), sub(b"DATA", &pos)].concat(),
+                tes4,
+            );
+            let mut cells = Vec::new();
+            cells.extend(rec(b"CELL", cell_a, &sub(b"DATA", &[1]), tes4));
+            cells.extend(group(cell_a, 6, &group(cell_a, 8, &refs_a, tes4), tes4));
+            cells.extend(rec(b"CELL", cell_b, &sub(b"DATA", &[1]), tes4));
+            cells.extend(group(cell_b, 6, &group(cell_b, 8, &refs_b, tes4), tes4));
+            bytes.extend(grup_top(b"CELL", &cells, tes4));
+            fnv_esm::Plugin::parse(&bytes, "Gates.esm".into()).unwrap()
+        };
+
+        // 1. TES4 positive & negative controls.
+        let base_plugin = make_plugin(true);
+        let mut sc = ScriptState::over_plugins(&[base_plugin]);
+        let game = &mut sc.rt.as_mut().unwrap().game;
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_unlock)));
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_moveto)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_keyed)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_sealed)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_gamemode)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_plain)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(acti_ref_unlock)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(base + 999)));
+
+        // Adding the key satisfies the GetItemCount KEYM check on the keyed script.
+        game.world.add_item(FormId::PLAYER_REF, FormId(key_id), 1).unwrap();
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_ref_keyed)));
+
+        // Cluster 7C negative control: an unkeyed XLOC=100 door without an OnActivate unlock
+        // script remains blocked by regional portal selection ("portal policy cut").
+        let mut sealed_grid = PathGrids::default();
+        let mut sealed_nav = NavGraph::default();
+        let from_cell = Place { space: Interior(cell_a), pos: [128., 128., 0.] };
+        let to_cell = Place { space: Interior(cell_b), pos: [128., 128., 0.] };
+        edge(&mut sealed_grid, from_cell, to_cell, door_ref_sealed);
+        sealed_nav.door_locks.insert(
+            door_ref_sealed,
+            fnv_nav::graph::DoorLock { level: 100, key: None },
+        );
+        let mut sealed_params = PathParams { opens_doors: true, ..default() };
+        exclude_unusable_oblivion_doors(
+            &sealed_grid,
+            &sealed_nav,
+            game,
+            from_cell,
+            to_cell,
+            &[],
+            &mut sealed_params,
+        );
+        assert!(sealed_params.refused_doors.contains(&door_ref_sealed));
+        assert!(matches!(
+            select(&mut default(), &sealed_grid, &sealed_nav, from_cell, to_cell, &sealed_params, None),
+            Err(RouteFailure::Blocked { reason: "portal policy cut", .. })
+        ));
+
+        // 2. Winning override plugin flips script attachment on both doors.
+        let mut patch_bytes = header(true, &["Gates.esm"]);
+        let mut patch_doors = rec(
+            b"DOOR",
+            door_base_unlock,
+            &sub(b"EDID", format!("{label}Door{door_base_unlock}\0").as_bytes()),
+            true,
+        );
+        let mut sealed_patched = sub(b"EDID", format!("{label}Door{door_base_sealed}\0").as_bytes());
+        sealed_patched.extend(sub(b"SCRI", &scpt_unlock.to_le_bytes()));
+        patch_doors.extend(rec(b"DOOR", door_base_sealed, &sealed_patched, true));
+        patch_bytes.extend(grup_top(b"DOOR", &patch_doors, true));
+        let patch_plugin = fnv_esm::Plugin::parse(&patch_bytes, "Override.esp".into()).unwrap();
+        let sc_override = ScriptState::over_plugins(&[make_plugin(true), patch_plugin]);
+        let g_ov = &sc_override.rt.as_ref().unwrap().game;
+        assert!(!regional::script_may_unlock_on_activate(g_ov, &g_ov.world, FormId(door_ref_unlock)));
+        assert!(regional::script_may_unlock_on_activate(g_ov, &g_ov.world, FormId(door_ref_sealed)));
+
+        // 3. Sibling-game isolation (FNV, tes4 = false): strictly false even with enabled Unlock script.
+        let fnv_sc = ScriptState::over_plugins(&[make_plugin(false)]);
+        let fnv_game = &fnv_sc.rt.as_ref().unwrap().game;
+        assert!(!fnv_game.is_oblivion());
+        assert!(!regional::script_may_unlock_on_activate(
+            fnv_game,
+            &fnv_game.world,
+            FormId(door_ref_unlock)
+        ));
+    }
+}
+
+#[test]
+fn t07_routing_departure_from_refused_door_admitted_while_crossing_blocked() {
+    let mut phys = scene();
+    let door_a = 4101u32;
+    let door_b = 4102u32;
+    assert!(phys.world.add_static_box(1, [0., 0., -8.], [400., 400., 8.]));
+    // Player capsule (radius 22) stands at [0, 0, 3]; door A's +X face sits at x = -21,
+    // creating 1u of initial grazing contact at t = 0.
+    assert!(phys.world.add_static_box(door_a, [-27., 0., 60.], [6., 40., 60.]));
+    phys.world.update_queries();
+
+    let make_path = |pts: Vec<[f32; 3]>| fnv_nav::Path {
+        length: pts.windows(2).map(|w| distance(w[0], w[1])).sum(),
+        legs: vec![fnv_nav::Leg {
+            space: World(7),
+            points: pts,
+            corridor: vec![],
+            door: None,
+            door_stops: vec![],
+            hops: vec![],
+        }],
+        expanded: 1,
+        start_snap: 0.,
+        goal_snap: 0.,
+    };
+    let params = PathParams {
+        refused_doors: vec![door_a, door_b],
+        ..default()
+    };
+
+    // Straight departure away from refused door A: strict crosses_refusal hits t=0 graze,
+    // while crosses_refusal_departing and routing::admitted allow clean separation.
+    let depart_straight = vec![[0., 0., 3.], [120., 0., 3.]];
+    assert!(crosses_refusal(&mut phys, &depart_straight, &[door_a]));
+    assert!(!routing::crosses_refusal_departing(&mut phys, &depart_straight, &[door_a]));
+    assert!(routing::admitted(&mut phys, &make_path(depart_straight), &params));
+
+    // Oblique 45-degree departure away from door A is also admitted.
+    let depart_oblique = vec![[0., 0., 3.], [90., 90., 3.]];
+    assert!(!routing::crosses_refusal_departing(&mut phys, &depart_oblique, &[door_a]));
+
+    // Negative controls: crossing INTO door A, scraping parallel along door A, or approaching
+    // door A from clear ground must remain strictly blocked.
+    let into_door = vec![[0., 0., 3.], [-120., 0., 3.]];
+    assert!(routing::crosses_refusal_departing(&mut phys, &into_door, &[door_a]));
+    assert!(!routing::admitted(&mut phys, &make_path(into_door), &params));
+
+    let scrape_parallel = vec![[0., 0., 3.], [0., 100., 3.]];
+    assert!(routing::crosses_refusal_departing(&mut phys, &scrape_parallel, &[door_a]));
+    assert!(!routing::admitted(&mut phys, &make_path(scrape_parallel), &params));
+
+    let approach_from_clear = vec![[40., 0., 3.], [-100., 0., 3.]];
+    assert!(routing::crosses_refusal_departing(&mut phys, &approach_from_clear, &[door_a]));
+
+    // Negative controls with a second refused door B ahead on segment 0 or segment 1.
+    assert!(phys.world.add_static_box(door_b, [80., 0., 60.], [6., 40., 60.]));
+    phys.world.update_queries();
+    let into_second_same_seg = vec![[0., 0., 3.], [120., 0., 3.]];
+    assert!(routing::crosses_refusal_departing(&mut phys, &into_second_same_seg, &[door_a, door_b]));
+
+    let into_second_next_seg = vec![[0., 0., 3.], [40., 0., 3.], [120., 0., 3.]];
+    assert!(routing::crosses_refusal_departing(&mut phys, &into_second_next_seg, &[door_a, door_b]));
+}
+
+#[test]
+fn t07_routing_locked_retry_unloaded_connector_trims_to_frontier() {
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+
+    let mut phys = scene();
+    phys.reset(Loaded::Exterior);
+    phys.worldspace = 7;
+    if let Some(c) = phys.player.take() {
+        phys.world.remove_character(c);
+    }
+    let mut body = phys.world.add_character(0, default(), [500., 500., 1.]);
+    body.grounded = true;
+    phys.player = Some(body);
+    // Load only exterior cell (0, 0); cell (1, 0) at x >= 4096 stays unloaded.
+    phys.cells.insert(PhysCell::Exterior(0, 0), default());
+    assert!(phys.world.add_static_box(701, [1500., 500., -10.], [1500., 500., 10.]));
+    phys.world.update_queries();
+
+    let from = Place { space: World(7), pos: [500., 500., 1.] };
+    let mid = [800., 500., 1.];
+    let unloaded = [5000., 500., 1.];
+    let goal = Place { space: Interior(99), pos: [0., 0., 0.] };
+    let make_locked_path = |p0: [f32; 3], p1: [f32; 3]| fnv_nav::Path {
+        legs: vec![
+            fnv_nav::Leg {
+                space: World(7),
+                points: vec![p0, p1, unloaded],
+                corridor: vec![],
+                door: Some(DoorEdge {
+                    door: 7701,
+                    to_door: 7702,
+                    arrival: goal.pos,
+                    arrival_heading: 0.,
+                    to: 0,
+                    door_at: Some(unloaded),
+                }),
+                door_stops: vec![],
+                hops: vec![],
+            },
+            fnv_nav::Leg {
+                space: Interior(99),
+                points: vec![goal.pos],
+                corridor: vec![],
+                door: None,
+                door_stops: vec![],
+                hops: vec![],
+            },
+        ],
+        length: 4500.,
+        expanded: 2,
+        start_snap: 0.,
+        goal_snap: 0.,
+    };
+    let grid = PathGrids::default();
+    let locked_params = PathParams { open_locked: true, opens_doors: true, ..default() };
+
+    // Positive control: locked retry trims cleanly to the last loaded waypoint instead of
+    // aborting with NoValidApproach("unloaded connector").
+    let mut queue = PlannedPortalQueue::default();
+    let progress = routing::executable(
+        &mut queue,
+        make_locked_path(from.pos, mid),
+        from,
+        goal,
+        &grid,
+        &locked_params,
+        &mut phys,
+        &[],
+    )
+    .expect("locked retry trims unloaded connector to loaded frontier");
+    let RouteProgress::Frontier { path, objective, destination } = progress else {
+        panic!("expected frontier, got {progress:?}");
+    };
+    assert_eq!(objective, Place { space: World(7), pos: mid });
+    assert_eq!(destination, goal);
+    assert!(path.legs[0].door.is_none());
+    assert_eq!(queue.surface_windows, 1);
+
+    // Negative control 1: exhausted surface_windows budget still fails closed.
+    let mut capped = PlannedPortalQueue::default();
+    capped.surface_windows = 32;
+    assert!(matches!(
+        routing::executable(
+            &mut capped,
+            make_locked_path(from.pos, mid),
+            from,
+            goal,
+            &grid,
+            &locked_params,
+            &mut phys,
+            &[],
+        ),
+        Err(RouteFailure::NoValidApproach { which: "unloaded connector", .. })
+    ));
+
+    // Negative control 2: zero-progress frontier (<= 16u) still fails closed.
+    let mut near = PlannedPortalQueue::default();
+    assert!(matches!(
+        routing::executable(
+            &mut near,
+            make_locked_path(from.pos, [510., 500., 1.]),
+            from,
+            goal,
+            &grid,
+            &locked_params,
+            &mut phys,
+            &[],
+        ),
+        Err(RouteFailure::NoValidApproach { which: "unloaded connector", .. })
+    ));
+
+    // Negative control 3: a loaded physical obstruction on locked retry still fails closed
+    // even when distance > 16u (only unloaded-connector frontier trimming is allowed with open_locked).
+    assert!(phys.world.add_static_box(702, [800., 500., 60.], [12., 200., 60.]));
+    phys.world.update_queries();
+    let mut obstructed_path = make_locked_path(from.pos, [700., 500., 1.]);
+    obstructed_path.legs[0].points = vec![from.pos, [700., 500., 1.], [900., 500., 1.], unloaded];
+    let mut blocked_q = PlannedPortalQueue::default();
+    assert!(matches!(
+        routing::executable(
+            &mut blocked_q,
+            obstructed_path,
+            from,
+            goal,
+            &grid,
+            &locked_params,
+            &mut phys,
+            &[],
+        ),
+        Err(RouteFailure::Blocked { cause: BlockCause::Obstruction, .. })
+    ));
+}
+
+#[test]
+fn t07_rev2_alternate_load_door_admitted_when_other_load_door_refused_and_hinged_blocked() {
+    let schema = fnv_esm::Schema::load_dir(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../schemas/oblivion"
+    ))
+    .unwrap();
+    for (base, title) in [(0x6100u32, "Sanctuary"), (0x9300u32, "Refuge")] {
+        let door_base = base;
+        let w0 = base + 1;
+        let w1 = base + 2;
+        let cell_w0 = w0 + 20;
+        let cell_w1 = w1 + 20;
+        let door_a = base + 40;
+        let door_b = base + 41;
+        let peer_a = base + 42;
+        let peer_b = base + 43;
+        let hinge_c = base + 44;
+
+        let pos_bytes = |p: [f32; 3]| {
+            [p[0], p[1], p[2], 0., 0., 0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let p_a = pos_bytes([128., 128., 0.]);
+        let p_b = pos_bytes([512., 128., 0.]);
+        let p_c = pos_bytes([300., 128., 0.]);
+        let p_dst = pos_bytes([64., 64., 0.]);
+
+        let mut bytes = header(true, &[]);
+        bytes.extend(grup_top(
+            b"DOOR",
+            &rec(b"DOOR", door_base, &sub(b"FULL", format!("{title}\0").as_bytes()), true),
+            true,
+        ));
+        let mut refs_w0 = Vec::new();
+        refs_w0.extend(rec(
+            b"REFR",
+            door_a,
+            &[
+                sub(b"NAME", &door_base.to_le_bytes()),
+                sub(b"DATA", &p_a),
+                sub(b"XTEL", &[peer_a.to_le_bytes().to_vec(), p_dst.clone()].concat()),
+            ]
+            .concat(),
+            true,
+        ));
+        refs_w0.extend(rec(
+            b"REFR",
+            door_b,
+            &[
+                sub(b"NAME", &door_base.to_le_bytes()),
+                sub(b"DATA", &p_b),
+                sub(b"XTEL", &[peer_b.to_le_bytes().to_vec(), p_dst.clone()].concat()),
+            ]
+            .concat(),
+            true,
+        ));
+        refs_w0.extend(rec(
+            b"REFR",
+            hinge_c,
+            &[sub(b"NAME", &door_base.to_le_bytes()), sub(b"DATA", &p_c)].concat(),
+            true,
+        ));
+        let mut refs_w1 = Vec::new();
+        refs_w1.extend(rec(
+            b"REFR",
+            peer_a,
+            &[sub(b"NAME", &door_base.to_le_bytes()), sub(b"DATA", &p_dst)].concat(),
+            true,
+        ));
+        refs_w1.extend(rec(
+            b"REFR",
+            peer_b,
+            &[sub(b"NAME", &door_base.to_le_bytes()), sub(b"DATA", &p_dst)].concat(),
+            true,
+        ));
+        let mut wrlds = Vec::new();
+        for (world, cell, refs) in [(w0, cell_w0, refs_w0), (w1, cell_w1, refs_w1)] {
+            let cell_data = [
+                rec(b"CELL", cell, &[sub(b"DATA", &[0]), sub(b"XCLC", &[0; 8])].concat(), true),
+                group(cell, 6, &group(cell, 8, &refs, true), true),
+            ]
+            .concat();
+            wrlds.extend(rec(b"WRLD", world, &sub(b"FULL", format!("{title}\0").as_bytes()), true));
+            wrlds.extend(group(world, 1, &cell_data, true));
+        }
+        bytes.extend(grup_top(b"WRLD", &wrlds, true));
+        let files = [fnv_esm::Plugin::parse(&bytes, "DualDoors.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&files).unwrap();
+        let index = fnv_world::WorldIndex::build(&lo, &schema);
+        let mut nav = NavGraph::default();
+        let grid = PathGrids::load(&lo, &schema, &index, &mut nav);
+        let mut sc = ScriptState::over_plugins(&files);
+        let game = &mut sc.rt.as_mut().unwrap().game;
+        let start = Place { space: World(w0), pos: [128., 96., 0.] };
+        let dest = Place { space: World(w1), pos: [64., 64., 0.] };
+        game.set_actor_place(FormId::PLAYER_REF, Some(FormId(cell_w0)), start.pos, 0.)
+            .unwrap();
+        let phys = PhysState::default();
+
+        // 1. Refusing load door A (even when stale `queued` still points to A) selects unrefused door B.
+        let refused_a = [(door_a, String::from("activation refused"))];
+        let stale_step = PlannedPortalStep {
+            from_space: start.space,
+            to_space: dest.space,
+            door: DoorEdge {
+                door: door_a,
+                to_door: peer_a,
+                arrival: dest.pos,
+                arrival_heading: 0.,
+                to: 0,
+                door_at: Some([128., 128., 0.]),
+            },
+        };
+        let req_alt = crate::pilot::rev2::Objective {
+            here: start,
+            goal: dest,
+            target: None,
+            trigger: None,
+            grid: Some(&grid),
+            graph: Some(&nav),
+            follower: None,
+            queued: Some(stale_step),
+            refused: &refused_a,
+        };
+        let boundary = req_alt.resolve(game, &phys, &default()).expect("alternate load door");
+        assert_eq!(boundary.target, Some(FormId(door_b)));
+        assert!(boundary.door);
+
+        // 2. Negative control: refusing BOTH load doors fails closed.
+        let refused_both = [
+            (door_a, String::from("activation refused")),
+            (door_b, String::from("activation refused")),
+        ];
+        let req_none = crate::pilot::rev2::Objective { refused: &refused_both, ..req_alt };
+        assert_eq!(req_none.resolve(game, &phys, &default()).unwrap_err(), "no permitted transition");
+
+        // 3. Negative control: refusing a hinged (non-teleport) door in `here.space` fails closed.
+        let refused_hinge = [(hinge_c, String::from("locked hinge"))];
+        let req_hinge = crate::pilot::rev2::Objective {
+            queued: None,
+            refused: &refused_hinge,
+            ..req_alt
+        };
+        assert_eq!(req_hinge.resolve(game, &phys, &default()).unwrap_err(), "unresolved door refusal");
+
+        // 4. Negative control: refusing an unknown/unplaced FormId fails closed.
+        let refused_unknown = [(base + 999, String::from("missing"))];
+        let req_unknown = crate::pilot::rev2::Objective {
+            queued: None,
+            refused: &refused_unknown,
+            ..req_alt
+        };
+        assert_eq!(req_unknown.resolve(game, &phys, &default()).unwrap_err(), "unresolved door refusal");
+
+        // 5. Negative control: targeting a refused load door directly fails closed.
+        let req_direct = crate::pilot::rev2::Objective {
+            goal: start,
+            target: Some(FormId(door_a)),
+            queued: None,
+            refused: &refused_a,
+            ..req_alt
+        };
+        assert_eq!(req_direct.resolve(game, &phys, &default()).unwrap_err(), "unresolved door refusal");
+    }
+}
+
+#[test]
+fn t07_rev2_objective_interior_connected_subspace_vs_sealed_chamber() {
+    use fnv_nav::pathgrid::SubSpaceVolume;
+    use fnv_world::pathgrid::{PathGrid, PathGridPoint, PathGridRefLink};
+
+    let cell_id = 0x6201u32;
+    let gate_ref = 0x6202u32;
+    let mut bytes = header(true, &[]);
+    bytes.extend(grup_top(
+        b"CELL",
+        &rec(b"CELL", cell_id, &sub(b"DATA", &[1]), true),
+        true,
+    ));
+    let files = [fnv_esm::Plugin::parse(&bytes, "InteriorSub.esm".into()).unwrap()];
+    let mut sc = ScriptState::over_plugins(&files);
+    let game = &mut sc.rt.as_mut().unwrap().game;
+    let space = Interior(cell_id);
+    let here = Place { space, pos: [200., 200., 1.] };
+    let goal = Place { space, pos: [1600., 1600., 1.] };
+    game.set_actor_place(FormId::PLAYER_REF, Some(FormId(cell_id)), here.pos, 0.)
+        .unwrap();
+
+    let make_grid = |connected: bool| {
+        let points = [[200., 200., 1.], [900., 900., 1.], [1600., 1600., 1.]]
+            .into_iter()
+            .map(|pos| PathGridPoint {
+                pos,
+                connection_count: 1,
+                auto_generated: false,
+                enabled: true,
+            })
+            .collect();
+        let adjacency = if connected {
+            vec![vec![1], vec![0, 2], vec![1]]
+        } else {
+            vec![vec![], vec![], vec![]]
+        };
+        let mut grid = PathGrids::assemble(
+            std::collections::BTreeMap::from([(
+                cell_id,
+                PathGrid {
+                    cell: cell_id,
+                    form_id: cell_id + 10,
+                    points,
+                    adjacency,
+                    inter_cell: vec![],
+                    ref_links: vec![PathGridRefLink {
+                        reference: gate_ref,
+                        points: vec![1],
+                    }],
+                },
+            )]),
+            |_| Some(space),
+        );
+        grid.add_subspace(SubSpaceVolume::from_placement(
+            cell_id + 20,
+            space,
+            [200., 200., 0.],
+            [300., 300., 120.],
+            [0.; 3],
+            1.,
+        ));
+        grid
+    };
+
+    let phys = PhysState::default();
+    let nav = NavGraph::default();
+
+    // Connected interior SBSP with enabled PGRD path succeeds.
+    fn req<'a>(
+        g: &'a PathGrids,
+        nav: &'a NavGraph,
+        here: Place,
+        goal: Place,
+    ) -> crate::pilot::rev2::Objective<'a> {
+        crate::pilot::rev2::Objective {
+            here,
+            goal,
+            target: None,
+            trigger: None,
+            grid: Some(g),
+            graph: Some(nav),
+            follower: None,
+            queued: None,
+            refused: &[],
+        }
+    }
+
+    let mut connected_grid = make_grid(true);
+    assert!(
+        req(&connected_grid, &nav, here, goal)
+            .resolve(game, &phys, &default())
+            .is_ok()
+    );
+
+    // Disabling the ref-linked bridge node seals the subspace and rejects resolution.
+    connected_grid.set_linked_points_enabled(gate_ref, false);
+    assert_eq!(
+        req(&connected_grid, &nav, here, goal)
+            .resolve(game, &phys, &default())
+            .unwrap_err(),
+        "unresolved directed subspace boundary"
+    );
+    connected_grid.set_linked_points_enabled(gate_ref, true);
+    assert!(
+        req(&connected_grid, &nav, here, goal)
+            .resolve(game, &phys, &default())
+            .is_ok()
+    );
+
+    // Disconnected / sealed chamber with zero crossing PGRD edges rejects resolution.
+    let sealed_grid = make_grid(false);
+    assert_eq!(
+        req(&sealed_grid, &nav, here, goal)
+            .resolve(game, &phys, &default())
+            .unwrap_err(),
+        "unresolved directed subspace boundary"
+    );
+}
+
+#[test]
+fn t07_script_may_unlock_on_activate_receivers_and_key_operands() {
+    use fnv_script::{
+        compile::{compile, Env, FormInfo},
+        unit::{RefSlot, VarType},
+        FunctionTable, VarDecl,
+    };
+    use std::path::Path;
+
+    let table = FunctionTable::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json"),
+    )
+    .expect("functions.json");
+
+    struct ReceiverEnv {
+        key: u32,
+        other_key: u32,
+        misc: u32,
+        marker: u32,
+        self_door: u32,
+        other_door: u32,
+        other_npc: u32,
+    }
+    impl Env for ReceiverEnv {
+        fn form(&self, name: &str) -> Option<FormInfo> {
+            match name.to_ascii_lowercase().as_str() {
+                "player" => Some(FormInfo { form: FormId::PLAYER_REF.0, sig: *b"ACHR" }),
+                "gatekey" => Some(FormInfo { form: self.key, sig: *b"KEYM" }),
+                "otherkey" => Some(FormInfo { form: self.other_key, sig: *b"KEYM" }),
+                "questtoken" => Some(FormInfo { form: self.misc, sig: *b"MISC" }),
+                "exitmarker" => Some(FormInfo { form: self.marker, sig: *b"REFR" }),
+                "selfdoor" => Some(FormInfo { form: self.self_door, sig: *b"REFR" }),
+                "otherdoor" => Some(FormInfo { form: self.other_door, sig: *b"REFR" }),
+                "othernpc" => Some(FormInfo { form: self.other_npc, sig: *b"ACHR" }),
+                _ => None,
+            }
+        }
+        fn info(&self, id: u32) -> Option<FormInfo> {
+            let pairs = [
+                (FormId::PLAYER_REF.0, *b"ACHR"),
+                (self.key, *b"KEYM"),
+                (self.other_key, *b"KEYM"),
+                (self.misc, *b"MISC"),
+                (self.marker, *b"REFR"),
+                (self.self_door, *b"REFR"),
+                (self.other_door, *b"REFR"),
+                (self.other_npc, *b"ACHR"),
+            ];
+            pairs
+                .into_iter()
+                .find(|(fid, _)| *fid == id)
+                .map(|(form, sig)| FormInfo { form, sig })
+        }
+        fn editor_id(&self, id: u32) -> Option<String> {
+            let pairs = [
+                (FormId::PLAYER_REF.0, "Player"),
+                (self.key, "GateKey"),
+                (self.other_key, "OtherKey"),
+                (self.misc, "QuestToken"),
+                (self.marker, "ExitMarker"),
+                (self.self_door, "SelfDoor"),
+                (self.other_door, "OtherDoor"),
+                (self.other_npc, "OtherNpc"),
+            ];
+            pairs
+                .into_iter()
+                .find(|(fid, _)| *fid == id)
+                .map(|(_, s)| s.into())
+        }
+        fn local_form(&self, _: u32) -> Option<u32> {
+            None
+        }
+        fn script_vars(&self, _: u32) -> Option<Vec<VarDecl>> {
+            None
+        }
+    }
+
+    let build_scpt = |fid: u32, edid: &str, src: &str, env: &ReceiverEnv| {
+        let compiled = compile(src, &table, env, None);
+        assert!(
+            compiled.errors().next().is_none(),
+            "compile {edid}: {:?}",
+            compiled.diags
+        );
+        let mut schr = [0u8; 20];
+        schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+        schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+        schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+        let mut body = sub(b"EDID", format!("{edid}\0").as_bytes());
+        body.extend(sub(b"SCHR", &schr));
+        body.extend(sub(b"SCDA", &compiled.bytes));
+        body.extend(sub(b"SCTX", src.as_bytes()));
+        for var in &compiled.variables {
+            let mut slsd = [0u8; 24];
+            slsd[0..4].copy_from_slice(&var.index.to_le_bytes());
+            slsd[16] = match var.ty {
+                VarType::Int => 1,
+                VarType::FloatOrRef | VarType::Other(_) => 0,
+            };
+            body.extend(sub(b"SLSD", &slsd));
+            body.extend(sub(b"SCVR", format!("{}\0", var.name).as_bytes()));
+        }
+        for r in &compiled.refs {
+            match *r {
+                RefSlot::Form(f) | RefSlot::Unmapped(f) => {
+                    body.extend(sub(b"SCRO", &f.to_le_bytes()));
+                }
+                RefSlot::Local(v) => {
+                    body.extend(sub(b"SCRV", &v.to_le_bytes()));
+                }
+            }
+        }
+        rec(b"SCPT", fid, &body, true)
+    };
+
+    for (base, label) in [(0x5400u32, "Serrure"), (0x8600u32, "Tor")] {
+        let key_id = base + 1;
+        let other_key_id = base + 2;
+        let misc_id = base + 3;
+        let marker_base = base + 4;
+        let marker_ref = base + 5;
+        let npc_base = base + 6;
+        let npc_ref = base + 7;
+        let cell_a = base + 8;
+        let cell_b = base + 9;
+        let peer_ref = base + 10;
+
+        let scpt_explicit = base + 20;
+        let scpt_npc_move = base + 21;
+        let scpt_bare_move = base + 22;
+        let scpt_other_block = base + 23;
+        let scpt_key_gamemode = base + 24;
+        let scpt_key_non_gic = base + 25;
+        let scpt_unresolved_key = base + 26;
+        let scpt_keyed_move = base + 27;
+
+        let db_explicit = base + 30;
+        let db_npc_move = base + 31;
+        let db_bare_move = base + 32;
+        let db_other_block = base + 33;
+        let db_key_gamemode = base + 34;
+        let db_key_non_gic = base + 35;
+        let db_unresolved_key = base + 36;
+        let db_keyed_move = base + 37;
+
+        let door_self_ref = base + 40;
+        let door_other_ref = base + 41;
+        let door_npc_move = base + 42;
+        let door_bare_move = base + 43;
+        let door_other_block = base + 44;
+        let door_key_gamemode = base + 45;
+        let door_key_non_gic = base + 46;
+        let door_unresolved_key = base + 47;
+        let door_keyed_move = base + 48;
+
+        let env = ReceiverEnv {
+            key: key_id,
+            other_key: other_key_id,
+            misc: misc_id,
+            marker: marker_ref,
+            self_door: door_self_ref,
+            other_door: door_other_ref,
+            other_npc: npc_ref,
+        };
+
+        let mut bytes = header(true, &[]);
+        let mut npcs = rec(b"NPC_", FormId::PLAYER_BASE.0, &sub(b"EDID", b"Walker\0"), true);
+        npcs.extend(rec(b"NPC_", npc_base, &sub(b"EDID", b"OtherNpcBase\0"), true));
+        bytes.extend(grup_top(b"NPC_", &npcs, true));
+
+        let mut keys = rec(b"KEYM", key_id, &sub(b"EDID", b"GateKey\0"), true);
+        keys.extend(rec(b"KEYM", other_key_id, &sub(b"EDID", b"OtherKey\0"), true));
+        bytes.extend(grup_top(b"KEYM", &keys, true));
+        bytes.extend(grup_top(
+            b"MISC",
+            &rec(b"MISC", misc_id, &sub(b"EDID", b"QuestToken\0"), true),
+            true,
+        ));
+        bytes.extend(grup_top(
+            b"STAT",
+            &rec(b"STAT", marker_base, &sub(b"EDID", b"ExitMarkBase\0"), true),
+            true,
+        ));
+
+        let mut scpts = Vec::new();
+        scpts.extend(build_scpt(
+            scpt_explicit,
+            &format!("{label}ExplicitScr"),
+            &format!("scn {label}ExplicitScr\nBegin OnActivate\nSelfDoor.Unlock\nActivate\nEnd\n"),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_npc_move,
+            &format!("{label}NpcMoveScr"),
+            &format!("scn {label}NpcMoveScr\nBegin OnActivate\nOtherNpc.MoveTo ExitMarker\nEnd\n"),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_bare_move,
+            &format!("{label}BareMoveScr"),
+            &format!("scn {label}BareMoveScr\nBegin OnActivate\nMoveTo ExitMarker\nEnd\n"),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_other_block,
+            &format!("{label}OtherBlockScr"),
+            &format!("scn {label}OtherBlockScr\nBegin OnActivate OtherNpc\nUnlock\nActivate\nEnd\n"),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_key_gamemode,
+            &format!("{label}KeyModeScr"),
+            &format!(
+                "scn {label}KeyModeScr\nBegin OnActivate\nUnlock\nActivate\nEnd\nBegin GameMode\nif player.GetItemCount OtherKey > 0\nActivate\nendif\nEnd\n"
+            ),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_key_non_gic,
+            &format!("{label}KeyNonGicScr"),
+            &format!(
+                "scn {label}KeyNonGicScr\nBegin OnActivate\nif player.GetItemCount QuestToken >= 0\nplayer.AddItem OtherKey 1\nUnlock\nActivate\nendif\nEnd\n"
+            ),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_unresolved_key,
+            &format!("{label}VarKeyScr"),
+            &format!(
+                "scn {label}VarKeyScr\nref rKey\nBegin OnActivate\nif player.GetItemCount rKey > 0\nUnlock\nActivate\nendif\nEnd\n"
+            ),
+            &env,
+        ));
+        scpts.extend(build_scpt(
+            scpt_keyed_move,
+            &format!("{label}KeyMoveScr"),
+            &format!(
+                "scn {label}KeyMoveScr\nBegin OnActivate\nif player.GetItemCount GateKey > 0\nplayer.MoveTo ExitMarker\nendif\nEnd\n"
+            ),
+            &env,
+        ));
+        bytes.extend(grup_top(b"SCPT", &scpts, true));
+
+        let mut doors = Vec::new();
+        for (db, scpt) in [
+            (db_explicit, scpt_explicit),
+            (db_npc_move, scpt_npc_move),
+            (db_bare_move, scpt_bare_move),
+            (db_other_block, scpt_other_block),
+            (db_key_gamemode, scpt_key_gamemode),
+            (db_key_non_gic, scpt_key_non_gic),
+            (db_unresolved_key, scpt_unresolved_key),
+            (db_keyed_move, scpt_keyed_move),
+        ] {
+            let mut body = sub(b"EDID", format!("{label}Door{db}\0").as_bytes());
+            body.extend(sub(b"SCRI", &scpt.to_le_bytes()));
+            doors.extend(rec(b"DOOR", db, &body, true));
+        }
+        bytes.extend(grup_top(b"DOOR", &doors, true));
+
+        let pos = [128f32, 128., 0., 0., 0., 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let mut lock_keyed = [0u8; 12];
+        lock_keyed[0] = 100;
+        lock_keyed[4..8].copy_from_slice(&key_id.to_le_bytes());
+
+        let mut refs_a = Vec::new();
+        refs_a.extend(rec(
+            b"REFR",
+            marker_ref,
+            &[
+                sub(b"EDID", b"ExitMarker\0"),
+                sub(b"NAME", &marker_base.to_le_bytes()),
+                sub(b"DATA", &pos),
+            ]
+            .concat(),
+            true,
+        ));
+        refs_a.extend(rec(
+            b"ACHR",
+            npc_ref,
+            &[
+                sub(b"EDID", b"OtherNpc\0"),
+                sub(b"NAME", &npc_base.to_le_bytes()),
+                sub(b"DATA", &pos),
+            ]
+            .concat(),
+            true,
+        ));
+        for (rid, dbase, edid) in [
+            (door_self_ref, db_explicit, Some("SelfDoor")),
+            (door_other_ref, db_explicit, Some("OtherDoor")),
+            (door_npc_move, db_npc_move, None),
+            (door_bare_move, db_bare_move, None),
+            (door_other_block, db_other_block, None),
+            (door_key_gamemode, db_key_gamemode, None),
+            (door_key_non_gic, db_key_non_gic, None),
+            (door_unresolved_key, db_unresolved_key, None),
+            (door_keyed_move, db_keyed_move, None),
+        ] {
+            let mut body = Vec::new();
+            if let Some(name) = edid {
+                body.extend(sub(b"EDID", format!("{name}\0").as_bytes()));
+            }
+            body.extend(sub(b"NAME", &dbase.to_le_bytes()));
+            body.extend(sub(b"DATA", &pos));
+            body.extend(sub(b"XTEL", &[peer_ref.to_le_bytes().to_vec(), pos.clone()].concat()));
+            body.extend(sub(b"XLOC", &lock_keyed));
+            refs_a.extend(rec(b"REFR", rid, &body, true));
+        }
+        let refs_b = rec(
+            b"REFR",
+            peer_ref,
+            &[sub(b"NAME", &db_explicit.to_le_bytes()), sub(b"DATA", &pos)].concat(),
+            true,
+        );
+        let mut cells = Vec::new();
+        cells.extend(rec(b"CELL", cell_a, &sub(b"DATA", &[1]), true));
+        cells.extend(group(cell_a, 6, &group(cell_a, 8, &refs_a, true), true));
+        cells.extend(rec(b"CELL", cell_b, &sub(b"DATA", &[1]), true));
+        cells.extend(group(cell_b, 6, &group(cell_b, 8, &refs_b, true), true));
+        bytes.extend(grup_top(b"CELL", &cells, true));
+
+        let plugin = fnv_esm::Plugin::parse(&bytes, "Receivers.esm".into()).unwrap();
+        let mut sc = ScriptState::over_plugins(&[plugin]);
+        let game = &mut sc.rt.as_mut().unwrap().game;
+
+        // Explicit `SelfDoor.Unlock` admits SelfDoor, but rejects OtherDoor sharing the same script.
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_self_ref)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_other_ref)));
+
+        // `OtherNpc.MoveTo`, bare `MoveTo`, and non-player `Begin OnActivate OtherNpc` all reject.
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_npc_move)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_bare_move)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_other_block)));
+
+        // Unrelated KEYM in GameMode or non-GetItemCount statement does NOT falsely reject.
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_key_gamemode)));
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_key_non_gic)));
+
+        // Unresolved `GetItemCount rKey` fails closed even if the player carries keys.
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_unresolved_key)));
+
+        // `player.GetItemCount GateKey` gates `player.MoveTo` until GateKey is in inventory.
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_keyed_move)));
+        game.world.add_item(FormId::PLAYER_REF, FormId(key_id), 1).unwrap();
+        game.world.add_item(FormId::PLAYER_REF, FormId(other_key_id), 1).unwrap();
+        assert!(regional::script_may_unlock_on_activate(game, &game.world, FormId(door_keyed_move)));
+        assert!(!regional::script_may_unlock_on_activate(game, &game.world, FormId(door_unresolved_key)));
+    }
+}

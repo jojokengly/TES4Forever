@@ -165,11 +165,13 @@ fn report_deeds(
             if actor {
                 continue;
             }
-            for (item, count) in t.items {
-                if g.player_transferred_theft(None, Some(t.container), item, count) {
-                    info!("crime: the player took {} x{count} out of {}, owned by someone else", g.data.name(item), t.container);
+            g.with_theft_batch(|g| {
+                for (item, count) in t.items {
+                    if g.player_transferred_theft(None, Some(t.container), item, count) {
+                        info!("crime: the player took {} x{count} out of {}, owned by someone else", g.data.name(item), t.container);
+                    }
                 }
-            }
+            });
         }
         for l in locks {
             if let Some(o) = g.player_opened_lock(FormId(l.reference)) {

@@ -386,6 +386,19 @@ fn separates(from: [f32; 3], goal: [f32; 3], gate: [f32; 3]) -> bool {
     gap.truncate().length() < 96. && gap.z.abs() < 160.
 }
 
+/// Returns `true` when `from` and `to` share the same `SBSP` volume or, in an
+/// interior cell, an authored enabled `PGRD` path proves directed reachability
+/// across the interior subspace boundary (preserving sealed-chamber isolation) [design].
+fn interior_subspace_connected(
+    grid: &fnv_nav::PathGrids,
+    from: Place,
+    to: Place,
+) -> bool {
+    grid.same_subspace_places(from, to)
+        || (matches!(from.space, Space::Interior(_))
+            && grid.is_locally_reachable(from, to, 4096))
+}
+
 impl Objective<'_> {
     pub fn resolve(
         &self,
@@ -400,11 +413,31 @@ impl Objective<'_> {
         {
             return Err("furniture or modal input owns the player");
         }
-        if !game.is_oblivion() || !self.refused.is_empty() {
+        if !game.is_oblivion() {
+            return Err("unresolved door refusal");
+        }
+        let refused_door = |id: FormId| self.refused.iter().any(|(d, _)| *d == id.0);
+        // Refused non-teleport (hinged) doors in the active space, or unresolved
+        // refused entries, can physically separate rooms and must never be bypassed.
+        // Refused load doors are passed into portal selection so an unrefused
+        // alternate entrance can still be approached.
+        if self.refused.iter().any(|(raw, _)| {
+            let id = FormId(*raw);
+            match game.world.placed.get(id) {
+                Some(placed) => {
+                    placed.teleport.is_none()
+                        && point_space(game, id).is_none_or(|p| p.space == self.here.space)
+                }
+                None => true,
+            }
+        }) {
             return Err("unresolved door refusal");
         }
         let here = self.here;
         let id = self.trigger.or(self.target);
+        if id.is_some_and(&refused_door) {
+            return Err("unresolved door refusal");
+        }
         let goal = match id {
             Some(id) => point_space(game, id).ok_or("missing live target")?,
             None => self.goal,
@@ -416,11 +449,17 @@ impl Objective<'_> {
         let mut target = id;
         let mut at = goal;
         let stop = leg.and_then(|(l, f)| l.door_stops.get(f.stop).map(|s| FormId(s.door)));
-        let next = leg.and_then(|(l, _)| l.door).or_else(|| {
-            self.queued
-                .filter(|s| s.from_space == here.space)
-                .map(|s| s.door)
-        });
+        if stop.is_some_and(&refused_door) {
+            return Err("unresolved door refusal");
+        }
+        let next = leg
+            .and_then(|(l, _)| l.door)
+            .or_else(|| {
+                self.queued
+                    .filter(|s| s.from_space == here.space)
+                    .map(|s| s.door)
+            })
+            .filter(|d| !refused_door(FormId(d.door)));
         let source = if let Some(stop) = stop {
             Some(stop)
         } else if let Some(d) = next {
@@ -433,9 +472,10 @@ impl Objective<'_> {
             let mut params = fnv_nav::PathParams {
                 open_locked: true,
                 opens_doors: true,
+                refused_doors: self.refused.iter().map(|(d, _)| *d).collect(),
                 ..default()
             };
-            super::player_portal_policy(
+            let secondary = super::player_portal_policy(
                 grid,
                 graph,
                 game,
@@ -445,13 +485,23 @@ impl Objective<'_> {
                 &mut params,
                 false,
             );
-            let chain = crate::navmesh::find_portal_chain(grid, graph, here, goal, &params)
-                .ok_or("no permitted transition")?;
+            let chain = if secondary.is_empty() {
+                crate::navmesh::find_portal_chain(grid, graph, here, goal, &params)
+            } else {
+                let mut ordinary = params.clone();
+                ordinary.refused_doors.extend(&secondary);
+                crate::navmesh::find_portal_chain(grid, graph, here, goal, &ordinary)
+                    .or_else(|| crate::navmesh::find_portal_chain(grid, graph, here, goal, &params))
+            }
+            .ok_or("no permitted transition")?;
             Some(FormId(chain.first().ok_or("no source door")?.1.door))
         } else {
             None
         };
         if let Some(door) = source {
+            if refused_door(door) {
+                return Err("unresolved door refusal");
+            }
             let placed = game.world.placed.get(door).ok_or("missing source door")?;
             if placed.parent_activate_only
                 || game.activation_refused(door)
@@ -485,7 +535,9 @@ impl Objective<'_> {
             }
         }
         if matches!(here.space, Space::Interior(_))
-            && self.grid.is_some_and(|g| !g.same_subspace_places(here, at))
+            && self
+                .grid
+                .is_some_and(|g| !interior_subspace_connected(g, here, at))
         {
             return Err("unresolved directed subspace boundary");
         }
@@ -850,7 +902,7 @@ impl MovementSupervisor {
                     let landed = Place { pos: feet, ..here };
                     if grid.is_some_and(|g| {
                         (matches!(here.space, Space::Interior(_))
-                            && !g.same_subspace_places(here, landed))
+                            && !interior_subspace_connected(g, here, landed))
                             || !g.segment_respects_subspaces_places(landed, at)
                     }) {
                         rejected.boundary += 1;
