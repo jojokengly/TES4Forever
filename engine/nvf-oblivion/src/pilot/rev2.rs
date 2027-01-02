@@ -271,6 +271,18 @@ struct Rejections {
     hints: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverheadCheck {
+    /// Default open-sky guard for elevated exterior landings: rejects any roof,
+    /// bridge, or upper slab within `body.height + (expected_z - feet[2]).max(0)`.
+    OpenSky,
+    /// Used only for the wide-footprint exterior non-door pass where the caller
+    /// additionally proves a direct unobstructed first-hit ray on the target
+    /// within activation reach (`<= 128u`) and verifies no horizontal slab
+    /// separates `feet` from that verified hit point [design].
+    TargetCanopy,
+}
+
 pub fn footing(
     phys: &mut PhysState,
     at: [f32; 3],
@@ -285,6 +297,7 @@ pub fn footing(
         false,
         TERRAIN_RANGE,
         false,
+        OverheadCheck::OpenSky,
         &mut Rejections::default(),
     )
 }
@@ -301,6 +314,7 @@ fn probe_footing(
     terrain: bool,
     max_dz: f32,
     allow_submerged_safe: bool,
+    overhead: OverheadCheck,
     rejected: &mut Rejections,
 ) -> Option<[f32; 3]> {
     let body = phys.player.as_ref()?.params;
@@ -360,7 +374,7 @@ fn probe_footing(
     }
     // Only relax the anchor height under open sky. A bridge, roof, ceiling or
     // upper slab (even on the same static mesh) invalidates the wider search.
-    if elevated {
+    if elevated && overhead == OverheadCheck::OpenSky {
         let headroom = body.height + (expected_z - feet[2]).max(0.);
         let mut ceil_filter = super::player_filter(phys);
         ceil_filter.no_dynamic = true;
@@ -533,15 +547,19 @@ impl Objective<'_> {
             return Err("unresolved door refusal");
         }
         let refused_door = |id: FormId| self.refused.iter().any(|(d, _)| *d == id.0);
-        // Refused non-teleport (hinged) doors in the active space, or unresolved
-        // refused entries, can physically separate rooms and must never be bypassed.
-        // Refused load doors are passed into portal selection so an unrefused
-        // alternate entrance can still be approached.
+        // Refused non-teleport (hinged) `DOOR` records in the active space, or
+        // unresolved refused entries, can physically separate rooms and must never
+        // be bypassed. Refused load doors are passed into portal selection so an
+        // unrefused alternate entrance can still be approached; refused non-door
+        // barriers (e.g. traps or scripted `ACTI` gates) are checked below against
+        // the resolved approach segment so a distant already-passed trap does not
+        // poison unrelated rooms while separating or nearby gates still fail closed.
         if self.refused.iter().any(|(raw, _)| {
             let id = FormId(*raw);
             match game.world.placed.get(id) {
                 Some(placed) => {
                     placed.teleport.is_none()
+                        && game.world.forms.sig(placed.base) == Some(*b"DOOR")
                         && point_space(game, id).is_none_or(|p| p.space == self.here.space)
                 }
                 None => true,
@@ -685,6 +703,28 @@ impl Objective<'_> {
                 }
             }
         }
+        for &(raw, _) in self.refused {
+            let barrier = FormId(raw);
+            let Some(placed) = game.world.placed.get(barrier) else {
+                return Err("unresolved door refusal");
+            };
+            if placed.teleport.is_some()
+                || game.world.forms.sig(placed.base) == Some(*b"DOOR")
+            {
+                continue;
+            }
+            let Some(p) = point_space(game, barrier) else {
+                return Err("unresolved door refusal");
+            };
+            if p.space == here.space
+                && (Some(barrier) == target
+                    || separates(here.pos, at.pos, p.pos)
+                    || Vec3::from(p.pos).distance(here.pos.into()) < 160.
+                    || Vec3::from(p.pos).distance(at.pos.into()) < 160.)
+            {
+                return Err("unresolved door refusal");
+            }
+        }
         let mut route_length = Vec3::from(here.pos).distance(at.pos.into());
         let mut last = None;
         if let Some((l, f)) = leg {
@@ -758,19 +798,14 @@ pub fn recoverable_wait_exhausted(error: &super::RouteFailure) -> bool {
     }
 }
 
-/// Returns the winning plugin's reciprocal `XTEL` standing landing on this
-/// side of a load door when its pivot sits above floor height:
-/// - exterior load doors up to `TALL_EXTERIOR_DOOR_MAX_RISE` (`560u`) and `260u` horizontal;
-/// - interior load doors up to `2 * body_height` and `128u` horizontal, strictly on the
-///   player's `near_side` of the doorway (never crossing to the far side of an interior door),
-/// without bypassing live collision, subspace, or sightline checks [design].
-fn reciprocal_door_landing(
+/// Returns the winning plugin's verified reciprocal `XTEL` standing point in
+/// `here.space` for load door `id` (requiring present `DOOR` records on both
+/// sides, live pose agreement, reciprocal `XTEL -> id`, and finite coordinates).
+fn verified_reciprocal_xtel(
     world: &fnv_sim::World<'_>,
     id: FormId,
     here: Place,
     door_pos: [f32; 3],
-    stair_step: f32,
-    body_height: f32,
 ) -> Option<[f32; 3]> {
     if !world.present(id) {
         return None;
@@ -805,16 +840,224 @@ fn reciprocal_door_landing(
     }
     let reverse = other.teleport.filter(|t| t.door == id)?;
     let at = reverse.pos;
-    if !at.iter().all(|v| v.is_finite()) {
-        return None;
+    at.iter().all(|v| v.is_finite()).then_some(at)
+}
+
+/// Returns `true` when `grid` proves `from` and `to` belong to the same enabled
+/// connected `PGRD` component in `from.space`, preventing `snap_query` from
+/// jumping across a sealed barrier onto a far component when the departure or
+/// destination node was isolated by `DisableLinkedPathPoints` [design].
+fn interior_pgrd_connected(
+    grid: Option<&fnv_nav::PathGrids>,
+    from: Place,
+    to: Place,
+) -> bool {
+    let Some(g) = grid else {
+        return false;
+    };
+    let Some(anchor) = g.nearest_point_in_space(to, 512.) else {
+        return false;
+    };
+    crate::navmesh::bridge::door_component_connected(g, from, anchor)
+}
+
+/// Returns `true` when an interior load door's verified reciprocal `XTEL`
+/// landing is either on the player's direct `near_side` or proven reachable
+/// from `here` by the cell's authored enabled `PGRD` graph (handling wraparound
+/// interior staircases without bypassing disconnected rooms or sealed chambers)
+/// [design].
+fn interior_reciprocal_side_ok(
+    grid: Option<&fnv_nav::PathGrids>,
+    here: Place,
+    door_pos: [f32; 3],
+    landing: [f32; 3],
+) -> bool {
+    near_side(here.pos, door_pos, landing)
+        || interior_pgrd_connected(
+            grid,
+            here,
+            Place {
+                space: here.space,
+                pos: landing,
+            },
+        )
+}
+
+/// Returns `true` when a static horizontal ceiling/floor slab directly above
+/// `origin` blocks vertical ascent up to `top_z` [design].
+fn overhead_slab_between(phys: &mut PhysState, origin: [f32; 3], top_z: f32) -> bool {
+    let body = nvf_play::player::safe::params(phys);
+    let start_z = origin[2] + body.skin + 1.0;
+    let reach = top_z - start_z;
+    if reach <= body.skin {
+        return false;
     }
+    let mut ceil_filter = super::player_filter(phys);
+    ceil_filter.no_dynamic = true;
+    phys.ray([origin[0], origin[1], start_z], [0., 0., 1.], reach, ceil_filter)
+        .is_some()
+}
+
+/// Returns the winning plugin's reciprocal `XTEL` standing landing on this
+/// side of a load door when its pivot sits above floor height:
+/// - exterior load doors up to `TALL_EXTERIOR_DOOR_MAX_RISE` (`560u`) and `260u` horizontal;
+/// - interior load doors up to `2 * body_height` and `128u` horizontal, either on the
+///   player's `near_side` of the doorway or proven reachable from `here` via the cell's
+///   authored enabled `PGRD` graph,
+/// without bypassing live collision, subspace, or sightline checks [design].
+fn reciprocal_door_landing(
+    world: &fnv_sim::World<'_>,
+    grid: Option<&fnv_nav::PathGrids>,
+    id: FormId,
+    here: Place,
+    door_pos: [f32; 3],
+    stair_step: f32,
+    body_height: f32,
+) -> Option<[f32; 3]> {
+    let at = verified_reciprocal_xtel(world, id, here, door_pos)?;
     let rise = door_pos[2] - at[2];
     let horiz = (door_pos[0] - at[0]).hypot(door_pos[1] - at[1]);
     let (max_rise, max_horiz, side_ok) = match here.space {
         Space::World(_) => (super::routing::TALL_EXTERIOR_DOOR_MAX_RISE, 260.0, true),
-        Space::Interior(_) => (2.0 * body_height, 128.0, near_side(here.pos, door_pos, at)),
+        Space::Interior(_) => (
+            2.0 * body_height,
+            128.0,
+            interior_reciprocal_side_ok(grid, here, door_pos, at),
+        ),
     };
     (side_ok && rise > stair_step && rise <= max_rise && horiz <= max_horiz).then_some(at)
+}
+
+/// Returns the player's verified floor elevation when a nearby interior
+/// non-door interaction reference sits on a raised surface (table, counter,
+/// beam, pedestal, or hollow well rim) within standing interaction height
+/// (`stair_step < dz <= 96u`) above `here.pos[2]`, backed by either:
+/// 1. Solid support directly beneath `center` within `36u` above the player's
+///    own floor (`support_z > here.pos[2] + stair_step * 0.5`), or
+/// 2. Real physical collision belonging to `target_id` overlapping the local
+///    neighborhood of `center`.
+///
+/// Strictly rejects floating unsupported references, distant references
+/// (`> 512u`), upper-storey references (`dz > 96u`), and targets separated
+/// from `here` by an overhead floor slab [design].
+fn interior_raised_ref_floor(
+    phys: &mut PhysState,
+    here: Place,
+    center: [f32; 3],
+    target_id: FormId,
+    stair_step: f32,
+) -> Option<f32> {
+    if !matches!(here.space, Space::Interior(_)) {
+        return None;
+    }
+    let dz = center[2] - here.pos[2];
+    if !(dz > stair_step && dz <= 96.0)
+        || Vec3::from(here.pos).distance(Vec3::from(center)) > 512.0
+        || !phys.ready_at(here.pos)
+        || !phys.ready_at(center)
+    {
+        return None;
+    }
+    let body = nvf_play::player::safe::params(phys);
+    let player_floor = phys.ground_below(here.pos, 16.0, 24.0)?;
+    if (player_floor.point[2] + body.rest_gap(player_floor.shell) - here.pos[2]).abs()
+        > body.skin + 4.0
+    {
+        return None;
+    }
+    if overhead_slab_between(phys, here.pos, center[2]) {
+        return None;
+    }
+    let supported_above_floor = phys
+        .ground_below(center, 16.0, 36.0)
+        .is_some_and(|hit| hit.point[2] > here.pos[2] + stair_step * 0.5);
+    let has_target_collider = phys.world.ref_collision_box(target_id.0).is_some_and(|(lo, hi)| {
+        lo.iter().all(|v| v.is_finite())
+            && hi.iter().all(|v| v.is_finite())
+            && (lo[0] - 32.0..=hi[0] + 32.0).contains(&center[0])
+            && (lo[1] - 32.0..=hi[1] + 32.0).contains(&center[1])
+            && lo[2] <= center[2] + 32.0
+            && hi[2] >= here.pos[2]
+    });
+    (supported_above_floor || has_target_collider).then_some(here.pos[2])
+}
+
+/// Verifies that a wide-footprint or tall exterior non-door reference (such as
+/// a shrine, altar, or monument) exposes its own physical collision surface
+/// within player activation reach (`<= 128u`) from `feet`, returning the
+/// unobstructed first-hit world point to aim at without ignoring any walls,
+/// closed doors, or actors [design].
+fn wide_exterior_target_surface(
+    phys: &mut PhysState,
+    feet: [f32; 3],
+    center: [f32; 3],
+    id: FormId,
+    body_height: f32,
+) -> Option<[f32; 3]> {
+    const REACH: f32 = 128.0;
+    let dir2 = (Vec3::from(center) - Vec3::from(feet))
+        .truncate()
+        .try_normalize()?;
+    let mut filter = fnv_phys::Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    let eye = [feet[0], feet[1], feet[2] + nvf_play::player::EYE_HEIGHT];
+    let chest = [feet[0], feet[1], feet[2] + 60.0];
+    let low_target = [center[0], center[1], feet[2] + 36.0];
+    let mid_probe = phys.world.ref_collision_middle(id.0).map(|mid| {
+        let clamped = [
+            mid[0],
+            mid[1],
+            mid[2].clamp(feet[2] + 24.0, feet[2] + body_height),
+        ];
+        (
+            eye,
+            (Vec3::from(clamped) - Vec3::from(eye))
+                .normalize_or(dir2.extend(0.))
+                .to_array(),
+        )
+    });
+    let probes = [
+        (eye, [dir2.x, dir2.y, 0.0]),
+        (chest, [dir2.x, dir2.y, 0.0]),
+        (
+            eye,
+            (Vec3::from(center) - Vec3::from(eye))
+                .normalize_or(dir2.extend(0.))
+                .to_array(),
+        ),
+        (
+            chest,
+            (Vec3::from(center) - Vec3::from(chest))
+                .normalize_or(dir2.extend(0.))
+                .to_array(),
+        ),
+        (
+            eye,
+            (Vec3::from(low_target) - Vec3::from(eye))
+                .normalize_or(dir2.extend(0.))
+                .to_array(),
+        ),
+    ];
+    for (origin, dir) in probes.into_iter().chain(mid_probe) {
+        if let Some(hit) = phys.ray(origin, dir, REACH, filter.clone()).filter(|hit| {
+            matches!(hit.owner, fnv_phys::Owner::Ref { form_id, .. } if form_id == id.0)
+                && hit.point.iter().all(|v| v.is_finite())
+                && hit.point[2] - feet[2] <= body_height + 48.0
+        }) {
+            return Some(hit.point);
+        }
+    }
+    None
+}
+
+struct CandidateRing {
+    raw: Vec3,
+    dir: Vec2,
+    support_z: f32,
+    lifts: &'static [f32],
+    terrain: bool,
+    max_dz: f32,
+    wide_exterior: bool,
 }
 
 impl MovementSupervisor {
@@ -884,7 +1127,7 @@ impl MovementSupervisor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn destination_in_world(
+    pub(crate) fn destination_in_world(
         &mut self,
         step: usize,
         leg: usize,
@@ -1034,7 +1277,7 @@ impl MovementSupervisor {
             } else {
                 TERRAIN_RANGE
             };
-            let lifts: &[f32] = if terrain && non_door_ref {
+            let lifts: &'static [f32] = if terrain && non_door_ref {
                 &[0., 32., -32., 96., -96.]
             } else if terrain {
                 &[0., 32., -32., 96., -96., 192., -192.]
@@ -1084,47 +1327,16 @@ impl MovementSupervisor {
                 .then(|| boundary.target.zip(world))
                 .flatten()
                 .and_then(|(id, w)| {
-                    reciprocal_door_landing(w, id, here, center, stair_step, body.height)
+                    reciprocal_door_landing(w, grid, id, here, center, stair_step, body.height)
                 });
-            let ring_support_z = reciprocal_landing.map_or(support_z, |pos| pos[2]);
-            rejected.hints += usize::from(hint.is_some() || reciprocal_landing.is_some());
-            let rings = radii.iter().flat_map(|&radius| {
-                [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.]
-                    .into_iter()
-                    .filter(move |&turn| radius != 0. || turn == 0.)
-                    .map(move |turn| {
-                        let dir =
-                            Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(delta);
-                        (
-                            Vec3::from(center) + (dir * radius).extend(0.),
-                            dir,
-                            ring_support_z,
-                            lifts,
-                            terrain,
-                            max_dz,
-                        )
-                    })
-            });
-            let seed = hint
-                .map(|p| {
-                    let raw = Vec3::from(p.pos);
-                    let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
-                    (raw, dir, p.pos[2], &[0.][..], false, TERRAIN_RANGE)
-                })
-                .or_else(|| {
-                    reciprocal_landing.map(|pos| {
-                        let raw = Vec3::from(pos);
-                        let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
-                        (
-                            raw,
-                            dir,
-                            pos[2],
-                            &[0., 24., -24.][..],
-                            matches!(here.space, Space::World(_)),
-                            TERRAIN_RANGE,
-                        )
-                    })
-                });
+            let raised_interior_floor = (non_door_ref && hint.is_none())
+                .then_some(boundary.target)
+                .flatten()
+                .and_then(|id| interior_raised_ref_floor(phys, here, center, id, stair_step));
+            let ring_support_z = reciprocal_landing
+                .map(|pos| pos[2])
+                .or(raised_interior_floor)
+                .unwrap_or(support_z);
             let is_load_door = boundary.door
                 && world.is_some_and(|w| {
                     boundary
@@ -1142,24 +1354,135 @@ impl MovementSupervisor {
                     .water_surface_for(center)
                     .is_some_and(|level| level - center[2] >= body.swim_depth);
             let enforce_near_side = boundary.trigger || (boundary.door && !exterior_load_door);
-            for (raw, dir, support_z, lifts, terrain, probe_max_dz) in
-                seed.into_iter().chain(rings)
+            let side_anchor = if matches!(here.space, Space::Interior(_))
+                && is_load_door
+                && !boundary.trigger
+                && why != Reason::Aim
             {
-                if enforce_near_side && !near_side(here.pos, center, raw.to_array()) {
+                boundary
+                    .target
+                    .zip(world)
+                    .and_then(|(id, w)| verified_reciprocal_xtel(w, id, here, center))
+                    .filter(|&pos| {
+                        (center[0] - pos[0]).hypot(center[1] - pos[1]) <= 128.0
+                            && (center[2] - pos[2]).abs() <= 2.0 * body.height
+                            && interior_reciprocal_side_ok(grid, here, center, pos)
+                    })
+                    .unwrap_or(here.pos)
+            } else {
+                here.pos
+            };
+            let ring_delta = (Vec3::from(side_anchor) - Vec3::from(center))
+                .truncate()
+                .try_normalize()
+                .unwrap_or(delta);
+            rejected.hints += usize::from(hint.is_some() || reciprocal_landing.is_some());
+            let rings = radii.iter().flat_map(|&radius| {
+                [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.]
+                    .into_iter()
+                    .filter(move |&turn| radius != 0. || turn == 0.)
+                    .map(move |turn| {
+                        let dir =
+                            Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(ring_delta);
+                        CandidateRing {
+                            raw: Vec3::from(center) + (dir * radius).extend(0.),
+                            dir,
+                            support_z: ring_support_z,
+                            lifts,
+                            terrain,
+                            max_dz,
+                            wide_exterior: false,
+                        }
+                    })
+            });
+            let seed = hint
+                .map(|p| {
+                    let raw = Vec3::from(p.pos);
+                    let dir = (raw - Vec3::from(center))
+                        .truncate()
+                        .normalize_or(ring_delta);
+                    CandidateRing {
+                        raw,
+                        dir,
+                        support_z: p.pos[2],
+                        lifts: &[0.][..],
+                        terrain: false,
+                        max_dz: TERRAIN_RANGE,
+                        wide_exterior: false,
+                    }
+                })
+                .or_else(|| {
+                    reciprocal_landing.map(|pos| {
+                        let raw = Vec3::from(pos);
+                        let dir = (raw - Vec3::from(center))
+                            .truncate()
+                            .normalize_or(ring_delta);
+                        CandidateRing {
+                            raw,
+                            dir,
+                            support_z: pos[2],
+                            lifts: &[0., 24., -24.][..],
+                            terrain: matches!(here.space, Space::World(_)),
+                            max_dz: TERRAIN_RANGE,
+                            wide_exterior: false,
+                        }
+                    })
+                });
+            let wide_exterior_collider = (terrain && non_door_ref)
+                .then_some(boundary.target)
+                .flatten()
+                .and_then(|id| phys.world.ref_collision_box(id.0))
+                .is_some_and(|(lo, hi)| {
+                    lo.iter().all(|v| v.is_finite())
+                        && hi.iter().all(|v| v.is_finite())
+                        && ((hi[0] - lo[0]).max(hi[1] - lo[1]) > 96.0
+                            || center[2] - lo[2] > stair_step)
+                });
+            const WIDE_EXTERIOR_RADII: &[f32] = &[96., 128., 164., 200., 240., 288., 340.];
+            const WIDE_EXTERIOR_LIFTS: &[f32] = &[0., -64., -128., -256., -384., -480.];
+            let wide_rings = wide_exterior_collider
+                .then_some(WIDE_EXTERIOR_RADII)
+                .into_iter()
+                .flatten()
+                .flat_map(|&radius| {
+                    [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.]
+                        .into_iter()
+                        .map(move |turn| {
+                            let dir =
+                                Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(delta);
+                            CandidateRing {
+                                raw: Vec3::from(center) + (dir * radius).extend(0.),
+                                dir,
+                                support_z: center[2],
+                                lifts: WIDE_EXTERIOR_LIFTS,
+                                terrain: true,
+                                max_dz: super::routing::TALL_EXTERIOR_DOOR_MAX_RISE,
+                                wide_exterior: true,
+                            }
+                        })
+                });
+            for cand in seed.into_iter().chain(rings).chain(wide_rings) {
+                if enforce_near_side && !near_side(side_anchor, center, cand.raw.to_array()) {
                     rejected.side += 1;
                     rejected.boundary += 1;
                     continue;
                 }
-                for &lift in lifts {
-                    let trial = raw.with_z(support_z + lift).to_array();
+                let overhead = if cand.wide_exterior {
+                    OverheadCheck::TargetCanopy
+                } else {
+                    OverheadCheck::OpenSky
+                };
+                for &lift in cand.lifts {
+                    let trial = cand.raw.with_z(cand.support_z + lift).to_array();
                     let Some(feet) = probe_footing(
                         phys,
                         trial,
-                        support_z,
+                        cand.support_z,
                         boundary.target.map(|id| id.0),
-                        terrain,
-                        probe_max_dz,
+                        cand.terrain,
+                        cand.max_dz,
                         submerged_load_door,
+                        overhead,
                         &mut rejected,
                     ) else {
                         continue;
@@ -1178,6 +1501,15 @@ impl MovementSupervisor {
                             || !g.segment_respects_subspaces_places(landed, at)
                     }) {
                         rejected.boundary += 1;
+                        continue;
+                    }
+                    if matches!(here.space, Space::Interior(_))
+                        && feet[2] > here.pos[2] + stair_step
+                        && !interior_pgrd_connected(grid, here, landed)
+                        && overhead_slab_between(phys, here.pos, feet[2])
+                    {
+                        rejected.overhead += 1;
+                        rejected.layer += 1;
                         continue;
                     }
                     let delta = Vec3::from(feet) - Vec3::from(here.pos);
@@ -1247,6 +1579,7 @@ impl MovementSupervisor {
                         }
                         false
                     };
+                    let dir = cand.dir;
                     let forward_end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
                     let forward_trigger_hit = triggers.volumes().any(|s| {
                         super::swept_trigger_intersects(
@@ -1271,46 +1604,76 @@ impl MovementSupervisor {
                         rejected.route += 1;
                         continue;
                     }
-                    let direct_clear =
-                        crate::steering::interaction_clear(phys, feet, center, boundary.target);
-                    let tall_door_clear = exterior_load_door
-                        && center[2] - feet[2] > stair_step
-                        && boundary.target.is_some_and(|id| {
-                            super::routing::tall_door_first_hit(phys, feet, center, id)
-                        });
-                    if !coordinate
-                        && !is_tail
-                        && !boundary.trigger
-                        && !direct_clear
-                        && !tall_door_clear
-                        && !(why == Reason::Aim
+                    let face = if cand.wide_exterior {
+                        let Some(hit_point) = boundary.target.and_then(|id| {
+                            wide_exterior_target_surface(phys, feet, center, id, body.height)
+                        }) else {
+                            rejected.sight += 1;
+                            continue;
+                        };
+                        let slab_top = hit_point[2].max(feet[2] + body.height);
+                        let slab_reach = (slab_top - (feet[2] + body.radius)).max(0.0);
+                        if slab_reach > body.skin {
+                            let mut ceil_filter = super::player_filter(phys);
+                            ceil_filter.no_dynamic = true;
+                            if phys
+                                .ray(
+                                    [feet[0], feet[1], feet[2] + body.radius],
+                                    [0., 0., 1.],
+                                    slab_reach,
+                                    ceil_filter,
+                                )
+                                .is_some()
+                            {
+                                rejected.overhead += 1;
+                                rejected.height += 1;
+                                continue;
+                            }
+                        }
+                        hit_point
+                    } else {
+                        let direct_clear =
+                            crate::steering::interaction_clear(phys, feet, center, boundary.target);
+                        let tall_door_clear = exterior_load_door
+                            && center[2] - feet[2] > stair_step
                             && boundary.target.is_some_and(|id| {
+                                super::routing::tall_door_first_hit(phys, feet, center, id)
+                            });
+                        if !coordinate
+                            && !is_tail
+                            && !boundary.trigger
+                            && !direct_clear
+                            && !tall_door_clear
+                            && !boundary.target.is_some_and(|id| {
                                 let eye = (Vec3::from(feet)
                                     + Vec3::Z * nvf_play::player::EYE_HEIGHT)
                                     .to_array();
                                 // Keep intervening actors and solids in the query. Only a real
                                 // first hit can nominate this stance for the ordinary picker.
                                 if boundary.door {
-                                    super::has_surface(phys, id, eye, None)
+                                    why == Reason::Aim && super::has_surface(phys, id, eye, None)
                                 } else {
+                                    let mut filter = fnv_phys::Filter::default();
+                                    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
                                     crate::navmesh::visible_interaction_surface(
                                         phys,
                                         id,
                                         eye,
                                         center,
                                         180.,
-                                        fnv_phys::Filter::default(),
+                                        filter,
                                     )
                                 }
-                            }))
-                    {
-                        rejected.sight += 1;
-                        continue;
-                    }
-                    let face = if tall_door_clear && !direct_clear && center[2] - feet[2] > 144. {
-                        [center[0], center[1], feet[2] + 60.]
-                    } else {
-                        center
+                            })
+                        {
+                            rejected.sight += 1;
+                            continue;
+                        }
+                        if tall_door_clear && !direct_clear && center[2] - feet[2] > 144. {
+                            [center[0], center[1], feet[2] + 60.]
+                        } else {
+                            center
+                        }
                     };
                     state.loading = None;
                     return Decision::Place(Proposal {

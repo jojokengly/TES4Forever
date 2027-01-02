@@ -189,6 +189,19 @@ pub(super) fn retry_pick(p: &mut Pilot, h: &mut Hands, a: &mut Aim, miss: &AimMi
         return false;
     }
     let here = h.here();
+    let world = h.world;
+    let target_space = h
+        .game(|g| {
+            where_is(g, a.target)
+                .and_then(|(cell, _)| crate::nav::space_of_cell(world, cell?.0))
+        })
+        .flatten();
+    if !nvf_oblivion::pilot::assisted_interact::retry_pick_allowed_in_space(
+        here.space,
+        target_space,
+    ) {
+        return false;
+    }
     let objective = Objective {
         here,
         goal: here,
@@ -367,4 +380,238 @@ pub(super) fn actor_blocked_aim_retry(
     a.retry = Some((at, p.now + 2.0));
     a.window.reset();
     Some(true)
+}
+
+/// Strictly assisted Oblivion cross-space actor reapproach check from `Phase::Aim`.
+pub(super) fn allow_cross_space_aim_reapproach(
+    p: &mut Pilot,
+    here_space: Space,
+    live_space: Space,
+) -> bool {
+    let assisted = nvf_assets::data::oblivion_game()
+        && p.supervisor.rev2_enabled()
+        && p.supervisor.is_active();
+    p.assisted_interact
+        .allow_cross_space_aim_reapproach(assisted, here_space, live_space)
+}
+
+/// Strictly assisted Oblivion hook: opens or lockpicks a freshly confirmed,
+/// reachable, closed non-load door occluding a live interaction target.
+pub(super) fn try_open_occluding_door(
+    p: &mut Pilot,
+    h: &mut Hands,
+    target: FormId,
+    miss: &AimMiss,
+) -> bool {
+    use nvf_oblivion::pilot::assisted_interact::{
+        plan_occluding_non_load_door, OccluderAttemptOutcome, OccluderDoorPlan,
+    };
+    let assisted = nvf_assets::data::oblivion_game()
+        && p.supervisor.rev2_enabled()
+        && p.supervisor.is_active();
+    let Some(action) = p.actions.get(p.i) else {
+        return false;
+    };
+    let Some((plan, was_locked)) = h
+        .game(|g| {
+            let plan = plan_occluding_non_load_door(
+                &p.assisted_interact,
+                assisted,
+                action,
+                target,
+                miss,
+                g,
+            )?;
+            let was_locked = g.world.lock_of(plan.door()).is_some_and(|l| l.locked);
+            Some((plan, was_locked))
+        })
+        .flatten()
+    else {
+        return false;
+    };
+    let occluder = plan.door();
+    if PickView::check(
+        p.aim_view,
+        h.phys,
+        h.target.0.as_ref(),
+        occluder.0,
+        h.player.eye(),
+        h.player.look_dir(),
+        h.control.crosshair.as_ref(),
+        |id| nvf_play::activate::is_interactive_ref(h.sim, h.world.index, id),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    let done = h.activate(occluder);
+    let (is_locked_now, is_open_now) = h
+        .game(|g| {
+            let locked = g.world.lock_of(occluder).is_some_and(|l| l.locked);
+            let open = g.world.peek(occluder).is_some_and(|s| s.open);
+            (locked, open)
+        })
+        .unwrap_or((was_locked, false));
+    match p.assisted_interact.record_occluder_door_attempt(
+        plan,
+        was_locked,
+        is_locked_now,
+        is_open_now,
+        done.as_ref(),
+        p.now,
+    ) {
+        OccluderAttemptOutcome::WaitOpen => {
+            info!(
+                "pilot: step {}: opened occluder {:08X} for {:08X}",
+                p.i, occluder.0, target.0
+            );
+            true
+        }
+        OccluderAttemptOutcome::RetryOpenAfterUnlock => {
+            info!(
+                "pilot: step {}: unlocked occluder {:08X}; retrying open for {:08X}",
+                p.i, occluder.0, target.0
+            );
+            true
+        }
+        OccluderAttemptOutcome::PickLockStarted => {
+            let started = matches!(plan, OccluderDoorPlan::PickAndOpen(_))
+                && matches!(
+                    done.as_ref(),
+                    Some(Ok(by))
+                        if h.game(|g| p.menu_progress.begin_occluder_lockpick(g, occluder, by))
+                            == Some(true)
+                );
+            if started {
+                info!(
+                    "pilot: step {}: picking locked occluder {:08X} for {:08X}",
+                    p.i, occluder.0, target.0
+                );
+                true
+            } else {
+                p.assisted_interact
+                    .finish_occluder_lockpick(occluder, false, p.now);
+                false
+            }
+        }
+        OccluderAttemptOutcome::Failed => {
+            warn!(
+                "pilot: step {}: occluder {:08X} did not open ({})",
+                p.i,
+                occluder.0,
+                outcome(done.as_ref())
+            );
+            false
+        }
+    }
+}
+
+/// Whether TES4 lockpick occluder / close-menus progress keeps `PlayState::Menu`
+/// owned by the pilot's scripted menu driver.
+pub(super) fn tes4_lockpick_menu_owned(
+    p: &Pilot,
+    oblivion: bool,
+    picking: Option<&nvf_play::lockpick::LockpickScreen>,
+) -> bool {
+    oblivion
+        && (p.menu_progress.owns_occluder_lockpick().is_some()
+            || p.menu_progress.owns_lockpick_close()
+            || p.actions
+                .get(p.i)
+                .is_some_and(|a| nvf_oblivion::pilot::MenuProgress::close_lockpick_input(a, picking)))
+}
+
+/// Strictly TES4-gated live menu / occluder lockpick / `CloseMenus` lockpick /
+/// `UseItem` drink driver invoked from `drive()`. Returns `true` when this
+/// frame's step was handled by the menu driver.
+pub(super) fn dispatch_tes4_menu_step(
+    p: &mut Pilot,
+    commands: &mut Commands,
+    state: PlayState,
+    oblivion: bool,
+    overlay: Option<&nvf_oblivion::oblivion_menu::live_submenus::OblivionSubmenuOverlay>,
+    picking: Option<&nvf_play::lockpick::LockpickScreen>,
+) -> bool {
+    let occluder_lock = oblivion
+        .then(|| p.menu_progress.owns_occluder_lockpick())
+        .flatten();
+    let active = (oblivion && p.supervisor.is_active() && p.menu_progress.owns_transit_activation())
+        || occluder_lock.is_some()
+        || nvf_oblivion::pilot::menu_input_for_policy(
+            &p.actions[p.i],
+            oblivion,
+            p.supervisor.is_active(),
+        )
+        || (state == PlayState::Dialogue
+            && oblivion
+            && nvf_oblivion::pilot::close_barter_input(&p.actions[p.i], overlay))
+        || (oblivion
+            && (p.menu_progress.owns_lockpick_close()
+                || (state == PlayState::Menu
+                    && nvf_oblivion::pilot::MenuProgress::close_lockpick_input(
+                        &p.actions[p.i],
+                        picking,
+                    ))));
+    if !active {
+        return false;
+    }
+    if !oblivion || p.now - p.step_from > STEP_SECS {
+        if let nvf_oblivion::pilot::MenuProgress::BuyingSpell { actor, .. } = p.menu_progress {
+            commands.queue(move |world: &mut World| {
+                nvf_oblivion::pilot::MenuProgress::close_spell_service(world, actor);
+            });
+        }
+        if let Some(door) = occluder_lock {
+            p.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+            p.assisted_interact
+                .finish_occluder_lockpick(door, false, p.now);
+        } else if matches!(p.actions[p.i], Action::Consume { .. }) || p.menu_progress.is_drinking() {
+            p.finish_drink(Err("drink input timed out".into()));
+        } else {
+            p.next(Some("live Oblivion menu unavailable or timed out".into()));
+        }
+        return true;
+    }
+    let stamp = (p.chains_done, p.i);
+    commands.queue(move |world: &mut World| {
+        world.resource_scope(|world, mut pilot: Mut<Pilot>| {
+            let p = &mut *pilot;
+            if !p.accepts(stamp) {
+                return;
+            }
+            let occluder_door = p.menu_progress.owns_occluder_lockpick();
+            if let Some(result) =
+                nvf_oblivion::pilot::drive_menu(world, &p.actions[p.i], &mut p.menu_progress)
+            {
+                if let Some(door) = occluder_door {
+                    p.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+                    p.assisted_interact
+                        .finish_occluder_lockpick(door, result.is_ok(), p.now);
+                    if let Err(e) = result {
+                        warn!(
+                            "pilot: step {}: occluder {:08X} lockpick failed: {e}",
+                            p.i, door.0
+                        );
+                    } else {
+                        info!(
+                            "pilot: step {}: picked occluder {:08X}; waiting to open",
+                            p.i, door.0
+                        );
+                    }
+                } else if matches!(p.actions[p.i], Action::Consume { .. })
+                    || p.menu_progress.is_drinking()
+                {
+                    let outcome = result.and_then(|_| {
+                        p.menu_progress
+                            .drink_result()
+                            .unwrap_or_else(|| Err("missing drink receipt".into()))
+                    });
+                    p.finish_drink(outcome);
+                } else {
+                    p.next(result.err());
+                }
+            }
+        });
+    });
+    true
 }

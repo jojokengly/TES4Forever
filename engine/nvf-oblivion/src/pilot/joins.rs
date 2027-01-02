@@ -113,10 +113,11 @@ impl Joins {
         else {
             return Ok(None);
         };
+        let join_params = super::exterior::exterior_policy_params(params);
         let key = Key {
             goal,
             collision: phys.collision_rev(),
-            access: regional::Policy::new(grid, nav, params, phys.travel_serial, &[], body),
+            access: regional::Policy::new(grid, nav, &join_params, phys.travel_serial, &[], body),
         };
         if self.key.as_deref() != Some(&key) {
             *self = Self {

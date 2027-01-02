@@ -8335,9 +8335,9 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
                     }
                     match aim(p, a, h, &mut miss) {
                         None if matches!(miss, AimMiss::DifferentRef { .. })
-                            && try_open_occluding_door(p, h, a.target, &miss) => Ok(None),
+                            && oblivion_hooks::try_open_occluding_door(p, h, a.target, &miss) => Ok(None),
                         None => Ok(None),
-                        Some(false) if try_open_occluding_door(p, h, a.target, &miss) => Ok(None),
+                        Some(false) if oblivion_hooks::try_open_occluding_door(p, h, a.target, &miss) => Ok(None),
                         Some(false) if oblivion_hooks::retry_pick(p, h, a, &miss) => Ok(None),
                         // No activation or diagnostic bypass on a seated miss. Re-read
                         // the live position and walk once, including ordinary stand-up.
@@ -8355,7 +8355,8 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
                         Some(ok) => {
                             let target = a.target;
                             if let Some((_, now)) = a.initial_actor.zip(live).filter(|&(initial, now)| {
-                                !ok && p.reapproach.retry(h.here(), initial, now, NEAR_TARGET)
+                                !ok && (p.reapproach.retry(h.here(), initial, now, NEAR_TARGET)
+                                    || oblivion_hooks::allow_cross_space_aim_reapproach(p, h.here().space, now.space))
                             }) {
                                 p.across = None;
                                 p.near_since = None;
@@ -8376,42 +8377,6 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
     };
     p.phase = phase;
     out
-}
-
-/// Strictly assisted Oblivion hook: opens a freshly confirmed, reachable, closed
-/// unlocked non-load door occluding a live item.
-fn try_open_occluding_door(p: &mut Pilot, h: &mut Hands, target: FormId, miss: &AimMiss) -> bool {
-    let assisted = nvf_assets::data::oblivion_game()
-        && p.supervisor.rev2_enabled()
-        && p.supervisor.is_active();
-    let Some(action) = p.actions.get(p.i) else { return false };
-    let Some(occluder) = h.game(|g| {
-        nvf_oblivion::pilot::assisted_interact::occluding_non_load_door_to_open(
-            &p.assisted_interact, assisted, action, target, miss, g,
-        )
-    }).flatten() else {
-        return false;
-    };
-    if PickView::check(
-        p.aim_view,
-        h.phys,
-        h.target.0.as_ref(),
-        occluder.0,
-        h.player.eye(),
-        h.player.look_dir(),
-        h.control.crosshair.as_ref(),
-        |id| nvf_play::activate::is_interactive_ref(h.sim, h.world.index, id),
-    ).is_err() {
-        return false;
-    }
-    let done = h.activate(occluder);
-    if p.assisted_interact.record_occluder_activation(occluder, done.as_ref(), p.now) {
-        info!("pilot: step {}: opened occluder {:08X} for {:08X}", p.i, occluder.0, target.0);
-        true
-    } else {
-        warn!("pilot: step {}: occluder {:08X} did not open ({})", p.i, occluder.0, outcome(done.as_ref()));
-        false
-    }
 }
 
 /// Resolves a completed [`Phase::Aim`] outcome. Always records `could_not_target` on
@@ -9439,6 +9404,17 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                 if p.part == 0 {
                     p.talk_serial = rt.game.dialogue_serial;
                     p.part = 1;
+                }
+                if h.game(|g| {
+                    nvf_oblivion::pilot::ModalBoxState::tes4_end_talk_notice_dismissible(
+                        p.supervisor.is_active(),
+                        g,
+                        false,
+                    )
+                }) == Some(true)
+                {
+                    return (p.now - p.step_from > 60.0)
+                        .then(|| Some("the conversation could not be left in 60 s".to_string()));
                 }
                 if p.supervisor.rev2_enabled() && p.supervisor.is_active() {
                     use nvf_oblivion::pilot::assisted_interact::ForcedEndTalkAction;
@@ -12750,14 +12726,16 @@ fn drive(
         .rt
         .as_ref()
         .map_or_else(nvf_assets::data::oblivion_game, |rt| rt.game.is_oblivion());
-    let scripts_menu = *state.get() == PlayState::Menu && !paused.0 && (arrest_read || p.actions.get(p.i).is_some_and(|a| nvf_oblivion::pilot::menu_input_for_policy(a, oblivion, p.supervisor.is_active()))
+    let scripts_menu = *state.get() == PlayState::Menu && !paused.0 && (arrest_read
+        || oblivion_hooks::tes4_lockpick_menu_owned(p, oblivion, picking.as_deref())
+        || p.actions.get(p.i).is_some_and(|a| nvf_oblivion::pilot::menu_input_for_policy(a, oblivion, p.supervisor.is_active()))
         || wait_menu.is_open() || script.rt.as_ref().is_some_and(|rt| rt.game.menu.is_some()));
     // Read a committed receipt before any effect-driven menu can hold
     // the next step. Never auto-answer a modal to admit a new drink.
     if !p.done
         && p.given_applied
         && oblivion
-        && matches!(p.actions.get(p.i), Some(Action::Consume { .. }))
+        && (matches!(p.actions.get(p.i), Some(Action::Consume { .. })) || p.menu_progress.is_drinking())
     {
         if let Some(outcome) = p.menu_progress.drink_result() {
             p.finish_drink(outcome);
@@ -12778,23 +12756,38 @@ fn drive(
                 p.next(None);
                 return;
             }
-            if nvf_play::dialogue::held(g) || overlay.as_deref().is_some_and(|ui| ui.active.is_some()) {
+            let overlay_active = overlay.as_deref().is_some_and(|ui| ui.active.is_some());
+            if (nvf_play::dialogue::held(g)
+                && !nvf_oblivion::pilot::ModalBoxState::tes4_end_talk_notice_dismissible(
+                    p.supervisor.is_active(),
+                    g,
+                    overlay_active,
+                ))
+                || overlay_active
+            {
                 p.next(Some("end_talk blocked by a menu, handle it explicitly first".into()));
                 return;
             }
         }
     }
-    // An explicit equip or TES4 live inventory book read must not auto-answer a menu to make itself legal.
+    // An explicit equip or TES4 live inventory use must not auto-answer a menu to make itself legal.
     if !p.done
         && p.given_applied
+        && !p.menu_progress.is_drinking()
         && p.actions.get(p.i).is_some_and(|a| {
             matches!(a, Action::EquipItem { .. })
-                || (oblivion && nvf_oblivion::pilot::is_tes4_book_read(a))
+                || (oblivion
+                    && nvf_oblivion::pilot::MenuProgress::is_tes4_live_use_item(
+                        a,
+                        p.supervisor.is_active(),
+                    ))
         })
         && (*state.get() == PlayState::Menu || *state.get() == PlayState::Dialogue || paused.0)
     {
         let op = if oblivion && p.actions.get(p.i).is_some_and(nvf_oblivion::pilot::is_tes4_book_read) {
             "use_item (read)"
+        } else if oblivion && matches!(p.actions.get(p.i), Some(Action::UseItem { .. })) {
+            "use_item"
         } else {
             "equip_item"
         };
@@ -13666,42 +13659,14 @@ fn drive(
                 }
             }
         }
-        if (oblivion && p.supervisor.is_active() && p.menu_progress.owns_transit_activation())
-            || nvf_oblivion::pilot::menu_input_for_policy(&p.actions[p.i], oblivion, p.supervisor.is_active())
-            || (*state.get() == PlayState::Dialogue && oblivion
-                && nvf_oblivion::pilot::close_barter_input(&p.actions[p.i], overlay.as_deref()))
-        {
-            if !oblivion || p.now - p.step_from > STEP_SECS {
-                if let nvf_oblivion::pilot::MenuProgress::BuyingSpell { actor, .. } = p.menu_progress {
-                    commands.queue(move |world: &mut World| {
-                        nvf_oblivion::pilot::MenuProgress::close_spell_service(world, actor);
-                    });
-                }
-                if matches!(p.actions[p.i], Action::Consume { .. }) {
-                    p.finish_drink(Err("drink input timed out".into()));
-                } else {
-                    p.next(Some("live Oblivion menu unavailable or timed out".into()));
-                }
-                return;
-            }
-            // Run after this system releases its mutable game resources so the
-            // real pointer observer can validate and commit the selected row.
-            let stamp = (p.chains_done, p.i);
-            commands.queue(move |world: &mut World| {
-                world.resource_scope(|world, mut pilot: Mut<Pilot>| {
-                    let p = &mut *pilot;
-                    if !p.accepts(stamp) { return; }
-                    if let Some(result) = nvf_oblivion::pilot::drive_menu(world, &p.actions[p.i], &mut p.menu_progress) {
-                        if matches!(p.actions[p.i],Action::Consume{..}) {
-                            let outcome = result.and_then(|_| p.menu_progress.drink_result()
-                                .unwrap_or_else(|| Err("missing drink receipt".into())));
-                            p.finish_drink(outcome);
-                        }else{
-                            p.next(result.err());
-                        }
-                    }
-                });
-            });
+        if oblivion_hooks::dispatch_tes4_menu_step(
+            p,
+            &mut commands,
+            *state.get(),
+            oblivion,
+            overlay.as_deref(),
+            picking.as_deref(),
+        ) {
             return;
         }
         if matches!(p.actions[p.i], Action::Attack { .. }) {

@@ -286,9 +286,58 @@ pub fn choose_inside_with_body(
     mut accept: impl FnMut(u32) -> bool,
 ) -> Option<Pick> {
     let all: Vec<BoxSpan> = boxes.into_iter().collect();
-    choose_inside_with_body_dyn(hit, raw, all, reach, &yields, &mut body_distance, &mut accept)
+    choose_inside_with_body_dyn(
+        hit,
+        raw,
+        all,
+        reach,
+        &yields,
+        &mut body_distance,
+        false,
+        &|_| false,
+        &mut accept,
+    )
 }
 
+/// [`choose_inside_with_body`] with `has_body` identifying references backed by a live
+/// collision body in the physics world [design, T20B].
+///
+/// When `hit` is an activatable `Source::Collision` hit within `reach`, a render box of
+/// another reference that has its own collision body (`id != hit_id && has_body(id)`)
+/// does not override that real collision hit via `Source::Bounds`: the physics ray
+/// passed through empty air inside the neighbor's bounding box and struck `hit_id`'s
+/// actual collider (for example, a small item resting beside folded apparel in an open
+/// display case, or an item sitting inside the hollow top of a basket). Collisionless
+/// references (`!has_body(id)`, such as notes, keys, or coins without a rigid body)
+/// keep full `Source::Bounds` priority ahead of farther collision hits, and body-backed
+/// boxes remain selectable whenever `hit` is `None` or non-activatable (such as a floor,
+/// wall, or shelf surface).
+#[allow(clippy::too_many_arguments)]
+pub fn choose_inside_with_body_and_collision(
+    hit: Option<RayHit>,
+    raw: Option<RayHit>,
+    boxes: impl IntoIterator<Item = BoxSpan>,
+    reach: f32,
+    yields: impl Fn(u32, u32) -> bool,
+    mut body_distance: impl FnMut(u32) -> Option<f32>,
+    has_body: impl Fn(u32) -> bool,
+    mut accept: impl FnMut(u32) -> bool,
+) -> Option<Pick> {
+    let all: Vec<BoxSpan> = boxes.into_iter().collect();
+    choose_inside_with_body_dyn(
+        hit,
+        raw,
+        all,
+        reach,
+        &yields,
+        &mut body_distance,
+        true,
+        &has_body,
+        &mut accept,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn choose_inside_with_body_dyn(
     hit: Option<RayHit>,
@@ -297,9 +346,22 @@ fn choose_inside_with_body_dyn(
     reach: f32,
     yields: &dyn Fn(u32, u32) -> bool,
     body_distance: &mut dyn FnMut(u32) -> Option<f32>,
+    prefer_collision: bool,
+    has_body: &dyn Fn(u32) -> bool,
     mut accept: &mut dyn FnMut(u32) -> bool,
 ) -> Option<Pick> {
-    let mut picked = choose_precise_or_rough(hit, all.iter().map(|b| (b.0, b.1, b.3)), reach, body_distance, &mut accept)?;
+    let collision_target = hit
+        .and_then(|h| Some((h.form_id?, h.distance)))
+        .filter(|&(id, d)| d <= reach && accept(id))
+        .map(|(id, _)| id);
+    let initial_bounds = all.iter().filter_map(|&(id, entry, _, rough)| {
+        if collision_target.is_some_and(|hit_id| (prefer_collision && id == hit_id) || (id != hit_id && has_body(id))) {
+            None
+        } else {
+            Some((id, entry, rough))
+        }
+    });
+    let mut picked = choose_precise_or_rough(hit, initial_bounds, reach, body_distance, &mut accept)?;
     let limit = raw.map_or(reach, |h| (h.distance + SURFACE_SLACK).min(reach));
     // Each step goes to a reference inside the last one; a reference is taken once.
     let mut seen = vec![picked.form_id];
@@ -317,8 +379,16 @@ fn choose_inside_with_body_dyn(
                 inner = Some(Pick { form_id: id, distance: d, source: Source::Collision });
             }
         }
+        // Preserve the eligible inner collision target across the whole nesting level so
+        // an intervening collisionless `Source::Bounds` candidate cannot erase collision
+        // priority or allow the collision target's own nearer render bounds (or a missed
+        // body-backed neighbor's bounds) to depend on box iteration order.
+        let inner_collision = inner.map(|i| i.form_id);
         for &(id, entry, exit, rough) in &all {
             if rough || seen.contains(&id) || entry < from || exit > to || !(0.0..=limit).contains(&entry) || !yields(outer, id) {
+                continue;
+            }
+            if inner_collision.is_some_and(|cid| (prefer_collision && id == cid) || (id != cid && has_body(id))) {
                 continue;
             }
             // Nearer wins; the collision hit's own box does not take its place.
@@ -1122,5 +1192,248 @@ mod tests {
         assert!(!in_place(&inside, Some(0x12), world_of), "another interior staged behind a door");
         assert!(!in_place(&inside, Some(0xE1), world_of), "the exterior staged behind the door out");
         assert!(in_place(&outside, None, world_of) && in_place(&inside, None, world_of), "a reference with no cell");
+    }
+
+    /// T20B: when the physics ray misses a body-backed neighbor's actual collider and
+    /// strikes an adjacent or enclosed target's real collision, the neighbor's oversized
+    /// render box must not steal the crosshair; collisionless items, closed doors, direct
+    /// neighbor hits, non-activatable surfaces, and legacy FNV (`has_body = false`) keep
+    /// their exact contracts.
+    #[test]
+    fn t20_body_backed_bounds_do_not_override_real_collision_hit() {
+        for base in [0x000A_0100u32, 0x000B_4200u32] {
+            let neighbor = base + 1;
+            let small_item = base + 2;
+            let basket = base + 3;
+            let inner_item = base + 4;
+            let closed_door = base + 5;
+            let collisionless_note = base + 6;
+            let shelf_static = base + 7;
+            let open_case = base + 8;
+
+            let has_body = |id: u32| {
+                matches!(id, x if x == neighbor || x == small_item || x == basket || x == inner_item || x == closed_door)
+            };
+
+            // 1. Closely-packed display-case items: ray passes through empty air inside
+            // `neighbor`'s render box (71..108) and strikes `small_item`'s collider at 86.
+            let boxes = [(neighbor, 71.0, 108.0, false), (small_item, 84.0, 92.0, false)];
+            let hit_small = Some(RayHit { form_id: Some(small_item), distance: 86.0 });
+            let p = choose_inside_with_body_and_collision(
+                hit_small, hit_small, boxes, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (small_item, Source::Collision));
+
+            // Sibling FNV control (`choose_inside_with_body`, `has_body = false`): unchanged.
+            let fnv_p = choose_inside_with_body(
+                hit_small, hit_small, boxes, REACH, |_, _| false, |_| None, ANY,
+            )
+            .unwrap();
+            assert_eq!((fnv_p.form_id, fnv_p.source), (neighbor, Source::Bounds));
+
+            // Aiming at `neighbor`'s actual collider still picks `neighbor`.
+            let hit_neighbor = Some(RayHit { form_id: Some(neighbor), distance: 78.0 });
+            let p = choose_inside_with_body_and_collision(
+                hit_neighbor, hit_neighbor, boxes, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (neighbor, Source::Collision));
+
+            // 2. Hollow basket enclosing an item (`yields == false` for Item -> Item):
+            // collision hit on `inner_item` wins over `basket`'s render box.
+            let basket_boxes = [(basket, 108.0, 145.0, false), (inner_item, 118.0, 130.0, false)];
+            let hit_inner = Some(RayHit { form_id: Some(inner_item), distance: 120.0 });
+            let p = choose_inside_with_body_and_collision(
+                hit_inner, hit_inner, basket_boxes, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (inner_item, Source::Collision));
+
+            // 3. Negative control: closed door in front still hides items behind it.
+            let hit_door = Some(RayHit { form_id: Some(closed_door), distance: 70.0 });
+            let behind_door = [(closed_door, 68.0, 74.0, false), (small_item, 90.0, 96.0, false)];
+            let p = choose_inside_with_body_and_collision(
+                hit_door, hit_door, behind_door, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (closed_door, Source::Collision));
+
+            // 4. Negative control: collisionless note (`!has_body`) resting in front of a
+            // body-backed collider STILL wins by `Source::Bounds` (#3333 / #3937).
+            let note_boxes = [(collisionless_note, 72.0, 74.0, false), (small_item, 84.0, 92.0, false)];
+            let p = choose_inside_with_body_and_collision(
+                hit_small, hit_small, note_boxes, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (collisionless_note, Source::Bounds));
+
+            // 5. Fallback when `hit` is `None` or a non-activatable shelf: body-backed box
+            // still picks normally by `Source::Bounds`.
+            let hit_shelf = Some(RayHit { form_id: Some(shelf_static), distance: 110.0 });
+            let p = choose_inside_with_body_and_collision(
+                hit_shelf, hit_shelf, boxes, REACH, |_, _| false, |_| None, has_body, |id| id != shelf_static,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (neighbor, Source::Bounds));
+            let p = choose_inside_with_body_and_collision(
+                None, None, boxes, REACH, |_, _| false, |_| None, has_body, ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (neighbor, Source::Bounds));
+
+            // 6. Open collisionless outer container enclosing both `neighbor` (body-backed,
+            // missed collider) and `small_item` (collision hit): inner containment loop
+            // still chooses `small_item` over `neighbor`'s render box, while a collisionless
+            // note nearer inside the container still wins by `Source::Bounds`.
+            let nested = [
+                (open_case, 50.0, 140.0, false),
+                (neighbor, 71.0, 108.0, false),
+                (small_item, 84.0, 92.0, false),
+            ];
+            let p = choose_inside_with_body_and_collision(
+                hit_small,
+                hit_small,
+                nested,
+                REACH,
+                |outer, _| outer == open_case,
+                |_| None,
+                has_body,
+                ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (small_item, Source::Collision));
+
+            let nested_with_note = [
+                (open_case, 50.0, 140.0, false),
+                (collisionless_note, 65.0, 68.0, false),
+                (neighbor, 71.0, 108.0, false),
+                (small_item, 84.0, 92.0, false),
+            ];
+            let p = choose_inside_with_body_and_collision(
+                hit_small,
+                hit_small,
+                nested_with_note,
+                REACH,
+                |outer, _| outer == open_case,
+                |_| None,
+                has_body,
+                ANY,
+            )
+            .unwrap();
+            assert_eq!((p.form_id, p.source), (collisionless_note, Source::Bounds));
+
+            // 7. Iteration-order invariance inside a yielding container: collision hit at
+            // 86u, collisionless note at 75u, and missed body-backed neighbor at 71u. Both
+            // permutations `[note, neighbor]` and `[neighbor, note]` must select the note
+            // under `choose_inside_with_body_and_collision`, while the legacy path keeps
+            // selecting the nearest box (`neighbor`).
+            let perm_note_first = [
+                (open_case, 50.0, 140.0, false),
+                (collisionless_note, 75.0, 78.0, false),
+                (neighbor, 71.0, 108.0, false),
+                (small_item, 84.0, 92.0, false),
+            ];
+            let perm_neighbor_first = [
+                (open_case, 50.0, 140.0, false),
+                (neighbor, 71.0, 108.0, false),
+                (collisionless_note, 75.0, 78.0, false),
+                (small_item, 84.0, 92.0, false),
+            ];
+            for perm in [perm_note_first, perm_neighbor_first] {
+                let p = choose_inside_with_body_and_collision(
+                    hit_small,
+                    hit_small,
+                    perm,
+                    REACH,
+                    |outer, _| outer == open_case,
+                    |_| None,
+                    has_body,
+                    ANY,
+                )
+                .unwrap();
+                assert_eq!((p.form_id, p.source), (collisionless_note, Source::Bounds));
+
+                let legacy = choose_inside_with_body(
+                    hit_small,
+                    hit_small,
+                    perm,
+                    REACH,
+                    |outer, _| outer == open_case,
+                    |_| None,
+                    ANY,
+                )
+                .unwrap();
+                assert_eq!((legacy.form_id, legacy.source), (neighbor, Source::Bounds));
+            }
+
+            // 8. Collision target's OWN render bounds entering nearer (70u) than an
+            // intervening collisionless note (75u) while the real collision hit is at 86u:
+            // BOTH permutations (`[small_item, note]` and `[note, small_item]`) must select
+            // the intervening collisionless note inside a yielding container AND at top level.
+            let own_bounds_nested_target_first = [
+                (open_case, 50.0, 140.0, false),
+                (small_item, 70.0, 92.0, false),
+                (collisionless_note, 75.0, 78.0, false),
+                (neighbor, 71.0, 108.0, false),
+            ];
+            let own_bounds_nested_note_first = [
+                (open_case, 50.0, 140.0, false),
+                (collisionless_note, 75.0, 78.0, false),
+                (small_item, 70.0, 92.0, false),
+                (neighbor, 71.0, 108.0, false),
+            ];
+            for perm in [own_bounds_nested_target_first, own_bounds_nested_note_first] {
+                let p = choose_inside_with_body_and_collision(
+                    hit_small,
+                    hit_small,
+                    perm,
+                    REACH,
+                    |outer, _| outer == open_case,
+                    |_| None,
+                    has_body,
+                    ANY,
+                )
+                .unwrap();
+                assert_eq!((p.form_id, p.source), (collisionless_note, Source::Bounds));
+            }
+
+            let own_bounds_top_target_first = [
+                (small_item, 70.0, 92.0, false),
+                (collisionless_note, 75.0, 78.0, false),
+            ];
+            let own_bounds_top_note_first = [
+                (collisionless_note, 75.0, 78.0, false),
+                (small_item, 70.0, 92.0, false),
+            ];
+            for perm in [own_bounds_top_target_first, own_bounds_top_note_first] {
+                let p = choose_inside_with_body_and_collision(
+                    hit_small,
+                    hit_small,
+                    perm,
+                    REACH,
+                    |_, _| false,
+                    |_| None,
+                    has_body,
+                    ANY,
+                )
+                .unwrap();
+                assert_eq!((p.form_id, p.source), (collisionless_note, Source::Bounds));
+
+                // Sibling non-TES4 path (`activate.rs` calls `choose_inside_with_body`
+                // directly when `!oblivion`): preserves legacy FNV/FO3 own-bounds selection.
+                let fnv_p = choose_inside_with_body(
+                    hit_small,
+                    hit_small,
+                    perm,
+                    REACH,
+                    |_, _| false,
+                    |_| None,
+                    ANY,
+                )
+                .unwrap();
+                assert_eq!(fnv_p.form_id, small_item);
+            }
+        }
     }
 }

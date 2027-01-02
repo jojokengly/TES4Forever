@@ -990,7 +990,7 @@ impl DoorSearch {
             90., -90., 67.5, -67.5, 112.5, -112.5, 45., -45., 135., -135., 22.5, -22.5, 157.5,
             -157.5, 0., 180.,
         ];
-        const SCALES: [f32; 3] = [2.0, 3.0, 4.0];
+        const SCALES: [f32; 4] = [2.0, 1.25, 3.0, 4.0];
         for (scale, angle) in SCALES
             .into_iter()
             .flat_map(|s| ANGLES.into_iter().map(move |a| (s, a)))

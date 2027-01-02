@@ -315,14 +315,34 @@ impl ModalBoxState {
                 .is_some_and(|b| b.waiting() && single_actionable_notice(b).is_some())
     }
 
+    /// Whether `Action::EndTalk` is held ONLY by a waiting TES4 single-button OK
+    /// notice over active dialogue (e.g., a quest journal update queued by `OnAdd`
+    /// during Barter right before `EndTalk`), with no submenu overlay active.
+    /// Never true for multi-choice prompts, non-message menus, overlays, legacy
+    /// runs, or non-Oblivion games (`T20` Cluster 20C-2).
+    pub fn tes4_end_talk_notice_dismissible(
+        supervised_journal: bool,
+        game: &fnv_game::Game<'_>,
+        overlay_active: bool,
+    ) -> bool {
+        supervised_journal
+            && !overlay_active
+            && Self::tes4_dialogue_notice_dismissible(game)
+    }
+
     /// Computes whether downstream lookahead should reserve an open `MessageMenu`.
     ///
-    /// When a TES4 single-button OK notice sits on top of dialogue and holds an
-    /// active speech line (`voice::line_held`), neither `Action::Choose` nor
-    /// `Action::WaitTalk` can advance to any later `CloseMenus`/`WaitMenu` step
-    /// until the blocking notice is dismissed. Preserves `awaits_box` untouched
-    /// for multi-choice prompts, explicit UI steps, non-held dialogue, and
-    /// non-Oblivion games.
+    /// When a TES4 single-button OK notice sits on top of dialogue in supervised mode:
+    /// - if an active speech line is held (`dialogue_line_held`), neither `Choose` nor
+    ///   `WaitTalk` can advance to any later `CloseMenus`/`WaitMenu` step until the
+    ///   notice is dismissed;
+    /// - during `EndTalk`, `Talk`, `PlayerActivate`, `in_walk_phase`, or any world-walk
+    ///   step (`MovePlayer`/`GoToCell`/`TriggerEnter`/`Package`), neither leaving
+    ///   dialogue nor dismissing an unsolicited bystander conversation can proceed until
+    ///   the blocking single-button notice is dismissed (`T20` Cluster 20C-2 / Family C).
+    ///
+    /// Preserves `awaits_box` untouched for multi-choice prompts, explicit UI steps,
+    /// overlays, legacy runs, and non-Oblivion games.
     pub fn effective_awaits_box(
         actions: &[Action],
         modal: Self,
@@ -330,7 +350,6 @@ impl ModalBoxState {
         dialogue_line_held: bool,
     ) -> bool {
         if awaits_box
-            && dialogue_line_held
             && modal.is_oblivion
             && modal.dialogue_open
             && modal.message_open
@@ -338,10 +357,21 @@ impl ModalBoxState {
             && modal.single_notice
             && modal.supervised_journal
             && !modal.overlay_active
-            && matches!(
-                actions.first(),
-                Some(Action::Choose { .. } | Action::WaitTalk { .. })
-            )
+            && ((dialogue_line_held
+                && matches!(
+                    actions.first(),
+                    Some(Action::Choose { .. } | Action::WaitTalk { .. })
+                ))
+                || modal.in_walk_phase
+                || actions.first().is_some_and(|a| {
+                    is_world_walk_step(a)
+                        || matches!(
+                            a,
+                            Action::EndTalk { .. }
+                                | Action::Talk { .. }
+                                | Action::PlayerActivate { .. }
+                        )
+                }))
         {
             return false;
         }
@@ -366,8 +396,11 @@ pub fn is_world_walk_step(action: &Action) -> bool {
 ///
 /// - Never auto-dismisses when a `GuardArrest`/`Barter` overlay owns the screen.
 /// - During `dialogue_open`, TES4 allows dismissing only a waiting single-OK notice
-///   during `Action::WaitTalk` (when `!awaits_box`) so mid-dialogue quest updates do not
-///   freeze speech playback.
+///   during `Action::WaitTalk` (when `!awaits_box`), or when `supervised_journal` is
+///   active during `Choose`, `EndTalk`, `Talk`, `PlayerActivate`, `in_walk_phase`, or
+///   world-walk steps (`MovePlayer`/`GoToCell`/`TriggerEnter`/`Package`), so mid-dialogue
+///   or unsolicited-bystander quest notices do not deadlock speech playback, leaving
+///   dialogue, or bystander dismissal.
 /// - Non-TES4 (Fallout/TTW) keeps the original `!awaits_box` reservation untouched.
 /// - TES4 Oblivion requires a waiting single actionable notice (`box_waiting && single_notice`):
 ///   - Never auto-dismisses any multi-choice prompt (`>= 2` visible buttons), regardless of
@@ -389,7 +422,18 @@ pub fn box_auto_dismissible(
             && modal.single_notice
             && !awaits_box
             && (matches!(actions.first(), Some(Action::WaitTalk { .. }))
-                || (modal.supervised_journal && matches!(actions.first(), Some(Action::Choose { .. }))));
+                || (modal.supervised_journal
+                    && (modal.in_walk_phase
+                        || actions.first().is_some_and(|a| {
+                            is_world_walk_step(a)
+                                || matches!(
+                                    a,
+                                    Action::Choose { .. }
+                                        | Action::EndTalk { .. }
+                                        | Action::Talk { .. }
+                                        | Action::PlayerActivate { .. }
+                                )
+                        }))));
     }
     if !modal.is_oblivion {
         return !awaits_box;
@@ -413,9 +457,11 @@ pub enum Tes4CloseMenusStep {
     Fail(String),
 }
 
-/// Closes ONLY the top non-message script menu in TES4 via `Game::close_menu()` (never
-/// `Game::close_all_menus()`), so any queued `MessageMenu` revealed underneath `BOOK` or
-/// `TUTORIAL` survives intact. Returns `true` iff no menu or message box remains open.
+/// Closes ONLY the top non-message, non-lockpick script menu in TES4 via `Game::close_menu()`
+/// (never `Game::close_all_menus()`), so any queued `MessageMenu` revealed underneath `BOOK`
+/// or `TUTORIAL` survives intact and `MENU_LOCKPICK` (`1014`) is never stripped out from
+/// under Bevy's live `LockpickScreen` (`T20` Cluster 20C-1). Returns `true` iff no menu or
+/// message box remains open.
 pub fn close_top_tes4_menu_preserving_choices(
     script: &mut nvf_play::script::ScriptState,
     sim: &mut nvf_play::sim::SimState,
@@ -425,7 +471,9 @@ pub fn close_top_tes4_menu_preserving_choices(
     };
     nvf_play::script::with_world(rt, sim, |rt| {
         rt.player_action(|g| {
-            if g.menu.is_some_and(|m| m != fnv_game::game::menus::MESSAGE) {
+            if g.menu.is_some_and(|m| {
+                m != fnv_game::game::menus::MESSAGE && m != nvf_play::lockpick::MENU_LOCKPICK
+            }) {
                 g.close_menu();
             }
             g.menu.is_none() && g.front_box().is_none()
@@ -658,14 +706,17 @@ pub fn menu_input_for_game(action: &Action, is_oblivion: bool) -> bool {
         )
 }
 
-/// Like [`menu_input_for_game`], and additionally routes TES4 `PutItem` and
-/// `PickpocketItem` through the live container menu when an explicit navigation
-/// policy (`assisted` or `strict`) is active.
+/// Like [`menu_input_for_game`], and additionally routes TES4 `PutItem`,
+/// `PickpocketItem`, and bare live `UseItem` (dispatched by record `ItemKind`:
+/// `Book` -> read, `Aid` -> drink, `Weapon`/`Armor`/`Ammo`/`Light` -> equip)
+/// through authentic live controls when an explicit navigation policy (`assisted`
+/// or `strict`) is active.
 pub fn menu_input_for_policy(action: &Action, is_oblivion: bool, policy_active: bool) -> bool {
     menu_input_for_game(action, is_oblivion)
         || (is_oblivion
             && policy_active
-            && matches!(action, Action::PutItem { .. } | Action::PickpocketItem { .. }))
+            && (matches!(action, Action::PutItem { .. } | Action::PickpocketItem { .. })
+                || MenuProgress::is_tes4_live_use_item(action, true)))
 }
 
 /// Oblivion-mode shorthand for [`menu_input_for_game`].
@@ -697,6 +748,8 @@ pub enum MenuProgress {
         replies: bevy::ecs::message::MessageCursor<nvf_play::save::SaveDone>,
     },
     TransitLock { door: FormId, opened: Option<u32>, inner: Box<MenuProgress> },
+    OccluderLock { door: FormId, opened: Option<u32>, inner: Box<MenuProgress> },
+    ClosingLockpick { frames: u16 },
     WaitingForLock(f64),
     Picking {
         reference: FormId,
@@ -1201,6 +1254,7 @@ fn inventory_action(
     item: &str,
     drop_count: Option<u16>,
     book_only: bool,
+    require_remains_equipped: bool,
 ) -> Result<(), String> {
     use nvf_play::{
         control::ControlLocks,
@@ -1211,7 +1265,7 @@ fn inventory_action(
 
     let op = if drop_count.is_some() {
         "drop_item"
-    } else if book_only {
+    } else if book_only || !require_remains_equipped {
         "use_item"
     } else {
         "equip_item"
@@ -1258,7 +1312,11 @@ fn inventory_action(
         if let Some(raw_actor) = actor {
             let who = fnv_game::runner::resolve(g, raw_actor)?;
             if who != FormId::PLAYER_REF {
-                return Err(format!("{op} (read) only supports the player"));
+                return Err(if book_only {
+                    format!("{op} (read) only supports the player")
+                } else {
+                    format!("{op} only supports the player")
+                });
             }
         }
         let id = fnv_game::runner::resolve(g, item)?;
@@ -1310,9 +1368,10 @@ fn inventory_action(
         // dispatches OnUnequip before OnEquip and snapshots script changes.
         with_world(rt, &mut sim, |rt| {
             rt.player_action(|g| {
-                if g.world
-                    .inspect_inventory(FormId::PLAYER_REF)
-                    .is_ok_and(|inv| inv.is_equipped(id))
+                if !require_remains_equipped
+                    || g.world
+                        .inspect_inventory(FormId::PLAYER_REF)
+                        .is_ok_and(|inv| inv.is_equipped(id))
                 {
                     Ok(())
                 } else {
@@ -1469,10 +1528,34 @@ impl MenuProgress {
     }
 
     pub(super) fn reserve_transit_lock(&mut self, door: FormId, tail: &[Action]) -> bool {
-        let next = tail.iter().find(|a| !matches!(a,
-            Action::Note { .. } | Action::WaitFrames { .. } | Action::DismissMessageBoxes { .. }
-        ));
-        if !matches!(self, Self::Ready) || !matches!(next, Some(Action::MovePlayer { .. })) {
+        let next = tail.iter().find(|a| {
+            !matches!(
+                a,
+                Action::Note { .. }
+                    | Action::WaitFrames { .. }
+                    | Action::DismissMessageBoxes { .. }
+                    | Action::GetItemCount { .. }
+                    | Action::GetQuest { .. }
+                    | Action::GetRef { .. }
+                    | Action::GetVar { .. }
+                    | Action::GetGlobal { .. }
+                    | Action::GetAv { .. }
+                    | Action::GetDisabled { .. }
+                    | Action::GetMenus { .. }
+                    | Action::GetReputation { .. }
+                    | Action::GetTagSkills { .. }
+            )
+        });
+        if !matches!(self, Self::Ready)
+            || !matches!(
+                next,
+                Some(
+                    Action::MovePlayer { .. }
+                        | Action::Talk { .. }
+                        | Action::PlayerActivate { .. }
+                )
+            )
+        {
             return false;
         }
         *self = Self::TransitLock { door, opened: None, inner: Box::default() };
@@ -1481,6 +1564,86 @@ impl MenuProgress {
 
     pub fn owns_transit_activation(&self) -> bool {
         matches!(self, Self::TransitLock { .. })
+    }
+
+    /// Begin live `LockpickMenu` ownership for a locked non-load occluder door
+    /// (`T20` Cluster 20A, e.g., a locked display case occluding an item inside).
+    pub fn begin_occluder_lockpick(
+        &mut self,
+        game: &fnv_game::Game<'_>,
+        door: FormId,
+        by: &nvf_play::script::ByHand,
+    ) -> bool {
+        if !matches!(self, Self::Ready)
+            || !game.is_oblivion()
+            || !game.world.placed.get(door).is_some_and(|r| {
+                r.teleport.is_none() && game.world.forms.sig(r.base) == Some(*b"DOOR")
+            })
+            || !matches!(
+                by,
+                nvf_play::script::ByHand::Default(a)
+                    if matches!(a.outcome, fnv_sim::world::Outcome::Locked { .. })
+            )
+            || !super::assisted_interact::transit_lock_can_open(game, door)
+        {
+            return false;
+        }
+        *self = Self::OccluderLock {
+            door,
+            opened: None,
+            inner: Box::default(),
+        };
+        true
+    }
+
+    pub fn owns_occluder_lockpick(&self) -> Option<FormId> {
+        match self {
+            Self::OccluderLock { door, .. } => Some(*door),
+            _ => None,
+        }
+    }
+
+    /// Whether `Action::CloseMenus` should exit an open Bevy `LockpickScreen` via real
+    /// `LockpickInput::CloseHelp` / `LockpickInput::Exit` rather than clearing `g.menu`
+    /// out from under `PlayState::Menu` (`T20` Cluster 20C-1).
+    pub fn close_lockpick_input(
+        action: &Action,
+        screen: Option<&nvf_play::lockpick::LockpickScreen>,
+    ) -> bool {
+        matches!(action, Action::CloseMenus { .. }) && screen.is_some_and(|s| s.0.is_some())
+    }
+
+    pub fn owns_lockpick_close(&self) -> bool {
+        matches!(self, Self::ClosingLockpick { .. })
+    }
+
+    pub fn is_drinking(&self) -> bool {
+        matches!(self, Self::Drinking { .. })
+    }
+
+    /// Whether `action` is a TES4 `Action::UseItem` eligible for live inventory execution
+    /// (`read: Book(true)` always; bare `use_item` without observation reads, `label`, or
+    /// `stopwatch` when an explicit navigation policy is active) (`T20` Cluster 20C-3).
+    pub fn is_tes4_live_use_item(action: &Action, policy_active: bool) -> bool {
+        match action {
+            Action::UseItem {
+                read: fnv_game::runner::UseItemRead::Book(true),
+                ..
+            } => true,
+            Action::UseItem {
+                read: fnv_game::runner::UseItemRead::Book(false),
+                label: None,
+                stopwatch: false,
+                ..
+            } => policy_active,
+            Action::UseItem {
+                read: fnv_game::runner::UseItemRead::Observations(obs),
+                label: None,
+                stopwatch: false,
+                ..
+            } => policy_active && obs.is_empty(),
+            _ => false,
+        }
     }
 }
 
@@ -1680,6 +1843,175 @@ impl MenuProgress {
     }
 }
 
+fn poll_drink(progress: &mut MenuProgress) -> Option<Result<(), String>> {
+    match progress {
+        MenuProgress::Drinking { receipt, polls } => {
+            if let Some(out) = receipt.get() {
+                return Some(out.clone().map(|_| ()));
+            }
+            *polls += 1;
+            if *polls >= 120 {
+                *progress = MenuProgress::Ready;
+                Some(Err("drink confirmation timed out".into()))
+            } else {
+                None
+            }
+        }
+        _ => Some(Err("another inventory operation is pending".into())),
+    }
+}
+
+fn drive_tes4_use_item(
+    world: &mut World,
+    action: &Action,
+    actor: Option<&str>,
+    item: &str,
+    progress: &mut MenuProgress,
+) -> Option<Result<(), String>> {
+    use fnv_sim::forms::ItemKind;
+    use nvf_play::{control::ControlLocks, script::ScriptState, sim::SimState, PlayState};
+
+    if is_tes4_book_read(action) {
+        return Some(inventory_action(world, actor, item, None, true, true));
+    }
+    if matches!(progress, MenuProgress::Drinking { .. }) {
+        return poll_drink(progress);
+    }
+    if !matches!(progress, MenuProgress::Ready) {
+        return Some(Err("another inventory operation is pending".into()));
+    }
+    if world
+        .get_resource::<State<PlayState>>()
+        .is_none_or(|s| *s.get() != PlayState::Playing)
+        || world
+            .get_resource::<ControlLocks>()
+            .is_none_or(ControlLocks::any)
+        || world
+            .get_resource::<ActiveMenu>()
+            .is_some_and(|m| m.0.is_some())
+        || world
+            .get_resource::<WaitMenu>()
+            .is_some_and(WaitMenu::is_open)
+        || world
+            .get_resource::<OblivionSubmenuOverlay>()
+            .is_some_and(|m| m.active.is_some())
+    {
+        return Some(Err(
+            "use_item requires active play with controls enabled".into(),
+        ));
+    }
+    let resolved = (|| -> Result<(FormId, Option<ItemKind>), String> {
+        let rt = world
+            .get_resource::<ScriptState>()
+            .and_then(|s| s.rt.as_ref())
+            .ok_or("use_item requires live inventory input")?;
+        let g = &rt.game;
+        if !g.is_oblivion()
+            || g.loading
+            || g.in_menu()
+            || g.dialogue.is_some()
+            || g.is_dead(FormId::PLAYER_REF)
+            || g.is_out_cold(FormId::PLAYER_REF)
+            || !g
+                .player
+                .oblivion
+                .as_ref()
+                .is_some_and(|ch| ch.health.is_finite() && ch.health > 0.)
+            || g.player.controls_disabled.iter().any(|&v| v)
+        {
+            return Err("use_item requires a live player with controls enabled".into());
+        }
+        if let Some(raw_actor) = actor {
+            let who = fnv_game::runner::resolve(g, raw_actor)?;
+            if who != FormId::PLAYER_REF {
+                return Err("use_item only supports the player".into());
+            }
+        }
+        let id = fnv_game::runner::resolve(g, item)?;
+        let sim = world
+            .get_resource::<SimState>()
+            .ok_or("inventory unavailable")?;
+        Ok((id, sim.forms.item(id).map(|it| it.kind)))
+    })();
+    let (id, kind) = match resolved {
+        Ok(pair) => pair,
+        Err(e) => return Some(Err(e)),
+    };
+    match kind {
+        Some(ItemKind::Book) => Some(inventory_action(world, actor, item, None, true, true)),
+        Some(ItemKind::Aid) => match crate::oblivion_magic::drink::queue(world, actor, item) {
+            Ok(receipt) => {
+                *progress = MenuProgress::Drinking { receipt, polls: 0 };
+                None
+            }
+            Err(e) => Some(Err(e)),
+        },
+        Some(ItemKind::Weapon | ItemKind::Armor | ItemKind::Ammo | ItemKind::Light) => {
+            Some(inventory_action(world, actor, item, None, false, false))
+        }
+        _ => Some(Err(format!("{id} is not a usable live inventory item"))),
+    }
+}
+
+fn close_lockpick_menu(
+    world: &mut World,
+    progress: &mut MenuProgress,
+) -> Option<Result<(), String>> {
+    use nvf_play::lockpick::{LockpickInput, LockpickScreen};
+    use nvf_play::script::ScriptState;
+
+    if matches!(progress, MenuProgress::Ready) {
+        *progress = MenuProgress::ClosingLockpick { frames: 0 };
+    }
+    let MenuProgress::ClosingLockpick { frames } = progress else {
+        return Some(Err("invalid lockpick close state".into()));
+    };
+    *frames = frames.saturating_add(1);
+    if *frames > 300 {
+        *progress = MenuProgress::Ready;
+        return Some(Err("LockpickMenu did not close".into()));
+    }
+    let screen_state = world
+        .get_resource::<LockpickScreen>()
+        .and_then(|s| s.0.as_ref())
+        .map(|s| (s.help.is_some(), s.leaving.is_some()));
+    if let Some((has_help, leaving)) = screen_state {
+        if has_help {
+            world.write_message(LockpickInput::CloseHelp);
+        } else if !leaving {
+            world.write_message(LockpickInput::Exit);
+        }
+        return None;
+    }
+    let notice = world
+        .get_resource::<ScriptState>()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| {
+            let g = &rt.game;
+            (g.menu == Some(fnv_game::game::menus::MESSAGE)
+                || (g.menu.is_none() && g.front_box().is_some()))
+            .then(|| tes4_close_menus_message(g.front_box_state()))
+        });
+    match notice {
+        Some(Tes4CloseMenusMessage::WaitPressed) => None,
+        Some(Tes4CloseMenusMessage::AnswerNotice(choice)) => {
+            if world
+                .get_resource_mut::<ScriptState>()
+                .is_some_and(|mut s| s.answer(choice, "quest pilot"))
+            {
+                None
+            } else {
+                *progress = MenuProgress::Ready;
+                Some(Err("TES4 message notice could not be answered".into()))
+            }
+        }
+        Some(Tes4CloseMenusMessage::LeaveChoiceOpen) | None => {
+            *progress = MenuProgress::Ready;
+            Some(Ok(()))
+        }
+    }
+}
+
 /// None waits for the menu or its response. Never retry a committed purchase.
 pub fn drive_menu(
     world: &mut World,
@@ -1688,6 +2020,17 @@ pub fn drive_menu(
 ) -> Option<Result<(), String>> {
     if let (Action::PlayerActivate { .. }, MenuProgress::TransitLock { door, opened, inner }) =
         (action, &mut *progress)
+    {
+        return poll_transit_lock(world, *door, opened, inner);
+    }
+    if let (
+        Action::PlayerActivate { .. } | Action::Talk { .. },
+        MenuProgress::OccluderLock {
+            door,
+            opened,
+            inner,
+        },
+    ) = (action, &mut *progress)
     {
         return poll_transit_lock(world, *door, opened, inner);
     }
@@ -1702,20 +2045,14 @@ pub fn drive_menu(
                     Err(e) => Some(Err(e)),
                 }
             }
-            MenuProgress::Drinking { receipt, polls } => {
-                if let Some(out) = receipt.get() {
-                    return Some(out.clone().map(|_| ()));
-                }
-                *polls += 1;
-                if *polls >= 120 {
-                    *progress = MenuProgress::Ready;
-                    Some(Err("drink confirmation timed out".into()))
-                } else {
-                    None
-                }
-            }
+            MenuProgress::Drinking { .. } => poll_drink(progress),
             _ => Some(Err("another inventory operation is pending".into())),
         };
+    }
+    if let Action::UseItem { actor, item, .. } = action {
+        if MenuProgress::is_tes4_live_use_item(action, true) {
+            return drive_tes4_use_item(world, action, actor.as_deref(), item, progress);
+        }
     }
     if let Action::BuySpell { spell, name } = action {
         return spell_service::drive(world, progress, spell.as_deref(), name.as_deref());
@@ -1929,25 +2266,36 @@ fn drive_menu_step(
 ) -> Option<Result<(), String>> {
     match action {
         Action::CloseMenus { .. } => {
-            if !close_barter_input(action, world.get_resource::<OblivionSubmenuOverlay>()) {
-                return Some(Err("no dialogue barter service".into()));
+            if close_barter_input(action, world.get_resource::<OblivionSubmenuOverlay>()) {
+                if !crate::oblivion_functional_probe::button::<SubmenuAction>(world, |a| {
+                    matches!(a, SubmenuAction::Close)
+                }) {
+                    return None;
+                }
+                return Some(
+                    if close_barter_input(action, world.get_resource::<OblivionSubmenuOverlay>()) {
+                        Err("barter exit was not applied".into())
+                    } else {
+                        Ok(())
+                    },
+                );
             }
-            if !crate::oblivion_functional_probe::button::<SubmenuAction>(world, |a| matches!(a, SubmenuAction::Close)) {
-                return None;
+            if matches!(progress, MenuProgress::ClosingLockpick { .. })
+                || MenuProgress::close_lockpick_input(
+                    action,
+                    world.get_resource::<nvf_play::lockpick::LockpickScreen>(),
+                )
+            {
+                return close_lockpick_menu(world, progress);
             }
-            Some(if close_barter_input(action, world.get_resource::<OblivionSubmenuOverlay>()) {
-                Err("barter exit was not applied".into())
-            } else {
-                Ok(())
-            })
+            Some(Err("no dialogue barter service".into()))
         }
         Action::ArrestChoice { choice } => arrest_choice(world, choice, progress),
-        Action::EquipItem { item } => Some(inventory_action(world, None, item, None, false)),
+        Action::EquipItem { item } => Some(inventory_action(world, None, item, None, false, true)),
         Action::UnequipItem { .. } => Some(Err("unequip_item is headless only".into())),
-        Action::UseItem { actor, item, .. } if is_tes4_book_read(action) => {
-            Some(inventory_action(world, actor.as_deref(), item, None, true))
+        Action::DropItem { item, count } => {
+            Some(inventory_action(world, None, item, Some(*count), false, true))
         }
-        Action::DropItem { item, count } => Some(inventory_action(world, None, item, Some(*count), false)),
         Action::Persuade {
             target_disposition,
             max_rounds,

@@ -168,6 +168,7 @@ impl PhysicalApproachSearch {
                 false,
             );
         };
+        let key_params = super::exterior_policy_params(params);
         let mut key = PhysicalKey {
             from,
             goal,
@@ -189,8 +190,8 @@ impl PhysicalApproachSearch {
             water: phys.route_water,
             levels: phys.world.water().collect(),
             volumes: phys.world.placed_water().copied().collect(),
-            policy: regional::Policy::new(grid, nav, params, phys.travel_serial, &[], body),
-            params: params.clone(),
+            policy: regional::Policy::new(grid, nav, &key_params, phys.travel_serial, &[], body),
+            params: key_params,
             open: open.to_vec(),
             owner: grid.subspace_at(from),
         };

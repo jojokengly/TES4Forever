@@ -348,16 +348,20 @@ pub fn check_water(phys: &PhysState, path: &Path) -> Result<(), RouteFailure> {
     Ok(())
 }
 
-/// Returns `true` when `points` crosses or approaches a refused door collider.
+/// Returns `true` when `points` crosses or approaches a refused door or barrier collider.
 ///
-/// Segment `0` allows separating cleanly from initial grazing contact at the
-/// player's starting pose (for example, turning away from a door that was just
-/// activated and refused), provided:
-/// 1. No ray at ankle, torso, or head height along segment `0` hits a refused door,
+/// Segment `0` allows separating cleanly from initial grazing contact or an
+/// overhanging refused canopy at the player's starting pose (for example,
+/// turning away from a door, well, or trap that was just activated and refused),
+/// provided:
+/// 1. Neither a torso-height nor an ankle-height ray from `start` along segment `0`
+///    hits a refused collider,
 /// 2. The initial capsule sweep hit occurs right at the start (`distance <= skin + 1`),
-/// 3. Advancing a small clearance step (`< radius * 0.5`) along segment `0` clears all
-///    refused colliders for the remainder of segment `0`, and
-/// 4. No later segment touches any refused door [design].
+/// 3. Advancing a bounded clearance step strictly smaller than `p.radius` (so the
+///    capsule at `nudged` still covers `start` and can never tunnel past a thin door
+///    or gate) clears BOTH the head-height ray and the full capsule sweep for the
+///    remainder of segment `0`, and
+/// 4. No later segment touches any refused collider [design].
 pub(crate) fn crosses_refusal_departing(
     phys: &mut PhysState,
     points: &[[f32; 3]],
@@ -373,7 +377,8 @@ pub(crate) fn crosses_refusal_departing(
         |owner| matches!(owner, fnv_phys::Owner::Ref { form_id, .. } if refused.contains(&form_id));
     points.windows(2).enumerate().any(|(idx, pair)| {
         let start = Vec3::from_array(pair[0]);
-        let delta = Vec3::from_array(pair[1]) - start;
+        let end = Vec3::from_array(pair[1]);
+        let delta = end - start;
         let len = delta.length();
         if !len.is_finite() {
             return true;
@@ -382,18 +387,24 @@ pub(crate) fn crosses_refusal_departing(
             return false;
         }
         let dir = delta / len;
-        let ray_hit = |z_off: f32| {
-            q.ray_all((start + Vec3::Z * z_off).to_array(), dir.to_array(), len, &filter)
+        let ray_hit_from = |origin: Vec3, z_off: f32, dist: f32| {
+            dist > f32::EPSILON
+                && q.ray_all(
+                    (origin + Vec3::Z * z_off).to_array(),
+                    dir.to_array(),
+                    dist,
+                    &filter,
+                )
                 .iter()
                 .any(|h| denied(h.owner))
         };
-        if ray_hit(p.height * 0.5) {
+        if ray_hit_from(start, p.height * 0.5, len) {
             return true;
         }
         let Some(hit) = q
             .sweep_capsule(
                 (start + Vec3::Z * p.skin).to_array(),
-                (start + delta + Vec3::Z * p.skin).to_array(),
+                (end + Vec3::Z * p.skin).to_array(),
                 p.radius,
                 p.height,
                 &filter,
@@ -405,22 +416,39 @@ pub(crate) fn crosses_refusal_departing(
         if idx != 0 || !(hit.distance <= p.skin + 1.0) {
             return true;
         }
-        if ray_hit(p.skin + 4.0) || ray_hit(p.height * 0.9) {
+        if ray_hit_from(start, p.skin + 4.0, len) {
             return true;
         }
-        let step = (p.skin * 2.0 + 4.0).min(p.radius * 0.45).min(len * 0.45);
-        if step <= f32::EPSILON {
+        let max_step = (p.radius * 0.9).min(len * 0.48);
+        if max_step <= f32::EPSILON {
             return true;
         }
-        let nudged = start + dir * step;
-        q.sweep_capsule(
-            (nudged + Vec3::Z * p.skin).to_array(),
-            (start + delta + Vec3::Z * p.skin).to_array(),
-            p.radius,
-            p.height,
-            &filter,
-        )
-        .is_some_and(|h| denied(h.owner))
+        let base_step = (p.skin * 2.0 + 4.0).min(p.radius * 0.45).min(len * 0.45);
+        let mut cleared = false;
+        for step in [base_step, max_step] {
+            if step <= f32::EPSILON {
+                continue;
+            }
+            let nudged = start + dir * step;
+            let rem = len - step;
+            if !ray_hit_from(nudged, p.height * 0.9, rem)
+                && q.sweep_capsule(
+                    (nudged + Vec3::Z * p.skin).to_array(),
+                    (end + Vec3::Z * p.skin).to_array(),
+                    p.radius,
+                    p.height,
+                    &filter,
+                )
+                .is_none_or(|h| !denied(h.owner))
+            {
+                cleared = true;
+                break;
+            }
+            if (max_step - base_step).abs() <= 0.5 {
+                break;
+            }
+        }
+        !cleared
     })
 }
 

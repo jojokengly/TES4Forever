@@ -90,6 +90,12 @@ mod t14_wave4_tests;
 mod t15_wave4_tests;
 #[cfg(test)]
 mod t16_wave4_tests;
+#[cfg(test)]
+mod t18_wave5_tests;
+#[cfg(test)]
+mod t19_wave5_tests;
+#[cfg(test)]
+mod t20_wave5_tests;
 pub mod world;
 pub mod riding;
 

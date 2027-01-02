@@ -607,6 +607,30 @@ impl Request {
     }
 }
 
+/// `Regional::select` already searches with `open_locked = true` and only gates
+/// the final returned chain on `!params.open_locked`, while `PathGrids` /
+/// `PortalArc::allowed` never read `params.open_doors`. Normalizing both keeps
+/// alternating ordinary (`open_locked = false`) and diagnostic (`open_locked = true`)
+/// passes — plus unrelated world-wide NPC door-swing updates — from invalidating
+/// `Regional::Policy` and livelocking cross-space planning [design].
+fn regional_policy_params(params: &PathParams) -> PathParams {
+    let mut normalized = params.clone();
+    normalized.open_locked = true;
+    normalized.open_doors.clear();
+    normalized
+}
+
+/// Local exterior recovery (`LAND corridor`, `Joins`, and `PhysicalApproachSearch`)
+/// inspects live loaded physics geometry directly and never reads the world-wide
+/// `PathParams::open_doors` set. Clearing `open_doors` prevents unrelated NPC
+/// door swings anywhere in the game world from resetting in-flight recovery,
+/// heightmap caches, or approach cursors [design].
+pub(super) fn exterior_policy_params(params: &PathParams) -> PathParams {
+    let mut normalized = params.clone();
+    normalized.open_doors.clear();
+    normalized
+}
+
 impl ExteriorTravel {
     /// Inputs to all cached height samples, regional prices and rejected joins.
     pub fn bind_water(&mut self, policy: Option<nvf_play::radiation::WaterPolicy>) -> bool {
@@ -755,6 +779,11 @@ impl ExteriorTravel {
         self.physical.in_exterior_phase()
     }
 
+    #[cfg(test)]
+    pub(crate) fn recovery_frames(&self) -> Option<usize> {
+        self.recovery.as_ref().map(|r| r.frames)
+    }
+
     /// Player cross-space ranking handles minimal-use preference in
     /// the same reverse pass as lock costs, without a preliminary route.
     #[allow(clippy::too_many_arguments)]
@@ -843,16 +872,24 @@ impl ExteriorTravel {
             // distinct from the current world's approach objective.
             let data = terrain::Reader { lo, schema, index, water: phys.route_water };
             let body = phys.player.as_ref().map(|c| c.params).unwrap_or_default();
+            let regional_params = regional_policy_params(params);
             let steps = self.regional.select(
                 grid,
                 nav,
                 from,
                 goal,
-                params,
+                &regional_params,
                 Some(&data),
                 body,
                 phys.travel_serial,
             )?;
+            if !params.open_locked
+                && steps
+                    .iter()
+                    .any(|s| crate::navmesh::portal_locked(nav, params, s.door))
+            {
+                return Err(RouteFailure::blocked("locked portal chain", &[]));
+            }
             let first = steps[0];
             if !queue.regional || queue.next_step() != Some(first) {
                 queue.clear();
@@ -908,6 +945,7 @@ impl ExteriorTravel {
                 return ordinary(queue, phys, failed);
             }
             let body = phys.player.as_ref().map(|c| c.params).unwrap_or_default();
+            let leg_params = exterior_policy_params(params);
             let key = LegKey {
                 mode,
                 owner: grid.subspace_at(from),
@@ -917,7 +955,7 @@ impl ExteriorTravel {
                 access: regional::Policy::new(
                     grid,
                     nav,
-                    params,
+                    &leg_params,
                     phys.travel_serial,
                     &this.regional.secondary,
                     body,
@@ -1195,7 +1233,10 @@ impl ExteriorTravel {
         let Some(body) = phys.player.as_ref().map(|c| c.params) else {
             return Guidance::Local;
         };
-        let mut decodes = 2;
+        // Cap per-frame LAND decodes alongside the 2 ms wall-clock budget so long
+        // exterior corridors decode multiple cells per frame without stalling the
+        // main thread or starving distant terrain searches [design].
+        let mut decodes = 16;
         let mut started = None;
         self.advance(from, goal, grid, nav, params, phys, None, |cache, w, n| {
             if started

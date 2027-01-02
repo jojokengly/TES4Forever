@@ -122,7 +122,7 @@ pub enum BystanderDismissAction {
 pub const OCCLUDER_MIN_WAIT_SECS: f64 = 0.15;
 
 /// Maximum wait after activating an occluding non-load door before restarting aim.
-pub const OCCLUDER_MAX_WAIT_SECS: f64 = 1.2;
+pub const OCCLUDER_MAX_WAIT_SECS: f64 = 2.0;
 
 /// State of the brief post-activation wait while an occluding non-load door opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +133,42 @@ pub enum OccluderWait {
     Opened(FormId),
     /// The wait window elapsed before the door confirmed open.
     TimedOut(FormId),
+}
+
+/// Action plan for a closed non-load `DOOR` occluding a live interaction target in
+/// assisted Oblivion mode (`T20` Cluster 20A).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OccluderDoorPlan {
+    /// Door is unlocked, faction-authorized, or locked with an `XLOC` key the player
+    /// genuinely carries (`!door_locked_against_in`): activate directly to unlock/open.
+    Open(FormId),
+    /// Door is locked without a carried key, not `RequiresKey`, not broken, and the
+    /// player carries at least one lockpick or the Skeleton Key (`transit_lock_can_open`):
+    /// activate to open real `LockpickMenu`, pick it via live tumbler inputs, then open.
+    PickAndOpen(FormId),
+}
+
+impl OccluderDoorPlan {
+    pub const fn door(self) -> FormId {
+        match self {
+            Self::Open(id) | Self::PickAndOpen(id) => id,
+        }
+    }
+}
+
+/// Result of recording one activation attempt on an occluding non-load door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OccluderAttemptOutcome {
+    /// Activation succeeded and the post-open wait window is armed.
+    WaitOpen,
+    /// Locked door activation returned `Outcome::Locked` for `PickAndOpen`; caller
+    /// hands off to live `LockpickMenu` (`MenuProgress::begin_occluder_lockpick`).
+    PickLockStarted,
+    /// First activation unlocked a previously locked door without swinging it open yet
+    /// (e.g., a scripted key-unlock); caller may activate the unlocked door once more.
+    RetryOpenAfterUnlock,
+    /// Activation failed, was refused, or exhausted retries; door is marked done for this step.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +183,14 @@ struct EnteredLoadDoor {
 pub struct AssistedInteractState {
     /// Non-load doors already attempted as occluders during the current step.
     occluders_opened: Vec<FormId>,
+    /// Non-load doors that transitioned locked -> unlocked while still closed on their
+    /// first attempt, granting at most one follow-up activation to swing open.
+    occluders_unlocked_once: Vec<FormId>,
     /// Active post-activation wait for an occluding non-load door: (door, started, deadline).
     occluder_wait: Option<(FormId, f64, f64)>,
+    /// Bounded count of assisted cross-space actor re-approaches triggered from `Phase::Aim`
+    /// during the current step (`T20` Cluster 20A).
+    cross_space_aim_reapproaches: u8,
     /// Load door that already teleported the player into `dest_space` on the preceding
     /// `PlayerActivate` when the next substantive step is `PickLock`.
     entered_load_door: Option<EnteredLoadDoor>,
@@ -178,7 +220,9 @@ impl AssistedInteractState {
     /// Clear all state when starting a new chain.
     pub fn reset(&mut self) {
         self.occluders_opened.clear();
+        self.occluders_unlocked_once.clear();
         self.occluder_wait = None;
+        self.cross_space_aim_reapproaches = 0;
         self.entered_load_door = None;
         self.skip_duplicate_door = None;
         self.forced_exit_picks.clear();
@@ -189,7 +233,9 @@ impl AssistedInteractState {
     /// unless the next step is a trivial spacer or the expected paired follow-up action.
     pub fn on_step_advanced(&mut self, next: Option<&Action>) {
         self.occluders_opened.clear();
+        self.occluders_unlocked_once.clear();
         self.occluder_wait = None;
+        self.cross_space_aim_reapproaches = 0;
         self.forced_exit_picks.clear();
         self.bystander_exit_picks.clear();
         let keep_entered = next.is_some_and(|a| {
@@ -226,6 +272,99 @@ impl AssistedInteractState {
         } else {
             false
         }
+    }
+
+    /// Record one activation attempt for an [`OccluderDoorPlan`] (`T20` Cluster 20A).
+    ///
+    /// Supports:
+    /// - One-shot unlock + open (`Outcome::DoorToggled { open: true }`) -> `WaitOpen`.
+    /// - Two-activate unlock then open (door transitioned locked -> unlocked while still
+    ///   closed on attempt 1) -> `RetryOpenAfterUnlock` (at most once per door per step).
+    /// - Lockpick handoff (`PickAndOpen` returning `Outcome::Locked`) -> `PickLockStarted`.
+    /// - Failure / refusal -> marks `door` exhausted for the step so it never loops.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_occluder_door_attempt(
+        &mut self,
+        plan: OccluderDoorPlan,
+        was_locked: bool,
+        is_locked_now: bool,
+        is_open_now: bool,
+        done: Option<&Result<ByHand, String>>,
+        now: f64,
+    ) -> OccluderAttemptOutcome {
+        let door = plan.door();
+        if matches!(plan, OccluderDoorPlan::PickAndOpen(_))
+            && matches!(
+                done,
+                Some(Ok(ByHand::Default(a))) if matches!(a.outcome, Outcome::Locked { .. })
+            )
+        {
+            return OccluderAttemptOutcome::PickLockStarted;
+        }
+        if occluder_activation_succeeded(done) {
+            let toggled_open = matches!(
+                done,
+                Some(Ok(ByHand::Default(a))) if matches!(a.outcome, Outcome::DoorToggled { open: true })
+            );
+            if was_locked
+                && !is_locked_now
+                && !is_open_now
+                && !toggled_open
+                && !self.occluders_unlocked_once.contains(&door)
+            {
+                self.occluders_unlocked_once.push(door);
+                return OccluderAttemptOutcome::RetryOpenAfterUnlock;
+            }
+            if !self.occluders_opened.contains(&door) {
+                self.occluders_opened.push(door);
+            }
+            self.occluder_wait = Some((door, now, now + OCCLUDER_MAX_WAIT_SECS));
+            return OccluderAttemptOutcome::WaitOpen;
+        }
+        if !self.occluders_opened.contains(&door) {
+            self.occluders_opened.push(door);
+        }
+        OccluderAttemptOutcome::Failed
+    }
+
+    /// Complete an assisted occluder `LockpickMenu` session (`T20` Cluster 20A).
+    ///
+    /// When `unlocked` is `true`, arms the post-open wait window so `Phase::Aim` lets
+    /// `ActivateNext` finish swinging the newly unlocked door open (and permits at most
+    /// one unlocked open activation if the door remained closed). When `unlocked` is
+    /// `false`, marks `door` exhausted for this step so lockpicking never loops.
+    pub fn finish_occluder_lockpick(&mut self, door: FormId, unlocked: bool, now: f64) {
+        if unlocked {
+            if !self.occluders_unlocked_once.contains(&door) {
+                self.occluders_unlocked_once.push(door);
+            }
+            self.occluder_wait = Some((door, now, now + OCCLUDER_MAX_WAIT_SECS));
+        } else if !self.occluders_opened.contains(&door) {
+            self.occluders_opened.push(door);
+        }
+    }
+
+    /// Bounded allowance for transitioning back from `Phase::Aim` to `Phase::Walk` when a
+    /// live actor target is already in a different cell/space (`T20` Cluster 20A).
+    ///
+    /// Covers actors who step through a load door right as `Phase::Walk` hands off to
+    /// `Phase::Aim` (where `a.initial_actor.space != here.space` caused `ActorReapproach`
+    /// to refuse). Strictly gated on `assisted_oblivion` and capped at 2 retries per step.
+    pub fn allow_cross_space_aim_reapproach(
+        &mut self,
+        assisted_oblivion: bool,
+        here_space: Space,
+        live_space: Space,
+    ) -> bool {
+        const MAX_CROSS_SPACE_REAPPROACHES: u8 = 2;
+        if !assisted_oblivion
+            || here_space == live_space
+            || self.cross_space_aim_reapproaches >= MAX_CROSS_SPACE_REAPPROACHES
+        {
+            return false;
+        }
+        self.cross_space_aim_reapproaches += 1;
+        true
     }
 
     /// Poll whether an opened occluding non-load door has confirmed open or timed out.
@@ -1010,23 +1149,36 @@ pub fn is_unlocked_load_door(game: &Game<'_>, door: FormId) -> bool {
         && !game.door_locked_against_in(&game.world, FormId::PLAYER_REF, door)
 }
 
-/// Returns `Some(occluder)` when assisted Oblivion mode should activate a closed,
-/// unlocked, non-load `DOOR` occluding a live `BaseData::Item(_)` during `PlayerActivate`.
+/// Returns `false` when `target_space` is known to differ from `here_space`, preventing
+/// `oblivion_hooks::retry_pick` from burning `StanceRetry` commits aiming at an intervening
+/// load door instead of letting `Phase::Aim` re-approach across spaces (`T20` Cluster 20A).
+pub fn retry_pick_allowed_in_space(here_space: Space, target_space: Option<Space>) -> bool {
+    target_space.is_none_or(|s| s == here_space)
+}
+
+/// Plans assisted Oblivion handling of a closed non-load `DOOR` occluding a live
+/// interaction target during `PlayerActivate` or `Talk` (`T20` Cluster 20A).
 ///
-/// Purely generic on record types, flags, and live simulation state — zero name,
-/// EditorID, FormID, or quest assumptions.
-pub fn occluding_non_load_door_to_open(
+/// - Admits `Action::PlayerActivate` targeting live `Item | Container | Activator |
+///   Furniture | Actor` and `Action::Talk` targeting live `Actor | Activator`.
+/// - Returns [`OccluderDoorPlan::Open`] when the closed non-load door is unlocked,
+///   faction-authorized, OR locked with an `XLOC` key the player genuinely carries in
+///   inventory (`!game.door_locked_against_in(...)`).
+/// - Returns [`OccluderDoorPlan::PickAndOpen`] when the door is locked without a carried
+///   key, not `RequiresKey`, not broken, not already lockpick-attempted this step, and the
+///   player carries at least one lockpick or the Skeleton Key (`transit_lock_can_open`).
+/// - Strictly refuses load doors (`teleport.is_some()`), `parent_activate_only`, already
+///   open doors, `RequiresKey` without key, broken locks, 0 lockpicks, `activation_refused`,
+///   `player_interaction_disabled`, strict/legacy runs, and non-Oblivion games.
+pub fn plan_occluding_non_load_door(
     state: &AssistedInteractState,
     assisted_oblivion: bool,
     action: &Action,
     target: FormId,
     miss: &AimMiss,
     game: &Game<'_>,
-) -> Option<FormId> {
+) -> Option<OccluderDoorPlan> {
     if !assisted_oblivion || !game.is_oblivion() {
-        return None;
-    }
-    if !matches!(action, Action::PlayerActivate { .. }) {
         return None;
     }
     let AimMiss::DifferentRef { id, .. } = miss else {
@@ -1047,10 +1199,25 @@ pub fn occluding_non_load_door_to_open(
             .map(|s| s.base)
             .or_else(|| game.world.placed.get(id).map(|p| p.base))
     };
-    let target_is_item = base_of(target)
-        .and_then(|b| game.world.activation_base(b))
-        .is_some_and(|f| matches!(f.data, BaseData::Item(_)));
-    if !target_is_item {
+    let target_ok = match action {
+        Action::PlayerActivate { .. } => base_of(target)
+            .and_then(|b| game.world.activation_base(b))
+            .is_some_and(|f| {
+                matches!(
+                    f.data,
+                    BaseData::Item(_)
+                        | BaseData::Container(_)
+                        | BaseData::Activator
+                        | BaseData::Furniture
+                        | BaseData::Actor(_)
+                )
+            }),
+        Action::Talk { .. } => base_of(target)
+            .and_then(|b| game.world.activation_base(b))
+            .is_some_and(|f| matches!(f.data, BaseData::Actor(_) | BaseData::Activator)),
+        _ => false,
+    };
+    if !target_ok {
         return None;
     }
     let placed = game.world.placed.get(occluder)?;
@@ -1068,13 +1235,54 @@ pub fn occluding_non_load_door_to_open(
         .peek(occluder)
         .map_or(placed.open_by_default, |s| s.open);
     if open
-        || game.door_locked_against_in(&game.world, FormId::PLAYER_REF, occluder)
         || game.activation_refused(occluder)
         || game.player_interaction_disabled(occluder)
     {
         return None;
     }
-    Some(occluder)
+    if !game.door_locked_against_in(&game.world, FormId::PLAYER_REF, occluder) {
+        Some(OccluderDoorPlan::Open(occluder))
+    } else if !state.occluders_unlocked_once.contains(&occluder)
+        && transit_lock_can_open(game, occluder)
+    {
+        Some(OccluderDoorPlan::PickAndOpen(occluder))
+    } else {
+        None
+    }
+}
+
+/// Returns `Some(occluder)` when assisted Oblivion mode should activate a closed,
+/// unlocked (or key-held), non-load `DOOR` occluding a live `BaseData::Item(_)` during
+/// `PlayerActivate`.
+///
+/// Purely generic on record types, flags, and live simulation state — zero name,
+/// EditorID, FormID, or quest assumptions.
+pub fn occluding_non_load_door_to_open(
+    state: &AssistedInteractState,
+    assisted_oblivion: bool,
+    action: &Action,
+    target: FormId,
+    miss: &AimMiss,
+    game: &Game<'_>,
+) -> Option<FormId> {
+    if !matches!(action, Action::PlayerActivate { .. }) {
+        return None;
+    }
+    let target_base = game
+        .world
+        .peek(target)
+        .map(|s| s.base)
+        .or_else(|| game.world.placed.get(target).map(|p| p.base));
+    let target_is_item = target_base
+        .and_then(|b| game.world.activation_base(b))
+        .is_some_and(|f| matches!(f.data, BaseData::Item(_)));
+    if !target_is_item {
+        return None;
+    }
+    match plan_occluding_non_load_door(state, assisted_oblivion, action, target, miss, game) {
+        Some(OccluderDoorPlan::Open(door)) => Some(door),
+        _ => None,
+    }
 }
 
 /// Whether a by-hand activation result should emit `nvf_play::world_sounds::Activated`.

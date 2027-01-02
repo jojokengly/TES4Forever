@@ -4,11 +4,17 @@ use super::*;
 use fnv_nav::terrain_corridor::{Node, Surface, STEP};
 use fnv_world::land::{load_land, LandParts, SIDE};
 
+/// Bounded request-local LAND heightmap cache capacity (~4.4 MiB worst case at
+/// 1089 f32s/cell). Evicts one oldest cell on overflow instead of clearing the
+/// entire cache so long cross-ridge exterior corridors never thrash [design].
+const MAX_CACHED_LAND_CELLS: usize = 1024;
+
 /// Owned by one request in one resolved space. Cache inherited LAND by
 /// winning record, but always resolve water through the actual child cell.
 #[derive(Default)]
 pub(crate) struct Heights {
     cells: HashMap<u32, Option<Vec<f32>>>,
+    order: std::collections::VecDeque<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -40,18 +46,23 @@ impl Heights {
         let Some(fid) = cell.land else {
             return Some(Surface::Missing);
         };
-        if self.cells.len() >= 256 && !self.cells.contains_key(&fid) {
-            self.cells.clear();
-        }
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.cells.entry(fid) {
+        let cached = self.cells.contains_key(&fid);
+        if !cached {
             if *budget == 0 {
                 return None;
             }
             *budget -= 1;
-
+            if self.cells.len() >= MAX_CACHED_LAND_CELLS {
+                while let Some(oldest) = self.order.pop_front() {
+                    if self.cells.remove(&oldest).is_some() {
+                        break;
+                    }
+                }
+            }
             let heights =
                 load_land(data.lo, data.schema, fid, LandParts::HEIGHTS).and_then(|l| l.heights);
-            entry.insert(heights);
+            self.cells.insert(fid, heights);
+            self.order.push_back(fid);
         }
         let side = (SIDE - 1) as i32;
         let offset = n[1].rem_euclid(side) as usize * SIDE + n[0].rem_euclid(side) as usize;
@@ -75,6 +86,11 @@ impl Heights {
             Some(level) if level > z => Surface::Uncertain(level),
             _ => Surface::Dry(z),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_cells(&self) -> usize {
+        self.cells.len()
     }
 }
 

@@ -85,7 +85,6 @@ pub fn samples(
     eye: [f32; 3],
     cross: Option<&crate::control::Crosshair>,
 ) -> Vec<[f32; 3]> {
-    let mut out = Vec::new();
     let mut filter = Filter::default();
     filter.exclude_layers.insert(layers::TRIGGER);
     filter.exclude_layers.insert(layers::INVISIBLE_WALL);
@@ -99,8 +98,36 @@ pub fn samples(
             parts.extend(phys.world.actor_aim_point(id));
         }
     }
+    let eye_bevy = space::to_bevy(eye);
+    let other_boxes: Vec<(u32, bevy::math::Affine3A, Vec3, Vec3)> = if parts.is_empty() {
+        visuals
+            .map(|vis| {
+                let max_r = REACH
+                    + cross.map_or(0.0, |c| {
+                        Vec3::from(c.camera).distance(Vec3::from(eye)) + 64.0
+                    });
+                vis.iter()
+                    .filter(|(r, _, _, v)| r.0 != id && v.get())
+                    .filter_map(|(r, a, gt, _)| {
+                        let affine = gt.affine();
+                        if affine.matrix3.determinant().abs() < 1e-12 {
+                            return None;
+                        }
+                        let center = Vec3::from(a.center);
+                        let half = Vec3::from(a.half_extents).abs();
+                        let (sc, sr) = pick::bounding_sphere(&affine, center, half);
+                        (sc.distance(eye_bevy) - sr <= max_r).then_some((r.0, affine, center, half))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let max_candidates = if other_boxes.is_empty() { 12 } else { 64 };
+    let mut candidates: Vec<([f32; 3], usize, bool)> = Vec::new();
     let mut probe = |point: [f32; 3], visual: bool| {
-        if out.len() >= 12 {
+        if candidates.len() >= max_candidates {
             return;
         }
         let d = Vec3::from(point) - Vec3::from(eye);
@@ -113,14 +140,15 @@ pub fn samples(
         if cross.is_some_and(|c| (point[0] - c.pivot[0]).hypot(point[1] - c.pivot[1]) < c.shoulder[0].abs()) {
             return;
         }
-        let visible = match phys.ray(eye, (d / len).to_array(), len.min(REACH), filter.clone()) {
+        let primary_hit = phys.ray(eye, (d / len).to_array(), len.min(REACH), filter.clone());
+        let visible = match primary_hit {
             Some(hit) => owns_hit(hit.owner, id),
             None => visual && len <= REACH,
         };
-        if !visible || out.contains(&point) {
+        if !visible || candidates.iter().any(|&(p, _, _)| p == point) {
             return;
         }
-        if let Some(c) = cross {
+        let (ray_origin, ray_dir, hit_dist) = if let Some(c) = cross {
             use crate::control::{third_person_spot, Crosshair};
             let (heading, pitch) = Crosshair::aim_at(Some(c), eye, point);
             if pitch.abs() > crate::player::MAX_PITCH {
@@ -134,18 +162,39 @@ pub fn samples(
                 return;
             }
             match phys.ray(origin, dir, REACH.min(travel + 1.), filter.clone()) {
-                Some(hit) if owns_hit(hit.owner, id) => {}
-                None if visual && travel <= REACH => {}
+                Some(hit) if owns_hit(hit.owner, id) => (origin, dir, hit.distance),
+                None if visual && travel <= REACH => (origin, dir, travel),
                 _ => return,
             }
+        } else {
+            (
+                eye,
+                (d / len).to_array(),
+                primary_hit.map_or(len, |h| h.distance),
+            )
+        };
+        let mut intervening_refs: Vec<u32> = Vec::new();
+        if !other_boxes.is_empty() {
+            let o_bevy = space::to_bevy(ray_origin);
+            let d_bevy = space::to_bevy(ray_dir);
+            for &(other_id, ref affine, center, half) in &other_boxes {
+                if intervening_refs.contains(&other_id) {
+                    continue;
+                }
+                if pick::ray_box(o_bevy, d_bevy, affine, center, half)
+                    .is_some_and(|entry| entry < hit_dist - 1e-3)
+                {
+                    intervening_refs.push(other_id);
+                }
+            }
         }
-        out.push(point);
+        candidates.push((point, intervening_refs.len(), visual));
     };
     if !parts.is_empty() {
         for point in parts.into_iter().take(32) {
             probe(point, false);
         }
-        return out;
+        return candidates.into_iter().map(|(p, _, _)| p).collect();
     }
     let offsets = [
         Vec3::ZERO,
@@ -163,6 +212,18 @@ pub fn samples(
         Vec3::new(-1., 0., 1.),
         Vec3::new(0., 1., 1.),
         Vec3::new(0., -1., 1.),
+        Vec3::new(1., 0., -1.),
+        Vec3::new(-1., 0., -1.),
+        Vec3::new(0., 1., -1.),
+        Vec3::new(0., -1., -1.),
+        Vec3::new(1., 1., 1.),
+        Vec3::new(1., -1., 1.),
+        Vec3::new(-1., 1., 1.),
+        Vec3::new(-1., -1., 1.),
+        Vec3::new(1., 1., -1.),
+        Vec3::new(1., -1., -1.),
+        Vec3::new(-1., 1., -1.),
+        Vec3::new(-1., -1., -1.),
     ];
     if let Some((lo, hi)) = bounds {
         let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
@@ -182,7 +243,6 @@ pub fn samples(
         }
     }
     if let Some(visuals) = visuals {
-        let eye_bevy = space::to_bevy(eye);
         for (_, a, gt, _) in visuals.iter().filter(|(r, _, _, vis)| r.0 == id && vis.get()).take(4) {
             let affine = gt.affine();
             let a_center = Vec3::from(a.center);
@@ -200,7 +260,11 @@ pub fn samples(
             }
         }
     }
-    out
+    if !other_boxes.is_empty() {
+        candidates.sort_by_key(|&(_, occluders, visual)| (occluders, visual));
+    }
+    candidates.truncate(12);
+    candidates.into_iter().map(|(p, _, _)| p).collect()
 }
 
 /// Preview a short walk with a copy of the live character. A candidate
@@ -1126,5 +1190,71 @@ mod tests {
             lagging.poll(3.1, Some(view), eye, player.look_dir(), Some(&new_cross)),
             Observation::Expired
         );
+    }
+
+    #[test]
+    fn t20_samples_ranks_unoccluded_corner_ahead_of_neighbor_visual_box() {
+        use bevy::camera::primitives::Aabb;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let make_aabb = |lo: [f32; 3], hi: [f32; 3]| {
+            let a = space::to_bevy(lo);
+            let b = space::to_bevy(hi);
+            Aabb::from_min_max(a.min(b), a.max(b))
+        };
+
+        for base in [0x0009_2000u32, 0x000A_5000u32] {
+            let target_id = base + 1;
+            let neighbor_id = base + 2;
+            let wall_id = base + 3;
+            let eye = [0.0, 0.0, 100.0];
+
+            // Target item at x=80..90, y=-10..10, z=95..105 (center [85, 0, 100]).
+            // Neighbor visual box overlaps the near/negative-Y half (x=55..75, y=-25..5, z=85..115),
+            // leaving positive-Y corners (y > 5) completely clear of the neighbor's render box.
+            let mut phys = PhysState::default();
+            assert!(phys.world.add_static_box(target_id, [85.0, 0.0, 100.0], [5.0, 10.0, 5.0]));
+            phys.world.update_queries();
+
+            let mut world = World::new();
+            world.insert_resource(phys);
+            world.spawn((
+                crate::RefVisual(target_id),
+                make_aabb([80.0, -10.0, 95.0], [90.0, 10.0, 105.0]),
+                GlobalTransform::IDENTITY,
+                InheritedVisibility::VISIBLE,
+            ));
+            world.spawn((
+                crate::RefVisual(neighbor_id),
+                make_aabb([55.0, -25.0, 85.0], [75.0, 5.0, 115.0]),
+                GlobalTransform::IDENTITY,
+                InheritedVisibility::VISIBLE,
+            ));
+
+            let pts = world
+                .run_system_once(move |mut phys: ResMut<PhysState>, visuals: crate::PickVisuals| {
+                    samples(&mut phys, Some(&visuals), target_id, eye, None)
+                })
+                .unwrap();
+            assert!(!pts.is_empty(), "base={base:#x}: must yield visible sample points");
+            assert!(
+                pts[0][1] > 5.0,
+                "base={base:#x}: first aim point must favor the unoccluded +Y side over the neighbor OBB, got {:?}",
+                pts[0]
+            );
+
+            // Negative control: solid wall between eye and target still yields zero samples.
+            {
+                let mut phys = world.resource_mut::<PhysState>();
+                assert!(phys.world.add_static_box(wall_id, [40.0, 0.0, 100.0], [2.0, 100.0, 100.0]));
+                phys.world.update_queries();
+            }
+            let blocked = world
+                .run_system_once(move |mut phys: ResMut<PhysState>, visuals: crate::PickVisuals| {
+                    samples(&mut phys, Some(&visuals), target_id, eye, None)
+                })
+                .unwrap();
+            assert!(blocked.is_empty(), "base={base:#x}: solid wall must fail closed");
+        }
     }
 }

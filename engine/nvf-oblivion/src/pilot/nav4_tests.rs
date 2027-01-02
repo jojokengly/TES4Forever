@@ -2548,3 +2548,94 @@ fn t10_direct_door_in_reach_and_trim_admit_porch_and_tall_gate_with_negative_con
     )
     .is_none());
 }
+
+#[test]
+fn t19_crosses_refusal_departing_overhang_canopy_and_deep_graze_controls() {
+    for base in [0x0009_5100u32, 0x000A_6100u32] {
+        let mut phys = scene();
+        let well_ref = base + 1;
+        let thin_door = base + 2;
+        let hanging_gate = base + 3;
+        let ankle_bar = base + 4;
+        assert!(phys.world.add_static_box(1, [0., 0., -8.], [600., 600., 8.]));
+        // Wide curved/stepped rim extending to x = -10 (12u of initial rear-capsule
+        // overlap for radius 22 at start [0, 0, 3]) plus overhanging roof canopy
+        // reaching x = -5 at head height (z = 112..128): old 5.4u step stays trapped
+        // while bounded < radius clearance step cleanly separates.
+        assert!(phys.world.add_static_box(well_ref, [-20., 0., 40.], [10., 45., 40.]));
+        let canopy_ref = base + 5;
+        assert!(phys.world.add_static_box(canopy_ref, [-20., 0., 120.], [15., 45., 8.]));
+        phys.world.update_queries();
+
+        let make_path = |pts: Vec<[f32; 3]>| fnv_nav::Path {
+            length: pts.windows(2).map(|w| distance(w[0], w[1])).sum(),
+            legs: vec![fnv_nav::Leg {
+                space: World(7),
+                points: pts,
+                corridor: vec![],
+                door: None,
+                door_stops: vec![],
+                hops: vec![],
+            }],
+            expanded: 1,
+            start_snap: 0.,
+            goal_snap: 0.,
+        };
+        let refused_well = [well_ref, canopy_ref];
+        let params = PathParams {
+            refused_doors: refused_well.to_vec(),
+            ..default()
+        };
+
+        // Positive controls: straight and short (~46u) departures away from deep grazing
+        // rim + overhanging roof canopy are admitted by crosses_refusal_departing.
+        let depart_straight = vec![[0., 0., 3.], [120., 0., 3.]];
+        assert!(crosses_refusal(&mut phys, &depart_straight, &refused_well));
+        assert!(!routing::crosses_refusal_departing(&mut phys, &depart_straight, &refused_well));
+        assert!(routing::admitted(&mut phys, &make_path(depart_straight), &params));
+
+        let depart_short = vec![[0., 0., 3.], [46., 0., 3.]];
+        assert!(!routing::crosses_refusal_departing(&mut phys, &depart_short, &refused_well));
+
+        // Negative control 1: parallel scrape along the refused rim remains strictly blocked.
+        let scrape_parallel = vec![[0., 0., 3.], [0., 100., 3.]];
+        assert!(routing::crosses_refusal_departing(&mut phys, &scrape_parallel, &refused_well));
+        assert!(!routing::admitted(&mut phys, &make_path(scrape_parallel), &params));
+
+        // Negative control 2: approaching from clear ground or grazing on segment 1 blocks.
+        let approach_clear = vec![[60., 0., 3.], [0., 0., 3.]];
+        assert!(routing::crosses_refusal_departing(&mut phys, &approach_clear, &refused_well));
+        let re_enter_seg1 = vec![[0., 0., 3.], [60., 0., 3.], [0., 0., 3.]];
+        assert!(routing::crosses_refusal_departing(&mut phys, &re_enter_seg1, &refused_well));
+
+        // Negative control 3: thin 2u refused door right ahead (inside max_step) blocks.
+        assert!(phys.world.add_static_box(thin_door, [10., 0., 64.], [1., 45., 64.]));
+        phys.world.update_queries();
+        assert!(routing::crosses_refusal_departing(
+            &mut phys,
+            &[[0., 0., 3.], [120., 0., 3.]],
+            &[well_ref, thin_door],
+        ));
+        phys.world.remove_ref(thin_door);
+
+        // Negative control 4: hanging head-height portcullis ahead at x = 15 (z = 108..128,
+        // leaving torso & ankle rays clear) still blocks because clearance step < radius.
+        assert!(phys.world.add_static_box(hanging_gate, [15., 0., 118.], [1., 45., 10.]));
+        phys.world.update_queries();
+        assert!(routing::crosses_refusal_departing(
+            &mut phys,
+            &[[0., 0., 3.], [120., 0., 3.]],
+            &[well_ref, hanging_gate],
+        ));
+        phys.world.remove_ref(hanging_gate);
+
+        // Negative control 5: low ankle-height refused bar ahead (z = 0..16, torso clear) blocks.
+        assert!(phys.world.add_static_box(ankle_bar, [12., 0., 8.], [2., 45., 8.]));
+        phys.world.update_queries();
+        assert!(routing::crosses_refusal_departing(
+            &mut phys,
+            &[[0., 0., 3.], [120., 0., 3.]],
+            &[well_ref, ankle_bar],
+        ));
+    }
+}
