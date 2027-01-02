@@ -684,17 +684,38 @@ pub(crate) fn find_target(
         }
     }
     if let (Some(mut snapshot), Some(frame)) = (snapshot, frame) {
-        *snapshot = aim::PickView::capture(frame.0, new.as_ref(), eye, dir, phys.as_deref());
+        let target_is_door = new.as_ref().is_some_and(|t| is_door_ref(&sim, t.form_id));
+        *snapshot = aim::PickView::capture(
+            frame.0,
+            new.as_ref(),
+            eye,
+            dir,
+            phys.as_deref(),
+            target_is_door,
+        );
     }
     if target.0 != new {
         target.0 = new;
     }
 }
 
+/// Whether `id` resolves to a placed `BaseData::Door(_)` reference in `sim`.
+pub fn is_door_ref(sim: &SimState, id: u32) -> bool {
+    sim.base_of(id)
+        .and_then(|base| sim.forms.get(base))
+        .is_some_and(|f| matches!(f.data, BaseData::Door(_)))
+}
+
+/// Whether `id` is currently an interactive/activatable reference (same predicate
+/// used by `TargetPicker::at` for [`probe_door_behind`]).
+pub fn is_interactive_ref(sim: &SimState, index: &fnv_world::WorldIndex, id: u32) -> bool {
+    describe(sim, index, id).is_some()
+}
+
 /// Inspect ordered collision hits within `first_dist..=first_dist + pick::DOOR_SLACK`
 /// to find a recessed `DOOR` reference behind one or more non-activatable facade/doorframe
 /// solids. Stops immediately if an intervening interactive/activatable reference is hit.
-fn probe_door_behind(
+pub fn probe_door_behind(
     first_dist: f32,
     first_id: Option<u32>,
     hits: impl IntoIterator<Item = (f32, Option<u32>)>,
@@ -810,12 +831,8 @@ impl TargetPicker<'_,'_,'_>{
             _ => None,
         };
         let first = owner(h.owner).filter(|id| mounted_horse != Some(*id));
-        let is_door = |id: u32| {
-            sim.base_of(id)
-                .and_then(|base| sim.forms.get(base))
-                .is_some_and(|f| matches!(f.data, BaseData::Door(_)))
-        };
-        let is_interactive = |id: u32| describe(sim, play.index, id).is_some();
+        let is_door = |id: u32| is_door_ref(sim, id);
+        let is_interactive = |id: u32| is_interactive_ref(sim, play.index, id);
         if !first.is_some_and(is_interactive) {
             let max_probe = (h.distance + pick::DOOR_SLACK).min(REACH);
             let all_hits = p.world.queries().ray_all(eye, dir, max_probe, &filter);

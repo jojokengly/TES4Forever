@@ -14,7 +14,7 @@ pub(super) fn walk(
     let here = h.here();
     w.logical_leg = w.logical_leg.max(p.supervisor.active_leg(p.i));
     p.supervisor.sync_leg(p.i, w.logical_leg);
-    let eligible = w.door_since.is_none()
+    let base_eligible = w.door_since.is_none()
         && w.travel_since.is_none()
         && rev2::owns_walk_clock(
             w.errand.is_some(),
@@ -25,17 +25,22 @@ pub(super) fn walk(
         && w.opening_wait.is_none()
         && w.owner_wait.is_none()
         && w.enable_wait.is_none()
-        && w.scene_last.is_none_or(|last| p.now - last >= SCENE_GAP)
         && !w.contact.entered
         && w.portal_queue.waiting_link().is_none()
-        && w.follower
-            .as_ref()
-            .is_none_or(|f| f.space() == Some(here.space) && !f.holding)
         && !h.in_menu
         && !h.locks.movement
         && !h.locks.looking
         && p.errand.is_none()
         && p.defend.is_none();
+    let eligible = if hard.is_some() {
+        base_eligible
+    } else {
+        base_eligible
+            && w.scene_last.is_none_or(|last| p.now - last >= SCENE_GAP)
+            && w.follower
+                .as_ref()
+                .is_none_or(|f| f.space() == Some(here.space) && !f.holding)
+    };
     if !eligible {
         return None;
     }
@@ -178,6 +183,7 @@ pub(super) fn retry_pick(p: &mut Pilot, h: &mut Hands, a: &mut Aim, miss: &AimMi
         h.player.eye(),
         h.player.look_dir(),
         h.control.crosshair.as_ref(),
+        |id| nvf_play::activate::is_interactive_ref(h.sim, h.world.index, id),
     );
     if matches!(observed, Err(AimMiss::StaleView)) {
         return false;

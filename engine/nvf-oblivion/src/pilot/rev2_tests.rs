@@ -668,7 +668,10 @@ fn rev22_probe(
     let mut pilot = assisted_v2();
     pilot.rev2_frame(0.1, 0.1, true);
     let here = Place {
-        space: Space::World(7),
+        space: match phys.space {
+            nvf_play::phys::cells::Space::Exterior => Space::World(7),
+            nvf_play::phys::cells::Space::Interior(id) => Space::Interior(id),
+        },
         pos: [1600. - distance, 1600., 1.],
     };
     if prior {
@@ -710,6 +713,14 @@ fn rev22_floor() -> nvf_play::phys::PhysState {
     phys
 }
 
+fn rev22_interior_floor() -> nvf_play::phys::PhysState {
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+    let mut phys = rev22_floor();
+    phys.space = Loaded::Interior(7);
+    phys.cells.insert(PhysCell::Interior(7), Default::default());
+    phys
+}
+
 #[test]
 fn rev22_pending_requires_progress_after_commit() {
     let mut phys = rev22_floor();
@@ -729,7 +740,7 @@ fn rev22_pending_requires_progress_after_commit() {
 
 #[test]
 fn rev22_interaction_hint_needs_real_support_and_target() {
-    let mut phys = rev22_floor();
+    let mut phys = rev22_interior_floor();
     assert!(matches!(
         rev22_probe(&mut phys, Reason::Hard, 240., 64., false),
         rev2::Decision::Refuse(_)
@@ -752,7 +763,7 @@ fn rev22_interaction_hint_needs_real_support_and_target() {
     ));
     // A real intermediate deck, more than one step from both the player
     // and the elevated pivot, cannot qualify as the known approach layer.
-    let mut stacked = rev22_floor();
+    let mut stacked = rev22_interior_floor();
     stacked
         .world
         .add_static_box(42, [1600., 1600., 50.], [8., 8., 50.]);
@@ -788,7 +799,7 @@ fn rev22_aim_needs_exposed_first_hit() {
 
 #[test]
 fn rev22_refusal_distinguishes_side_subspace_and_height() {
-    let mut phys = rev22_floor();
+    let mut phys = rev22_interior_floor();
     let d = calibration_probe(&mut phys, 90., Some(fnv_sim::FormId(42)), true, None);
     let rev2::Decision::Refuse(detail) = d else {
         panic!("{d:?}")
@@ -868,4 +879,298 @@ fn rev22_reciprocal_door_seed_stays_on_near_side() {
         );
         assert_eq!(matches!(d, rev2::Decision::Place(_)), allowed, "{d:?}");
     }
+}
+
+#[test]
+fn t04_exterior_static_raised_floor_admitted_and_roofs_rejected() {
+    let mut phys = rev22_floor();
+    let door = calibration_probe(&mut phys, 90., Some(fnv_sim::FormId(42)), true, None);
+    let rev2::Decision::Place(p) = door else {
+        panic!("{door:?}")
+    };
+    assert!(p.at.pos[2] < 5.);
+    let high = calibration_probe(&mut phys, 190., None, false, None);
+    let rev2::Decision::Place(p) = high else {
+        panic!("{high:?}")
+    };
+    assert!(p.at.pos[2] < 5.);
+    assert!(matches!(
+        calibration_probe(&mut phys, 300., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+    // An overhead roof slab above the anchor must reject both the covered floor
+    // beneath it and snapping up onto the roof above the anchor.
+    phys.world
+        .add_static_box(55, [1600., 1600., 180.], [400., 400., 5.]);
+    assert!(matches!(
+        calibration_probe(&mut phys, 90., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+    // Close-range Aim keeps strict floor tolerance on static floors even in exterior worldspaces.
+    let mut aim_phys = rev22_floor();
+    assert!(matches!(
+        rev22_probe(&mut aim_phys, Reason::Aim, 600., 90., false),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn t04_exterior_slope_downward_and_upward_lifts() {
+    let mut phys = open_land();
+    for z in [200., -200.] {
+        let d = calibration_probe(&mut phys, z, None, false, None);
+        assert!(matches!(d, rev2::Decision::Place(_)), "z={z}: {d:?}");
+    }
+    assert!(matches!(
+        calibration_probe(&mut phys, 280., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+    let mut interior = open_land();
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+    interior.space = Loaded::Interior(1);
+    interior
+        .cells
+        .insert(PhysCell::Interior(1), Default::default());
+    assert!(matches!(
+        calibration_probe(&mut interior, 200., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn t04_exterior_load_door_allows_front_porch_but_hinged_and_interior_stay_near_side() {
+    use fnv_sim::{refs::Teleport, FormId};
+    let mut forms = fnv_sim::forms::FormStore::default();
+    forms.sigs.insert(FormId(51), *b"DOOR");
+    let here_pos = [1300., 1600., 1.];
+    let door_pos = [1600., 1600., 1.];
+    let run_case = |interior: bool, has_teleport: bool, with_world: bool| {
+        let mut phys = if interior {
+            rev22_interior_floor()
+        } else {
+            rev22_floor()
+        };
+        // Wall blocking the entire rear (-X) side of the door from `here_pos`,
+        // leaving only the front porch (+X) unobstructed.
+        phys.world
+            .add_static_box(60, [1570., 1600., 60.], [12., 240., 60.]);
+        phys.world.update_queries();
+        let space = if interior {
+            Space::Interior(7)
+        } else {
+            Space::World(7)
+        };
+        let here = Place {
+            space,
+            pos: here_pos,
+        };
+        let at = Place {
+            space,
+            pos: door_pos,
+        };
+        let mut refs = fnv_sim::RefTable::default();
+        let mut source = crate::test_fixtures::placed(42, 51, 7);
+        source.pos = door_pos;
+        if has_teleport {
+            let peer = crate::test_fixtures::placed(43, 51, 8);
+            source.teleport = Some(Teleport {
+                door: peer.id,
+                pos: peer.pos,
+                rot: [0.; 3],
+                no_alarm: false,
+            });
+            refs.refs.insert(peer.id, peer);
+        }
+        refs.refs.insert(source.id, source);
+        let world = fnv_sim::World::new(&forms, &refs, Default::default());
+        let goal = rev2::Boundary {
+            at,
+            target: Some(FormId(42)),
+            door: true,
+            trigger: false,
+            route_length: 0.,
+            tail: None,
+        };
+        let mut pilot = assisted_v2();
+        pilot.rev2_frame(0.1, 0.1, true);
+        pilot.destination_in_world(
+            0,
+            0,
+            Reason::Hard,
+            "door",
+            here,
+            goal,
+            &mut phys,
+            Some(&fnv_nav::PathGrids::default()),
+            &Default::default(),
+            with_world.then_some(&world),
+        )
+    };
+    // Exterior load door resolves front porch (+X) even when approached from behind (-X).
+    let ext_load = run_case(false, true, true);
+    let rev2::Decision::Place(p) = ext_load else {
+        panic!("{ext_load:?}")
+    };
+    assert!(p.at.pos[0] > door_pos[0], "{:?}", p.at.pos);
+    // Exterior hinged door (no XTEL) still enforces near_side and refuses.
+    assert!(matches!(
+        run_case(false, false, true),
+        rev2::Decision::Refuse(_)
+    ));
+    // Interior load door still enforces near_side and refuses.
+    assert!(matches!(
+        run_case(true, true, true),
+        rev2::Decision::Refuse(_)
+    ));
+    // Missing world data fails closed and enforces near_side even on exterior doors.
+    assert!(matches!(
+        run_case(false, true, false),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn t04_exterior_subspace_exits_origin_but_protects_destination_and_interior() {
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+    let mut phys = open_land();
+    let mut grid = fnv_nav::PathGrids::default();
+    // Origin lies inside an exterior SBSP box, while destination is in open worldspace.
+    grid.add_subspace(fnv_nav::pathgrid::SubSpaceVolume::from_placement(
+        44,
+        Space::World(7),
+        [200., 200., 0.],
+        [300., 300., 120.],
+        [0.; 3],
+        1.,
+    ));
+    let d = calibration_probe(&mut phys, 1., None, false, Some(&grid));
+    assert!(matches!(d, rev2::Decision::Place(_)), "{d:?}");
+    // Destination subspace mismatch is still strictly rejected in exterior worldspaces.
+    grid.add_subspace(fnv_nav::pathgrid::SubSpaceVolume::from_placement(
+        45,
+        Space::World(7),
+        [1600., 1600., 0.],
+        [500., 500., 60.],
+        [0.; 3],
+        1.,
+    ));
+    assert!(matches!(
+        calibration_probe(&mut phys, 96., None, false, Some(&grid)),
+        rev2::Decision::Refuse(_)
+    ));
+    // Interior subspace isolation remains strictly enforced against origin SBSP mismatch.
+    let mut interior = open_land();
+    interior.space = Loaded::Interior(7);
+    interior
+        .cells
+        .insert(PhysCell::Interior(7), Default::default());
+    let mut igrid = fnv_nav::PathGrids::default();
+    igrid.add_subspace(fnv_nav::pathgrid::SubSpaceVolume::from_placement(
+        46,
+        Space::Interior(7),
+        [200., 200., 0.],
+        [300., 300., 120.],
+        [0.; 3],
+        1.,
+    ));
+    assert!(matches!(
+        calibration_probe(&mut interior, 1., None, false, Some(&igrid)),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn t04_local_mobility_tangent_fallback_and_cramped_pocket_refusal() {
+    let probe_strip = |half_y: f32| {
+        let mut phys = calibration_world();
+        // Narrow walkway spanning x in [1520, 1529]: only (r=72, turn=0) at x=1528 lands on it,
+        // and stepping 8u straight toward center (x=1536) falls off the edge.
+        phys.world
+            .add_static_box(33, [1524.5, 1600., -10.], [4.5, half_y, 10.]);
+        phys.world.update_queries();
+        let mut pilot = assisted_v2();
+        pilot.rev2_frame(0.1, 0.1, true);
+        let here = Place {
+            space: Space::World(7),
+            pos: [1400., 1600., 1.],
+        };
+        let goal = rev2::Boundary {
+            at: Place {
+                pos: [1600., 1600., 40.],
+                ..here
+            },
+            target: Some(fnv_sim::FormId(42)),
+            door: false,
+            trigger: false,
+            route_length: 0.,
+            tail: None,
+        };
+        pilot.destination(
+            0,
+            0,
+            Reason::Hard,
+            "curb",
+            here,
+            goal,
+            &mut phys,
+            None,
+            &Default::default(),
+        )
+    };
+    // Open tangent walkway along Y succeeds even when forward -dir*8u steps off the curb.
+    let ok = probe_strip(120.);
+    assert!(matches!(ok, rev2::Decision::Place(_)), "{ok:?}");
+    // Tiny cramped pillar where all 3 local 8u directions fail is still refused.
+    let cramped = probe_strip(4.);
+    assert!(matches!(cramped, rev2::Decision::Refuse(_)), "{cramped:?}");
+}
+
+#[test]
+fn t04_recoverable_wait_exhausted_and_oscillating_snag_clock() {
+    use crate::pilot::RouteFailure;
+    let pending = RouteFailure::Pending("door landing");
+    assert!(!rev2::recoverable(&pending));
+    assert!(rev2::recoverable_wait_exhausted(&pending));
+    let wrapped = RouteFailure::Recovery {
+        original: Box::new(RouteFailure::Pending("door surface work")),
+        outcome: "exhausted",
+    };
+    assert!(!rev2::recoverable(&wrapped));
+    assert!(rev2::recoverable_wait_exhausted(&wrapped));
+    let no_transition = RouteFailure::NoTransition {
+        from: world_at(0., 0., 0.).space,
+        to: interior_at(0., 0., 0.).space,
+    };
+    assert!(!rev2::recoverable(&no_transition));
+    assert!(!rev2::recoverable_wait_exhausted(&no_transition));
+    let limited = RouteFailure::SearchLimited {
+        expanded: 100,
+        budget: 100,
+    };
+    assert!(rev2::recoverable(&limited));
+    assert!(rev2::recoverable_wait_exhausted(&limited));
+
+    // Oscillating actionable / !actionable without 24u net movement still hits Snag at 4s.
+    let mut clock = Clock::default();
+    let cfg = Default::default();
+    assert_eq!(clock.advance(1., 1., true, false, [0., 0., 0.], &cfg), None);
+    assert_eq!(clock.advance(1., 1., true, true, [5., 0., 0.], &cfg), None);
+    assert_eq!(
+        clock.advance(1., 1., true, false, [10., 0., 0.], &cfg),
+        None
+    );
+    assert_eq!(
+        clock.advance(1., 1., true, true, [15., 0., 0.], &cfg),
+        Some(Reason::Snag)
+    );
+    // Genuine >= 24u movement resets the snag clock even across !actionable replans.
+    let mut moving = Clock::default();
+    assert_eq!(
+        moving.advance(1., 2., true, false, [0., 0., 0.], &cfg),
+        None
+    );
+    assert_eq!(
+        moving.advance(1., 2., true, true, [30., 0., 0.], &cfg),
+        None
+    );
 }

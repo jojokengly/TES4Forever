@@ -229,6 +229,54 @@ pub struct ModalBoxState {
     pub supervised_journal: bool,
 }
 
+impl ModalBoxState {
+    /// Whether an open TES4 single-button `MessageMenu` (quest journal update,
+    /// faction rank notice, or script OK notice — never a multi-choice prompt or
+    /// perk activate menu) is waiting over an active dialogue.
+    pub fn tes4_dialogue_notice_dismissible(game: &fnv_game::Game<'_>) -> bool {
+        game.is_oblivion()
+            && game.dialogue.is_some()
+            && game.menu == Some(fnv_game::game::menus::MESSAGE)
+            && game.activate_menu.is_none()
+            && game
+                .front_box_state()
+                .is_some_and(|b| b.waiting() && single_actionable_notice(b).is_some())
+    }
+
+    /// Computes whether downstream lookahead should reserve an open `MessageMenu`.
+    ///
+    /// When a TES4 single-button OK notice sits on top of dialogue and holds an
+    /// active speech line (`voice::line_held`), neither `Action::Choose` nor
+    /// `Action::WaitTalk` can advance to any later `CloseMenus`/`WaitMenu` step
+    /// until the blocking notice is dismissed. Preserves `awaits_box` untouched
+    /// for multi-choice prompts, explicit UI steps, non-held dialogue, and
+    /// non-Oblivion games.
+    pub fn effective_awaits_box(
+        actions: &[Action],
+        modal: Self,
+        awaits_box: bool,
+        dialogue_line_held: bool,
+    ) -> bool {
+        if awaits_box
+            && dialogue_line_held
+            && modal.is_oblivion
+            && modal.dialogue_open
+            && modal.message_open
+            && modal.box_waiting
+            && modal.single_notice
+            && modal.supervised_journal
+            && !modal.overlay_active
+            && matches!(
+                actions.first(),
+                Some(Action::Choose { .. } | Action::WaitTalk { .. })
+            )
+        {
+            return false;
+        }
+        awaits_box
+    }
+}
+
 /// Whether `action` is a world-navigation step that stalls while a modal `MessageMenu`
 /// freezes player movement.
 pub fn is_world_walk_step(action: &Action) -> bool {
@@ -1341,6 +1389,7 @@ impl MenuProgress {
             r.teleport.is_some() && game.world.forms.sig(r.base) == Some(*b"DOOR"))
             || !matches!(by, nvf_play::script::ByHand::Default(a)
                 if matches!(a.outcome, fnv_sim::world::Outcome::Locked { .. }))
+            || !super::assisted_interact::transit_lock_can_open(game, door)
         {
             return false;
         }
@@ -1409,6 +1458,44 @@ impl MenuProgress {
         match self {
             Self::Drinking { receipt, .. } => receipt.get().cloned(),
             _ => None,
+        }
+    }
+
+    /// Evaluates live TES4 `Action::SneakActivate` readiness and dispatch,
+    /// mirroring `nvf_play::activate` (`Action::Steal` -> `OpenPickpocket`).
+    ///
+    /// - `Ok(None)`: wait for `enforce_locks` to confirm `game.is_sneaking(PLAYER_REF)`.
+    /// - `Ok(Some(true))`: pickpocketable living actor — caller must emit
+    ///   `OpenPickpocket { victim: target.0 }` (never dialogue).
+    /// - `Ok(Some(false))`: non-actor or `Refusal::NotAllowed` — caller uses
+    ///   ordinary crouched activation.
+    /// - `Err(msg)`: sneaking is locked, live crouch timed out (`> 2.0` s), or
+    ///   `Refusal::CaughtBefore`.
+    pub fn sneak_activate_dispatch(
+        game: &mut fnv_game::Game<'_>,
+        is_actor: bool,
+        target: FormId,
+        sneak_locked: bool,
+        elapsed: f64,
+    ) -> Result<Option<bool>, String> {
+        if sneak_locked {
+            return Err("sneak_activate refused: sneaking is locked".into());
+        }
+        if !game.is_sneaking(FormId::PLAYER_REF) {
+            if elapsed > 2.0 {
+                return Err("sneak_activate timed out waiting for live crouch state".into());
+            }
+            return Ok(None);
+        }
+        if !is_actor {
+            return Ok(Some(false));
+        }
+        match game.pickpocket_refusal(target) {
+            None => Ok(Some(true)),
+            Some(fnv_game::pickpocket::Refusal::CaughtBefore) => {
+                Err("sneak_activate refused: target already caught player pickpocketing".into())
+            }
+            Some(fnv_game::pickpocket::Refusal::NotAllowed) => Ok(Some(false)),
         }
     }
 }
@@ -2437,6 +2524,200 @@ mod tests {
             },
             false
         ));
+    }
+
+    #[test]
+    fn wave1_t02_sneak_activate_dispatch_waits_for_crouch_and_routes_pickpocket() {
+        use crate::same_cell_door_drop_tests::{sub, tes4_grup, tes4_plugin, tes4_rec};
+        use nvf_play::script::ScriptState;
+
+        let npc_base = FormId(0x0000_0801);
+        let npc_ref = FormId(0x0000_0802);
+        let cell_id = FormId(0x0000_0803);
+        let plugin = tes4_plugin(
+            "SneakTest.esm",
+            &[],
+            &[
+                (
+                    b"NPC_",
+                    [
+                        tes4_rec(b"NPC_", 0, FormId::PLAYER_BASE.0, &sub(b"EDID", b"Player\0")),
+                        tes4_rec(b"NPC_", 0, npc_base.0, &sub(b"EDID", b"TestNpc\0")),
+                    ]
+                    .concat(),
+                ),
+                (
+                    b"CELL",
+                    tes4_grup(
+                        0i32.to_le_bytes(),
+                        2,
+                        &tes4_grup(
+                            0i32.to_le_bytes(),
+                            3,
+                            &[
+                                tes4_rec(b"CELL", 0, cell_id.0, &sub(b"EDID", b"TestCell\0")),
+                                tes4_grup(
+                                    cell_id.0.to_le_bytes(),
+                                    6,
+                                    &tes4_grup(
+                                        cell_id.0.to_le_bytes(),
+                                        8,
+                                        &tes4_rec(
+                                            b"ACHR",
+                                            0x0000_0400,
+                                            npc_ref.0,
+                                            &[
+                                                sub(b"EDID", b"TestNpcRef\0"),
+                                                sub(b"NAME", &npc_base.0.to_le_bytes()),
+                                            ]
+                                            .concat(),
+                                        ),
+                                    ),
+                                ),
+                            ]
+                            .concat(),
+                        ),
+                    ),
+                ),
+            ],
+        );
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.new_game();
+        g.player_entered(Some(cell_id));
+
+        // While standing (!is_sneaking): waits cleanly, errors when locked or timed out.
+        assert_eq!(
+            MenuProgress::sneak_activate_dispatch(g, true, npc_ref, false, 0.2),
+            Ok(None)
+        );
+        assert!(MenuProgress::sneak_activate_dispatch(g, true, npc_ref, true, 0.2).is_err());
+        assert!(MenuProgress::sneak_activate_dispatch(g, true, npc_ref, false, 2.5).is_err());
+
+        // Once live simulation confirms crouching, living NPC routes to OpenPickpocket (Some(true)).
+        let mut m = g.motion(FormId::PLAYER_REF);
+        m.sneaking = true;
+        g.set_motion(FormId::PLAYER_REF, m);
+        // Newly asserted sneak lock must fail closed even when previous-frame crouch is still true.
+        assert!(MenuProgress::sneak_activate_dispatch(g, true, npc_ref, true, 0.3).is_err());
+        assert!(MenuProgress::sneak_activate_dispatch(g, false, npc_ref, true, 0.3).is_err());
+        assert_eq!(
+            MenuProgress::sneak_activate_dispatch(g, true, npc_ref, false, 0.3),
+            Ok(Some(true))
+        );
+
+        // Non-actor target falls through to normal crouched activation (Some(false)).
+        assert_eq!(
+            MenuProgress::sneak_activate_dispatch(g, false, npc_ref, false, 0.3),
+            Ok(Some(false))
+        );
+
+        // CaughtBefore victim refuses pickpocket without opening dialogue.
+        g.extra.entry(npc_ref).or_default().caught_pickpocket = true;
+        assert!(MenuProgress::sneak_activate_dispatch(g, true, npc_ref, false, 0.3).is_err());
+
+        // Dead actor (Refusal::NotAllowed) falls through to normal loot activation (Some(false)).
+        g.extra.entry(npc_ref).or_default().caught_pickpocket = false;
+        g.extra.entry(npc_ref).or_default().dead = true;
+        assert_eq!(
+            MenuProgress::sneak_activate_dispatch(g, true, npc_ref, false, 0.3),
+            Ok(Some(false))
+        );
+    }
+
+    #[test]
+    fn wave1_t02_dialogue_single_notice_unblocks_choose_and_preserves_multichoice() {
+        use crate::same_cell_door_drop_tests::{sub, tes4_plugin, tes4_rec};
+        use nvf_play::script::ScriptState;
+
+        let plugin = tes4_plugin(
+            "DialogueNotice.esm",
+            &[],
+            &[(
+                b"NPC_",
+                tes4_rec(b"NPC_", 0, FormId::PLAYER_BASE.0, &sub(b"EDID", b"Player\0")),
+            )],
+        );
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.new_game();
+        g.cfg.modal_message_boxes = true;
+        g.dialogue = Some(fnv_game::dialogue::Conversation {
+            actor: FormId(0x99),
+            through: None,
+            line: None,
+            choices: Vec::new(),
+            topic_list: false,
+            lines: 1,
+            then: None,
+            ending: false,
+        });
+
+        // Single-button non-journal script notice over active dialogue is dismissible.
+        g.run_query(
+            "Begin Function { }\nMessageBoxEx \"Rank updated.|OK\"\nEnd\n",
+            Default::default(),
+        )
+        .unwrap();
+        assert!(ModalBoxState::tes4_dialogue_notice_dismissible(g));
+
+        // Multi-choice prompt (>= 2 buttons) over dialogue is NEVER auto-dismissible.
+        g.close_all_menus();
+        g.run_query(
+            "Begin Function { }\nMessageBoxEx \"Choose?|Yes|No\"\nEnd\n",
+            Default::default(),
+        )
+        .unwrap();
+        assert!(!ModalBoxState::tes4_dialogue_notice_dismissible(g));
+
+        // Held dialogue line during Choose/WaitTalk overrides downstream awaits_box lookahead,
+        // while preserving multi-choice prompts, explicit UI steps, and non-held states.
+        let choose = [
+            Action::Choose {
+                topic: Some("SyntheticTopic".into()),
+                prompt: None,
+                index: None,
+                max_frames: 60,
+                label: None,
+            },
+            Action::CloseMenus {},
+        ];
+        let modal = ModalBoxState {
+            message_open: true,
+            box_waiting: true,
+            single_notice: true,
+            dialogue_open: true,
+            overlay_active: false,
+            is_oblivion: true,
+            in_walk_phase: false,
+            supervised_journal: true,
+        };
+        let eff = ModalBoxState::effective_awaits_box(&choose, modal, true, true);
+        assert!(!eff);
+        assert!(box_auto_dismissible(&choose, modal, eff));
+
+        // Negative control: not held -> awaits_box preserved.
+        assert!(ModalBoxState::effective_awaits_box(&choose, modal, true, false));
+        // Negative control: multi-choice -> awaits_box preserved and not dismissible.
+        let multi = ModalBoxState {
+            single_notice: false,
+            ..modal
+        };
+        assert!(ModalBoxState::effective_awaits_box(&choose, multi, true, true));
+        assert!(!box_auto_dismissible(&choose, multi, false));
+        // Negative control: explicit DismissMessageBoxes step -> awaits_box preserved.
+        let dismiss = [Action::DismissMessageBoxes {
+            max: 1,
+            wait_frames: 10,
+            label: None,
+        }];
+        assert!(ModalBoxState::effective_awaits_box(&dismiss, modal, true, true));
+        // Negative control: non-Oblivion -> awaits_box preserved.
+        let fnv = ModalBoxState {
+            is_oblivion: false,
+            ..modal
+        };
+        assert!(ModalBoxState::effective_awaits_box(&choose, fnv, true, true));
     }
 }
 

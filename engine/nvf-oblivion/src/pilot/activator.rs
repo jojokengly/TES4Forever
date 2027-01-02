@@ -102,6 +102,22 @@ pub fn surface_stance(
     cross: Option<&nvf_play::control::Crosshair>,
     door: bool,
 ) -> bool {
+    surface_stance_inner(phys, grid, here, goal, id, eye, cross, door, false, |_| true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn surface_stance_inner(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::PathGrids,
+    here: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    door: bool,
+    allow_door_behind: bool,
+    is_interactive: impl Fn(u32) -> bool,
+) -> bool {
     if here.space != goal.space
         || !loaded_space(phys, here.space)
         || !phys.ready_at(here.pos)
@@ -158,7 +174,7 @@ pub fn surface_stance(
     } else {
         crate::steering::landing_clear(phys, floor, body.radius, body.height, &[])
     };
-    clear && has_surface(phys, id, eye, cross)
+    clear && has_surface_with_mode(phys, id, eye, cross, allow_door_behind, is_interactive)
 }
 
 /// The reference transform is a scripting origin. Find feet on the loaded
@@ -488,6 +504,93 @@ fn face_step(
     Ok(None)
 }
 
+fn surface_pick_with_mode(
+    phys: &mut nvf_play::phys::PhysState,
+    id: FormId,
+    eye: [f32; 3],
+    look: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    allow_door_behind: bool,
+    is_interactive: impl Fn(u32) -> bool,
+) -> bool {
+    use nvf_play::activate::pick::{choose, DOOR_SLACK, REACH};
+    let owner = |o| match o {
+        fnv_phys::Owner::Ref { form_id, .. } | fnv_phys::Owner::Actor { form_id, .. } => {
+            Some(form_id)
+        }
+        _ => None,
+    };
+    let (origin, dir) = nvf_play::control::Crosshair::ray(cross, eye, look);
+    let mut filter = fnv_phys::Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter
+        .exclude_layers
+        .insert(fnv_phys::layers::INVISIBLE_WALL);
+    filter.exclude.extend(phys.world.held_key());
+    let Some(first) = phys.ray(origin, dir, REACH, filter.clone()) else {
+        return false;
+    };
+    let hit = if choose(
+        Some(nvf_play::activate::pick::RayHit {
+            form_id: owner(first.owner),
+            distance: first.distance,
+        }),
+        [],
+        REACH,
+        |r| r == id.0,
+    )
+    .is_some()
+    {
+        first
+    } else if allow_door_behind {
+        let probe = (first.distance + DOOR_SLACK).min(REACH);
+        let hits = phys.ray_all(origin, dir, probe, filter.clone());
+        let Some(behind) = nvf_play::activate::probe_door_behind(
+            first.distance,
+            owner(first.owner),
+            hits.iter().map(|h| (h.distance, owner(h.owner))),
+            |r| r == id.0,
+            &is_interactive,
+        ) else {
+            return false;
+        };
+        let Some(recessed) = hits.into_iter().find(|h| {
+            owner(h.owner) == Some(id.0) && (h.distance - behind.distance).abs() <= 1e-4
+        }) else {
+            return false;
+        };
+        recessed
+    } else {
+        return false;
+    };
+    let delta = Vec3::from(hit.point) - Vec3::from(eye);
+    let eye_len = delta.length();
+    if !eye_len.is_finite() || eye_len > REACH {
+        return false;
+    }
+    if cross.is_none() || eye_len <= 0.001 {
+        return true;
+    }
+    let eye_dir: [f32; 3] = (delta / eye_len).into();
+    match phys.ray(eye, eye_dir, eye_len, filter.clone()) {
+        None => true,
+        Some(h) if owner(h.owner) == Some(id.0) => true,
+        Some(h) if allow_door_behind => {
+            let probe = (h.distance + DOOR_SLACK).min(REACH);
+            let hits = phys.ray_all(eye, eye_dir, probe, filter);
+            nvf_play::activate::probe_door_behind(
+                h.distance,
+                owner(h.owner),
+                hits.into_iter().map(|b| (b.distance, owner(b.owner))),
+                |r| r == id.0,
+                &is_interactive,
+            )
+            .is_some_and(|behind| behind.form_id == Some(id.0) && behind.distance <= REACH)
+        }
+        Some(_) => false,
+    }
+}
+
 /// A visual bounds hit can precede a wall. Re-pick the actual surface on
 /// the live crosshair and check the distance to that surface from the eye.
 pub fn activator_pick(
@@ -497,44 +600,68 @@ pub fn activator_pick(
     look: [f32; 3],
     cross: Option<&nvf_play::control::Crosshair>,
 ) -> bool {
-    use nvf_play::activate::pick::{choose, REACH};
-    let owner = |o| match o {
-        fnv_phys::Owner::Ref { form_id, .. } => Some(form_id),
-        _ => None,
-    };
-    let (origin, dir) = nvf_play::control::Crosshair::ray(cross, eye, look);
-    let mut filter = fnv_phys::Filter::default();
-    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
-    filter
-        .exclude_layers
-        .insert(fnv_phys::layers::INVISIBLE_WALL);
-    let Some(hit) = phys.ray(origin, dir, REACH, filter.clone()) else {
-        return false;
-    };
-    let delta = Vec3::from(hit.point) - Vec3::from(eye);
-    if delta.length() > REACH
-        || choose(
-            Some(nvf_play::activate::pick::RayHit {
-                form_id: owner(hit.owner),
-                distance: hit.distance,
-            }),
-            [],
-            REACH,
-            |r| r == id.0,
+    surface_pick_with_mode(phys, id, eye, look, cross, false, |_| true)
+}
+
+fn has_surface_with_mode(
+    phys: &mut nvf_play::phys::PhysState,
+    id: FormId,
+    eye: [f32; 3],
+    view: Option<&nvf_play::control::Crosshair>,
+    allow_door_behind: bool,
+    is_interactive: impl Fn(u32) -> bool,
+) -> bool {
+    use nvf_play::control::Crosshair;
+    let try_point = |phys: &mut nvf_play::phys::PhysState, at: [f32; 3]| -> bool {
+        let d = Vec3::from(at) - Vec3::from(eye);
+        let len = d.length();
+        if !len.is_finite() || len < 0.01 {
+            return false;
+        }
+        let look = (d / len).to_array();
+        let proposed = view.map(|v| {
+            let (yaw, pitch) = Crosshair::aim_at(view, eye, at);
+            let (_, cam) =
+                nvf_play::control::third_person_spot(v.pivot, yaw, pitch, v.shoulder, 150.);
+            Crosshair::placed(cam, yaw, pitch, v.pivot)
+        });
+        surface_pick_with_mode(
+            phys,
+            id,
+            eye,
+            look,
+            proposed.as_ref(),
+            allow_door_behind,
+            &is_interactive,
         )
-        .is_none()
+    };
+    if nvf_play::activate::aim::samples(phys, None, id.0, eye, view)
+        .into_iter()
+        .any(|at| try_point(phys, at))
     {
-        return false;
+        return true;
     }
-    cross.is_none()
-        || phys
-            .ray(
-                eye,
-                delta.normalize_or_zero().into(),
-                (delta.length() + 1.).min(REACH),
-                filter,
-            )
-            .is_some_and(|h| owner(h.owner) == Some(id.0))
+    if allow_door_behind {
+        if let Some((lo, hi)) = phys.world.ref_collision_box(id.0) {
+            let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+            let center = (lo + hi) * 0.5;
+            let half = (hi - lo) * 0.45;
+            for offset in [
+                Vec3::ZERO,
+                Vec3::Z,
+                -Vec3::Z,
+                Vec3::X,
+                -Vec3::X,
+                Vec3::Y,
+                -Vec3::Y,
+            ] {
+                if try_point(phys, (center + half * offset).to_array()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn has_surface(
@@ -543,19 +670,7 @@ pub fn has_surface(
     eye: [f32; 3],
     view: Option<&nvf_play::control::Crosshair>,
 ) -> bool {
-    use nvf_play::control::Crosshair;
-    nvf_play::activate::aim::samples(phys, None, id.0, eye, view)
-        .into_iter()
-        .any(|at| {
-            let look = (Vec3::from(at) - Vec3::from(eye)).normalize().to_array();
-            let proposed = view.map(|v| {
-                let (yaw, pitch) = Crosshair::aim_at(view, eye, at);
-                let (_, cam) =
-                    nvf_play::control::third_person_spot(v.pivot, yaw, pitch, v.shoulder, 150.);
-                Crosshair::placed(cam, yaw, pitch, v.pivot)
-            });
-            activator_pick(phys, id, eye, look, proposed.as_ref())
-        })
+    has_surface_with_mode(phys, id, eye, view, false, |_| true)
 }
 
 /// Reach the reciprocal side of an exterior door without treating the
@@ -736,6 +851,51 @@ impl DoorSearch {
     /// Keep legacy request identity unless the supervised TES4 pilot opts in.
     pub fn retain_exterior_on_view_change(&mut self, enabled: bool) {
         self.retain_exterior_on_view_change = enabled;
+    }
+
+    /// Re-pick a surface on the live crosshair, mirroring `TargetPicker::at`'s
+    /// `BaseData::Door(_)` + `probe_door_behind` non-interactive first-hit rule
+    /// only when `allow_door_behind` is true.
+    pub fn surface_pick(
+        phys: &mut nvf_play::phys::PhysState,
+        id: FormId,
+        eye: [f32; 3],
+        look: [f32; 3],
+        cross: Option<&nvf_play::control::Crosshair>,
+        allow_door_behind: bool,
+        is_interactive: impl Fn(u32) -> bool,
+    ) -> bool {
+        surface_pick_with_mode(phys, id, eye, look, cross, allow_door_behind, is_interactive)
+    }
+
+    /// Physical stance witness mirroring `TargetPicker::at`'s `probe_door_behind`
+    /// non-interactive first-hit rule when `allow_door_behind` is true for a
+    /// verified `BaseData::Door(_)` target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_stance(
+        phys: &mut nvf_play::phys::PhysState,
+        grid: &fnv_nav::PathGrids,
+        here: Place,
+        goal: Place,
+        id: FormId,
+        eye: [f32; 3],
+        cross: Option<&nvf_play::control::Crosshair>,
+        door: bool,
+        allow_door_behind: bool,
+        is_interactive: impl Fn(u32) -> bool,
+    ) -> bool {
+        surface_stance_inner(
+            phys,
+            grid,
+            here,
+            goal,
+            id,
+            eye,
+            cross,
+            door,
+            allow_door_behind,
+            is_interactive,
+        )
     }
 
     pub fn reset(&mut self) {
@@ -1305,5 +1465,161 @@ mod tests {
             Err(RouteFailure::Pending("door footprint"))
         ));
         assert_eq!(fallback_calls, 0);
+    }
+
+    #[test]
+    fn wave1_t02_door_surface_pick_accepts_recessed_door_and_rejects_interactive_or_walls() {
+        let mut phys = PhysState::default();
+        let frame_id = FormId(0x0009_0100);
+        let door_id = FormId(0x0009_0101);
+        let eye = [0.0, 0.0, 112.0];
+        let look = [1.0, 0.0, 0.0];
+
+        // Doorframe sits at x=116..118, recessed door slab at x=126..130 (gap 10 <= DOOR_SLACK 16).
+        assert!(phys
+            .world
+            .add_static_box(frame_id.0, [117.0, 0.0, 112.0], [1.0, 40.0, 80.0]));
+        assert!(phys
+            .world
+            .add_static_box(door_id.0, [128.0, 0.0, 112.0], [2.0, 40.0, 80.0]));
+        phys.world.update_queries();
+
+        // Recessed door behind non-interactive doorframe passes door-aware surface_pick and has_surface_with_mode.
+        assert!(DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            None,
+            true,
+            |id| id == door_id.0,
+        ));
+        assert!(has_surface_with_mode(
+            &mut phys,
+            door_id,
+            eye,
+            None,
+            true,
+            |id| id == door_id.0,
+        ));
+
+        // Negative control 1: verified door behind an INTERACTIVE blocker (NPC/container/door)
+        // within DOOR_SLACK MUST fail closed.
+        assert!(!DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            None,
+            true,
+            |id| id == frame_id.0 || id == door_id.0,
+        ));
+        assert!(!has_surface_with_mode(
+            &mut phys,
+            door_id,
+            eye,
+            None,
+            true,
+            |id| id == frame_id.0 || id == door_id.0,
+        ));
+
+        // Negative control 2: non-door activator_pick stays strict and fails closed behind the frame.
+        assert!(!activator_pick(&mut phys, door_id, eye, look, None));
+        assert!(!DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            None,
+            false,
+            |id| id == door_id.0,
+        ));
+
+        // Negative control 3: wall further than DOOR_SLACK (26 u before door) fails closed even for doors.
+        phys.world.remove_ref(frame_id.0);
+        assert!(phys
+            .world
+            .add_static_box(frame_id.0, [99.0, 0.0, 112.0], [1.0, 40.0, 80.0]));
+        phys.world.update_queries();
+        assert!(!DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            None,
+            true,
+            |id| id == door_id.0,
+        ));
+        assert!(!has_surface_with_mode(
+            &mut phys,
+            door_id,
+            eye,
+            None,
+            true,
+            |id| id == door_id.0,
+        ));
+
+        // Negative control 4: 3rd-person shoulder ray sees the door directly while the eye ray hits
+        // an INTERACTIVE blocker within DOOR_SLACK -> MUST fail closed.
+        phys.world.remove_ref(frame_id.0);
+        // Blocker at x=116..118, y=24..28 sits on the eye=[0,0]->hit=[126,30] ray (~10 u before door)
+        // while staying clear of the shoulder camera ray at y=30.
+        assert!(phys
+            .world
+            .add_static_box(frame_id.0, [117.0, 26.0, 112.0], [1.0, 2.0, 80.0]));
+        phys.world.update_queries();
+        let cross = nvf_play::control::Crosshair {
+            camera: [0.0, 30.0, 112.0],
+            dir: [1.0, 0.0, 0.0],
+            pivot: eye,
+            shoulder: [30.0, 0.0],
+        };
+        assert!(!DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            Some(&cross),
+            true,
+            |id| id == frame_id.0 || id == door_id.0,
+        ));
+        // If that thin near-door frame is non-interactive, the eye ray passes via DOOR_SLACK.
+        assert!(DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            Some(&cross),
+            true,
+            |id| id == door_id.0,
+        ));
+
+        // Negative control 5: 3rd-person shoulder ray sees the door around a corner while eye ray is blocked by a wall.
+        phys.world.remove_ref(frame_id.0);
+        assert!(phys
+            .world
+            .add_static_box(frame_id.0, [50.0, 12.0, 112.0], [4.0, 8.0, 80.0]));
+        phys.world.update_queries();
+        assert!(!DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            Some(&cross),
+            true,
+            |id| id == door_id.0,
+        ));
+        // Removing the corner wall makes the 3rd-person unobstructed hit pass cleanly.
+        phys.world.remove_ref(frame_id.0);
+        phys.world.update_queries();
+        assert!(DoorSearch::surface_pick(
+            &mut phys,
+            door_id,
+            eye,
+            look,
+            Some(&cross),
+            true,
+            |id| id == door_id.0,
+        ));
     }
 }

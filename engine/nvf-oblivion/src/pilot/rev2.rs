@@ -54,17 +54,20 @@ impl Clock {
         if !playable {
             return None;
         }
-        if !actionable {
-            self.pending += wall.max(0.);
-            return (self.pending >= cfg.pending_seconds).then_some(Reason::Pending);
-        }
-        self.pending = 0.;
         let origin = self.origin.get_or_insert(feet);
         self.motion += sim.max(0.);
         if Vec3::from(feet).distance(Vec3::from(*origin)) >= cfg.stall_min_progress {
             *origin = feet;
             self.motion = 0.;
         }
+        if !actionable {
+            self.pending += wall.max(0.);
+            if self.pending >= cfg.pending_seconds {
+                return Some(Reason::Pending);
+            }
+            return (self.motion >= cfg.stall_seconds).then_some(Reason::Snag);
+        }
+        self.pending = 0.;
         (self.motion >= cfg.stall_seconds).then_some(Reason::Snag)
     }
 }
@@ -203,7 +206,7 @@ pub fn footing(
     )
 }
 
-const TERRAIN_RANGE: f32 = 128.;
+const TERRAIN_RANGE: f32 = 256.;
 
 fn probe_footing(
     phys: &mut PhysState,
@@ -225,8 +228,9 @@ fn probe_footing(
         rejected.stand += 1;
         None
     })?;
+    let step = body.stair_step_height.max(body.step_height) + body.skin;
     let dz = (feet[2] - expected_z).abs();
-    let elevated = dz > body.stair_step_height.max(body.step_height) + body.skin;
+    let elevated = dz > step;
     if !dz.is_finite() || (elevated && (!terrain || dz > TERRAIN_RANGE)) {
         rejected.layer += 1;
         rejected.height += 1;
@@ -255,7 +259,7 @@ fn probe_footing(
         fnv_phys::Owner::Terrain { .. } => {}
         fnv_phys::Owner::Ref {
             form_id, object, ..
-        } if !elevated
+        } if (!elevated || (terrain && feet[2] <= expected_z + step))
             && !phys.world.ref_object_keyframed(form_id, object)
             && !phys.doors.contains_key(&form_id) => {}
         _ => {
@@ -266,16 +270,25 @@ fn probe_footing(
             return None;
         }
     }
-    // Only relax the anchor height on open land. A bridge, roof or other
-    // intervening support above the landing invalidates the wider search.
-    if elevated
-        && phys
-            .ground_below(feet, body.height + (expected_z - feet[2]).max(0.), 12.)
-            .is_none_or(|top| !same_support(top.owner, snap.owner))
-    {
-        rejected.overhead += 1;
-        rejected.height += 1;
-        return None;
+    // Only relax the anchor height under open sky. A bridge, roof, ceiling or
+    // upper slab (even on the same static mesh) invalidates the wider search.
+    if elevated {
+        let headroom = body.height + (expected_z - feet[2]).max(0.);
+        let mut ceil_filter = super::player_filter(phys);
+        ceil_filter.no_dynamic = true;
+        let ceil_start = [feet[0], feet[1], feet[2] + body.radius];
+        let ceil_reach = (headroom - body.radius).max(body.skin);
+        if phys.ground_below(feet, headroom, 12.).is_none_or(|top| {
+            !same_support(top.owner, snap.owner)
+                || (top.point[2] - snap.point[2]).abs() > body.skin + 0.5
+        }) || phys
+            .ray(ceil_start, [0., 0., 1.], ceil_reach, ceil_filter)
+            .is_some()
+        {
+            rejected.overhead += 1;
+            rejected.height += 1;
+            return None;
+        }
     }
     let mut filter = super::player_filter(phys);
     filter.no_dynamic = true;
@@ -471,7 +484,9 @@ impl Objective<'_> {
                 return Err("target interaction refused");
             }
         }
-        if self.grid.is_some_and(|g| !g.same_subspace_places(here, at)) {
+        if matches!(here.space, Space::Interior(_))
+            && self.grid.is_some_and(|g| !g.same_subspace_places(here, at))
+        {
             return Err("unresolved directed subspace boundary");
         }
         for (&raw, d) in &phys.doors {
@@ -543,6 +558,18 @@ pub fn recoverable(error: &super::RouteFailure) -> bool {
         SearchLimited { .. } | NoValidApproach { .. } | Native(_) => true,
         Blocked { .. } => error.walk_miss(),
         NoTransition { .. } | Pending(_) => false,
+    }
+}
+
+/// Like [`recoverable`], but also admits an exhausted planner wait
+/// (`RouteFailure::Pending`) once the caller's bounded wait budget is spent.
+pub fn recoverable_wait_exhausted(error: &super::RouteFailure) -> bool {
+    use super::RouteFailure::*;
+    match error {
+        Pending(_) => true,
+        Recovery { original, .. } => recoverable_wait_exhausted(original),
+        RuntimeMiss { fallback, .. } => recoverable_wait_exhausted(fallback),
+        other => recoverable(other),
     }
 }
 
@@ -729,7 +756,7 @@ impl MovementSupervisor {
             let terrain =
                 matches!(here.space, Space::World(_)) && why != Reason::Aim && !boundary.trigger;
             let lifts: &[f32] = if terrain {
-                &[0., 24., -24., TERRAIN_RANGE]
+                &[0., 32., -32., 96., -96., 192., -192.]
             } else {
                 &[0., 24., -24.]
             };
@@ -793,29 +820,18 @@ impl MovementSupervisor {
                 let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
                 (raw, dir, p.pos[2], &[0.][..], false)
             });
+            let exterior_load_door = matches!(here.space, Space::World(_))
+                && boundary.door
+                && world.is_some_and(|w| {
+                    boundary
+                        .target
+                        .and_then(|id| w.placed.get(id))
+                        .is_some_and(|r| r.teleport.is_some())
+                });
+            let enforce_near_side = boundary.trigger || (boundary.door && !exterior_load_door);
             for (raw, dir, support_z, lifts, terrain) in seed.into_iter().chain(rings) {
-                if (boundary.door || boundary.trigger)
-                    && !near_side(here.pos, center, raw.to_array())
-                {
+                if enforce_near_side && !near_side(here.pos, center, raw.to_array()) {
                     rejected.side += 1;
-                    rejected.boundary += 1;
-                    continue;
-                }
-                if grid.is_some_and(|g| {
-                    !g.same_subspace_places(
-                        here,
-                        Place {
-                            pos: raw.to_array(),
-                            ..here
-                        },
-                    ) || !g.segment_respects_subspaces_places(
-                        Place {
-                            pos: raw.to_array(),
-                            ..here
-                        },
-                        at,
-                    )
-                }) {
                     rejected.boundary += 1;
                     continue;
                 }
@@ -833,7 +849,8 @@ impl MovementSupervisor {
                     };
                     let landed = Place { pos: feet, ..here };
                     if grid.is_some_and(|g| {
-                        !g.same_subspace_places(here, landed)
+                        (matches!(here.space, Space::Interior(_))
+                            && !g.same_subspace_places(here, landed))
                             || !g.segment_respects_subspaces_places(landed, at)
                     }) {
                         rejected.boundary += 1;
@@ -863,14 +880,42 @@ impl MovementSupervisor {
                         }
                     }
                     let body = nvf_play::player::safe::params(phys);
-                    let end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
-                    if !phys.ready_near(end, body.radius)
-                        || !phys.water_safe(feet, end)
-                        || !super::safe_walk(phys, feet, end)
-                        || triggers.volumes().any(|s| {
-                            super::swept_trigger_intersects(s, feet, end, body.radius, body.height)
-                        })
-                    {
+                    let stride_ok = |phys: &mut PhysState, step: Vec2| {
+                        let end = (Vec3::from(feet) + (step * 8.).extend(0.)).to_array();
+                        phys.ready_near(end, body.radius)
+                            && phys.water_safe(feet, end)
+                            && super::safe_walk(phys, feet, end)
+                            && !triggers.volumes().any(|s| {
+                                super::swept_trigger_intersects(
+                                    s,
+                                    feet,
+                                    end,
+                                    body.radius,
+                                    body.height,
+                                )
+                            })
+                    };
+                    let forward_end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
+                    let forward_trigger_hit = triggers.volumes().any(|s| {
+                        super::swept_trigger_intersects(
+                            s,
+                            feet,
+                            forward_end,
+                            body.radius,
+                            body.height,
+                        )
+                    });
+                    let mobile = if forward_trigger_hit {
+                        false
+                    } else if stride_ok(phys, -dir) {
+                        true
+                    } else if !boundary.trigger && !coordinate && !is_tail {
+                        let left = Vec2::new(-dir.y, dir.x);
+                        stride_ok(phys, left) || stride_ok(phys, -left)
+                    } else {
+                        false
+                    };
+                    if !mobile {
                         rejected.route += 1;
                         continue;
                     }

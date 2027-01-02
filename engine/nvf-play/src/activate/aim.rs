@@ -277,6 +277,13 @@ impl PickWindow {
         self.issued = Some((frame, direction));
     }
 
+    /// Discard any previously issued frame and pending deadline after a stance
+    /// adjustment or mode transition so the next observation starts fresh.
+    pub fn reset(&mut self) {
+        self.issued = None;
+        self.missing_since = None;
+    }
+
     pub fn poll(
         &mut self,
         now: f64,
@@ -310,6 +317,7 @@ pub struct PickView {
     origin: [f32; 3],
     dir: [f32; 3],
     actor: Option<[f32; 3]>,
+    target_is_door: bool,
 }
 
 #[derive(Debug)]
@@ -325,6 +333,32 @@ pub enum AimMiss {
     StaleView,
 }
 
+/// Maximum 1-frame live actor feet displacement (game units) still treated as
+/// continuous motion rather than a teleport or departure. Covers walking and
+/// running actors even at low frame rates while failing closed on MoveTo or despawn.
+const ACTOR_FRAME_STEP: f32 = 16.0;
+
+fn actor_frame_shift(captured: Option<[f32; 3]>, current: Option<[f32; 3]>) -> Option<Vec3> {
+    match (captured, current) {
+        (None, None) => Some(Vec3::ZERO),
+        (Some(before), Some(after)) => {
+            if !before.iter().all(|v| v.is_finite()) || !after.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            let shift = Vec3::from(after) - Vec3::from(before);
+            (shift.length_squared() <= ACTOR_FRAME_STEP * ACTOR_FRAME_STEP).then_some(shift)
+        }
+        _ => None,
+    }
+}
+
+fn hit_owner_id(owner: Owner) -> Option<u32> {
+    match owner {
+        Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } => Some(form_id),
+        _ => None,
+    }
+}
+
 impl PickView {
     pub(super) fn capture(
         frame: u32,
@@ -332,6 +366,7 @@ impl PickView {
         origin: [f32; 3],
         dir: [f32; 3],
         phys: Option<&PhysState>,
+        target_is_door: bool,
     ) -> Self {
         Self {
             frame,
@@ -339,6 +374,7 @@ impl PickView {
             dir,
             pick: target.map(|t| (t.form_id, t.distance, t.source)),
             actor: target.and_then(|t| phys?.world.actor_volume(t.form_id).map(|v| v.feet)),
+            target_is_door: target.is_some() && target_is_door,
         }
     }
 
@@ -348,6 +384,7 @@ impl PickView {
 
     /// Classify only the published target for this decision. Nothing
     /// from a previous attempt is carried into an empty observation.
+    #[allow(clippy::too_many_arguments)]
     pub fn check(
         view: Option<Self>,
         phys: &mut PhysState,
@@ -356,6 +393,7 @@ impl PickView {
         eye: [f32; 3],
         look: [f32; 3],
         cross: Option<&crate::control::Crosshair>,
+        is_interactive: impl Fn(u32) -> bool,
     ) -> Result<(), AimMiss> {
         let view = view.ok_or(AimMiss::StaleView)?;
         if picked.is_none() && !view.matches_ray(eye, look, cross) {
@@ -372,7 +410,7 @@ impl PickView {
                 distance: t.distance,
             });
         }
-        view.confirm(phys, t, eye, look, cross)
+        view.confirm(phys, t, eye, look, cross, is_interactive)
     }
 
     fn matches_ray(
@@ -393,13 +431,27 @@ impl PickView {
         eye: [f32; 3],
         look: [f32; 3],
         cross: Option<&crate::control::Crosshair>,
+        is_interactive: impl Fn(u32) -> bool,
     ) -> Result<(), AimMiss> {
-        if self.actor != phys.world.actor_volume(target.form_id).map(|v| v.feet)
-            || !self.matches_ray(eye, look, cross)
-        {
+        let Some(actor_shift) = actor_frame_shift(
+            self.actor,
+            phys.world.actor_volume(target.form_id).map(|v| v.feet),
+        ) else {
+            return Err(AimMiss::StaleView);
+        };
+        if !self.matches_ray(eye, look, cross) {
             return Err(AimMiss::StaleView);
         }
-        eye_check(phys, target, eye, self.origin, self.dir)
+        eye_check(
+            phys,
+            target,
+            eye,
+            self.origin,
+            self.dir,
+            actor_shift,
+            self.target_is_door,
+            is_interactive,
+        )
     }
 }
 
@@ -409,19 +461,25 @@ pub fn reachable_pick(
     eye: [f32; 3],
     look: [f32; 3],
     cross: Option<&crate::control::Crosshair>,
+    target_is_door: bool,
+    is_interactive: impl Fn(u32) -> bool,
 ) -> bool {
     let (o, d) = crate::control::Crosshair::ray(cross, eye, look);
-    eye_check(phys, target, eye, o, d).is_ok()
+    eye_check(phys, target, eye, o, d, Vec3::ZERO, target_is_door, is_interactive).is_ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn eye_check(
     phys: &mut PhysState,
     target: &Targeted,
     eye: [f32; 3],
     o: [f32; 3],
     d: [f32; 3],
+    actor_shift: Vec3,
+    target_is_door: bool,
+    is_interactive: impl Fn(u32) -> bool,
 ) -> Result<(), AimMiss> {
-    let delta = Vec3::from(o) + Vec3::from(d) * target.distance - Vec3::from(eye);
+    let delta = Vec3::from(o) + Vec3::from(d) * target.distance + actor_shift - Vec3::from(eye);
     let len = delta.length();
     if !len.is_finite() || !target.distance.is_finite() || target.distance < 0. {
         return Err(AimMiss::StaleView);
@@ -432,14 +490,308 @@ fn eye_check(
     if len <= 0.001 {
         return Ok(());
     }
+    let dir: [f32; 3] = (delta / len).into();
     let mut filter = Filter::default();
     filter.exclude_layers.insert(layers::TRIGGER);
     filter.exclude_layers.insert(layers::INVISIBLE_WALL);
-    if phys
-        .ray(eye, (delta / len).into(), len, filter)
-        .is_some_and(|h| !owns_hit(h.owner, target.form_id))
-    {
-        return Err(AimMiss::MatchingBlocked);
+    filter.exclude.extend(phys.world.held_key());
+    let Some(hit) = phys.ray(eye, dir, len, filter.clone()) else {
+        return Ok(());
+    };
+    if owns_hit(hit.owner, target.form_id) {
+        return Ok(());
     }
-    Ok(())
+    // `TargetPicker::at` promotes a recessed `BaseData::Door(_)` collider within
+    // `pick::DOOR_SLACK` behind non-interactive doorframe/facade solids as
+    // `Source::Collision` (#1339). Reuse `probe_door_behind` directly so containers,
+    // `Source::Bounds`, thick walls, and interactive blockers all fail closed.
+    if target.source == Source::Collision && target_is_door {
+        let first_id = hit_owner_id(hit.owner);
+        let probe = (hit.distance + pick::DOOR_SLACK).min(REACH);
+        let hits = phys.ray_all(eye, dir, probe, filter);
+        if super::probe_door_behind(
+            hit.distance,
+            first_id,
+            hits.into_iter().map(|h| (h.distance, hit_owner_id(h.owner))),
+            |id| id == target.form_id,
+            is_interactive,
+        )
+        .is_some_and(|behind| behind.form_id == Some(target.form_id) && behind.distance <= REACH)
+        {
+            return Ok(());
+        }
+    }
+    Err(AimMiss::MatchingBlocked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(form_id: u32, distance: f32, source: Source, action: Action) -> Targeted {
+        Targeted {
+            form_id,
+            name: "Synthetic".into(),
+            action,
+            distance,
+            source,
+            crime: false,
+            empty: false,
+            through: None,
+        }
+    }
+
+    #[test]
+    fn wave1_t02_pick_view_accepts_one_frame_actor_step_and_rejects_departures() {
+        let mut phys = PhysState::default();
+        let actor_id = 0x0009_0001;
+        let eye = [0.0, 0.0, 112.0];
+        let dir = [1.0, 0.0, 0.0];
+        let vol = fnv_phys::HitVolume {
+            feet: [100.0, 0.0, 0.0],
+            radius: 20.0,
+            height: 128.0,
+            dead: false,
+        };
+        phys.world.set_actor_volume(actor_id, vol);
+        phys.world.update_queries();
+        let picked = target(actor_id, 80.0, Source::Collision, Action::Talk);
+        let view = PickView::capture(10, Some(&picked), eye, dir, Some(&phys), false);
+
+        // 1-frame live micro-step within ACTOR_FRAME_STEP and REACH confirms cleanly.
+        phys.world.set_actor_volume(
+            actor_id,
+            fnv_phys::HitVolume {
+                feet: [103.5, 1.5, 0.0],
+                ..vol
+            },
+        );
+        phys.world.update_queries();
+        assert!(PickView::check(
+            Some(view),
+            &mut phys,
+            Some(&picked),
+            actor_id,
+            eye,
+            dir,
+            None,
+            |_| false,
+        )
+        .is_ok());
+
+        // Teleport / large displacement (> ACTOR_FRAME_STEP) still fails closed as StaleView.
+        phys.world.set_actor_volume(
+            actor_id,
+            fnv_phys::HitVolume {
+                feet: [125.0, 0.0, 0.0],
+                ..vol
+            },
+        );
+        phys.world.update_queries();
+        assert!(matches!(
+            PickView::check(
+                Some(view),
+                &mut phys,
+                Some(&picked),
+                actor_id,
+                eye,
+                dir,
+                None,
+                |_| false,
+            ),
+            Err(AimMiss::StaleView)
+        ));
+
+        // Stepping past REACH on the next frame fails closed as MatchingOutOfEyeReach.
+        let near_edge = target(actor_id, 146.0, Source::Collision, Action::Talk);
+        phys.world.set_actor_volume(
+            actor_id,
+            fnv_phys::HitVolume {
+                feet: [166.0, 0.0, 0.0],
+                ..vol
+            },
+        );
+        phys.world.update_queries();
+        let edge_view = PickView::capture(11, Some(&near_edge), eye, dir, Some(&phys), false);
+        phys.world.set_actor_volume(
+            actor_id,
+            fnv_phys::HitVolume {
+                feet: [174.0, 0.0, 0.0],
+                ..vol
+            },
+        );
+        phys.world.update_queries();
+        assert!(matches!(
+            PickView::check(
+                Some(edge_view),
+                &mut phys,
+                Some(&near_edge),
+                actor_id,
+                eye,
+                dir,
+                None,
+                |_| false,
+            ),
+            Err(AimMiss::MatchingOutOfEyeReach(_))
+        ));
+
+        // Despawned / removed actor volume still fails closed as StaleView.
+        phys.world.remove_actor_volume(actor_id);
+        phys.world.update_queries();
+        assert!(matches!(
+            PickView::check(
+                Some(view),
+                &mut phys,
+                Some(&picked),
+                actor_id,
+                eye,
+                dir,
+                None,
+                |_| false,
+            ),
+            Err(AimMiss::StaleView)
+        ));
+    }
+
+    #[test]
+    fn wave1_t02_pick_window_reset_prevents_post_retry_false_expiry() {
+        let eye = [0.0, 0.0, 112.0];
+        let dir = [1.0, 0.0, 0.0];
+        let mut window = PickWindow::default();
+        // Pre-retry poll seeds missing_since at t=1.0.
+        assert_eq!(window.poll(1.0, None, eye, dir, None), Observation::Pending);
+        window.issue(5, dir);
+        // Without reset, polling 2.5 s later with an old frame expires immediately.
+        let mut stale = PickWindow::default();
+        assert_eq!(stale.poll(1.0, None, eye, dir, None), Observation::Pending);
+        assert_eq!(stale.poll(3.5, None, eye, dir, None), Observation::Expired);
+
+        // After a stance retry calls reset(), the post-retry observation starts a fresh window.
+        window.reset();
+        assert_eq!(window.poll(3.5, None, eye, dir, None), Observation::Pending);
+        window.issue(42, dir);
+        let picked = target(0x0009_0002, 80.0, Source::Collision, Action::Activate);
+        let view = PickView::capture(42, Some(&picked), eye, dir, None, false);
+        assert_eq!(window.poll(3.6, Some(view), eye, dir, None), Observation::Ready);
+    }
+
+    #[test]
+    fn wave1_t02_eye_check_allows_recessed_door_collision_and_rejects_containers_interactive_or_walls() {
+        let mut phys = PhysState::default();
+        let frame_id = 0x0009_0010;
+        let door_id = 0x0009_0011;
+        let eye = [0.0, 0.0, 112.0];
+        let dir = [1.0, 0.0, 0.0];
+
+        // Non-activatable doorframe face at x=116..118, recessed door slab at x=126..130 (gap 10 <= DOOR_SLACK 16).
+        assert!(phys.world.add_static_box(frame_id, [117.0, 0.0, 112.0], [1.0, 40.0, 80.0]));
+        assert!(phys.world.add_static_box(door_id, [128.0, 0.0, 112.0], [2.0, 40.0, 80.0]));
+        phys.world.update_queries();
+
+        let door_col = target(door_id, 126.0, Source::Collision, Action::Travel { to: Some("Dest".into()) });
+        let view_col = PickView::capture(20, Some(&door_col), eye, dir, Some(&phys), true);
+        assert!(PickView::check(
+            Some(view_col),
+            &mut phys,
+            Some(&door_col),
+            door_id,
+            eye,
+            dir,
+            None,
+            |id| id == door_id,
+        )
+        .is_ok());
+
+        // Negative control 1: verified BaseData::Door(_) behind an INTERACTIVE blocker (NPC/container/door)
+        // within DOOR_SLACK MUST fail closed.
+        assert!(matches!(
+            PickView::check(
+                Some(view_col),
+                &mut phys,
+                Some(&door_col),
+                door_id,
+                eye,
+                dir,
+                None,
+                |id| id == frame_id || id == door_id,
+            ),
+            Err(AimMiss::MatchingBlocked)
+        ));
+
+        // Negative control 2: containers sharing Action::Open / Unlock / Locked (`target_is_door = false`)
+        // behind a non-interactive facade within DOOR_SLACK MUST fail closed.
+        for container_action in [
+            Action::Open,
+            Action::Unlock,
+            Action::Locked { level: 25 },
+        ] {
+            let cont = target(door_id, 126.0, Source::Collision, container_action);
+            let view_cont = PickView::capture(23, Some(&cont), eye, dir, Some(&phys), false);
+            assert!(matches!(
+                PickView::check(
+                    Some(view_cont),
+                    &mut phys,
+                    Some(&cont),
+                    door_id,
+                    eye,
+                    dir,
+                    None,
+                    |id| id == door_id,
+                ),
+                Err(AimMiss::MatchingBlocked)
+            ));
+        }
+
+        // Negative control 3: visual-bounds pick behind the exact same doorframe stays blocked.
+        let door_bounds = target(door_id, 126.0, Source::Bounds, Action::Travel { to: Some("Dest".into()) });
+        let view_bounds = PickView::capture(21, Some(&door_bounds), eye, dir, Some(&phys), true);
+        assert!(matches!(
+            PickView::check(
+                Some(view_bounds),
+                &mut phys,
+                Some(&door_bounds),
+                door_id,
+                eye,
+                dir,
+                None,
+                |id| id == door_id,
+            ),
+            Err(AimMiss::MatchingBlocked)
+        ));
+
+        // Negative control 4: non-door activator behind the exact same doorframe stays blocked.
+        let acti_col = target(door_id, 126.0, Source::Collision, Action::Activate);
+        let view_acti = PickView::capture(22, Some(&acti_col), eye, dir, Some(&phys), false);
+        assert!(matches!(
+            PickView::check(
+                Some(view_acti),
+                &mut phys,
+                Some(&acti_col),
+                door_id,
+                eye,
+                dir,
+                None,
+                |id| id == door_id,
+            ),
+            Err(AimMiss::MatchingBlocked)
+        ));
+
+        // Negative control 5: wall placed > DOOR_SLACK (26 u) before the door stays blocked.
+        phys.world.remove_ref(frame_id);
+        assert!(phys.world.add_static_box(frame_id, [99.0, 0.0, 112.0], [1.0, 40.0, 80.0]));
+        phys.world.update_queries();
+        assert!(matches!(
+            PickView::check(
+                Some(view_col),
+                &mut phys,
+                Some(&door_col),
+                door_id,
+                eye,
+                dir,
+                None,
+                |id| id == door_id,
+            ),
+            Err(AimMiss::MatchingBlocked)
+        ));
+    }
 }
